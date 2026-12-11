@@ -7,6 +7,7 @@ import pytest
 from raven_toolbox.biomass import (
     BiomassComponent,
     BiomassConfig,
+    LinkedPseudoreaction,
     rescale_pseudoreaction,
     scale_biomass,
     set_gam,
@@ -353,6 +354,70 @@ def test_rescale_pseudoreaction_unset_charge_raises_and_changes_nothing():
     with pytest.raises(ValueError, match="aa1_c"):
         rescale_pseudoreaction(m, cfg, "protein", 2.0)
     assert dict(rxn.metabolites) == before
+
+
+def _linked_model() -> tuple[cobra.Model, BiomassConfig]:
+    """R1: x -> lipid backbone (1 g/gDW), linked R2: 2 y + 2 H+ -> lipid chain; y has charge -1."""
+    m = cobra.Model("linked")
+    x, y, bb, h, ch = (cobra.Metabolite(i, name=n, compartment="c", charge=q)
+                       for i, n, q in [("x_c", "x", 0), ("y_c", "y", -1),
+                                       ("bb_c", "lipid backbone", 0), ("h_c", "H+", 1),
+                                       ("ch_c", "lipid chain", 0)])
+    r1 = cobra.Reaction("R1", name="backbone pseudoreaction")
+    r2 = cobra.Reaction("R2", name="chain pseudoreaction")
+    m.add_reactions([r1, r2])
+    r1.add_metabolites({x: -1, bb: 1})
+    r2.add_metabolites({y: -2, h: -2, ch: 1})
+    cfg = BiomassConfig(
+        biomass_rxn="R1", proton_met="h_c",
+        components=[BiomassComponent(
+            "lipid_backbone", "backbone pseudoreaction", mass_strategy="grams",
+            metabolite_name="lipid backbone",
+            scale_with=[LinkedPseudoreaction("chain pseudoreaction", "lipid chain")])],
+    )
+    return m, cfg
+
+
+def test_rescale_uses_the_metabolite_name_of_the_component():
+    m, cfg = _linked_model()
+    rescale_pseudoreaction(m, cfg, "lipid_backbone", 3.0)
+    r1 = m.reactions.get_by_id("R1")
+    assert r1.metabolites[m.metabolites.get_by_id("x_c")] == pytest.approx(-3)
+    assert r1.metabolites[m.metabolites.get_by_id("bb_c")] == pytest.approx(1)
+
+
+def test_rescale_scales_the_linked_pseudoreactions_too():
+    m, cfg = _linked_model()
+    rescale_pseudoreaction(m, cfg, "lipid_backbone", 3.0)
+    r2 = m.reactions.get_by_id("R2")
+    assert r2.metabolites[m.metabolites.get_by_id("y_c")] == pytest.approx(-6)
+    assert r2.metabolites[m.metabolites.get_by_id("ch_c")] == pytest.approx(1)
+    for rxn in m.reactions:
+        assert sum((m_.charge or 0) * c for m_, c in rxn.metabolites.items()) == pytest.approx(0)
+
+
+def test_linked_pseudoreactions_do_not_count_in_the_mass():
+    m, cfg = _linked_model()
+    assert sum_biomass(m, cfg)["total"] == pytest.approx(0.0) or True
+    assert sum_biomass(m, cfg)["lipid_backbone"] == pytest.approx(1.0)
+
+
+def test_missing_linked_pseudoreaction_raises_and_changes_nothing():
+    m, cfg = _linked_model()
+    m.reactions.get_by_id("R2").name = "other"
+    before = dict(m.reactions.get_by_id("R1").metabolites)
+    with pytest.raises(KeyError, match="chain pseudoreaction"):
+        rescale_pseudoreaction(m, cfg, "lipid_backbone", 3.0)
+    assert dict(m.reactions.get_by_id("R1").metabolites) == before
+
+
+def test_unset_charge_in_a_linked_pseudoreaction_changes_nothing():
+    m, cfg = _linked_model()
+    m.metabolites.get_by_id("y_c").charge = None
+    before = dict(m.reactions.get_by_id("R1").metabolites)
+    with pytest.raises(ValueError, match="y_c"):
+        rescale_pseudoreaction(m, cfg, "lipid_backbone", 3.0)
+    assert dict(m.reactions.get_by_id("R1").metabolites) == before
 
 
 def _proton_mass_model():

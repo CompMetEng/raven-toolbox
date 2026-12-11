@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Biomass
+
+* `BiomassComponent` has the optional fields `metabolite_name` (the name of the metabolite its pseudoreaction produces, if it is not the component name) and `scale_with` (`LinkedPseudoreaction` entries that `rescale_pseudoreaction`, and so `scale_biomass`, rescale by the same factor but that do not count in the mass fractions, such as the lipid chain next to the lipid backbone).
+
 ### Model I/O
 
 * The SBML file of `export_for_git` lists the members of each group in the order of the reactions, as RAVEN's `exportModel` does (was: in an order that changed from one Python process to the next, because cobra keeps the members of a group in a set).
