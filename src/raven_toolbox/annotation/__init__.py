@@ -6,7 +6,7 @@ match the RAVEN and yeast-GEM convention, so the functions apply to the
 standard layout without arguments; consumers with different naming pass
 overrides.
 """
-from raven_toolbox.annotation.delta_g import load_delta_g_csv, save_delta_g_csv
+from raven_toolbox.annotation.delta_g import load_delta_g, save_delta_g
 from raven_toolbox.annotation.sbo import (
     DEFAULT_BIOMASS_MET_NAMES,
     DEFAULT_BIOMASS_RXN_NAME,
@@ -21,7 +21,7 @@ __all__ = [
     "DEFAULT_NGAM_RXN_NAME",
     "add_sbo_terms",
     "find_met_smiles",
-    "load_delta_g_csv",
+    "load_delta_g",
     "met_smiles",
-    "save_delta_g_csv",
+    "save_delta_g",
 ]
