@@ -1,9 +1,8 @@
 """SBO term assignment.
 
 Port of the generic core of yeast-GEM's ``code/missingFields/addSBOterms.m``.
-Defaults reproduce the yeast-GEM behaviour. Arguments set the pseudo-metabolite and
-pseudo-reaction name conventions, the transport detector, and a yeast-specific
-bug-compatibility flag.
+Arguments set the pseudo-metabolite and pseudo-reaction name conventions and the transport
+detector.
 """
 from __future__ import annotations
 
@@ -17,6 +16,7 @@ DEFAULT_BIOMASS_MET_NAMES: frozenset[str] = frozenset(
 )
 DEFAULT_BIOMASS_RXN_NAME: str = "biomass pseudoreaction"
 DEFAULT_NGAM_RXN_NAME: str = "non-growth associated maintenance reaction"
+GENE_SBO: str = "SBO:0000243"
 
 
 def add_sbo_terms(
@@ -28,9 +28,9 @@ def add_sbo_terms(
     ngam_rxn_name: str = DEFAULT_NGAM_RXN_NAME,
     pseudoreaction_name_substrings: Iterable[str] = ("pseudoreaction", "SLIME rxn"),
     transport_detector: Callable[[cobra.Model], set[str]] | None = None,
-    only_last_reaction_for_pseudo: bool = False,
+    assign_genes: bool = True,
 ) -> cobra.Model:
-    """Assign SBO terms to metabolites and reactions in-place.
+    """Assign SBO terms to metabolites, reactions and genes in-place.
 
     **Metabolite SBO assignment**
 
@@ -52,6 +52,10 @@ def add_sbo_terms(
     - The reaction whose ``name`` matches ``ngam_rxn_name``: SBO:0000630.
     - Other reactions whose ``name`` contains any of ``pseudoreaction_name_substrings``:
       SBO:0000395.
+
+    **Gene SBO assignment**
+
+    - SBO:0000243 (gene) for every gene, unless ``assign_genes`` is False.
 
     The SBO term is written to ``annotation['sbo']`` only when that key is missing or
     empty, as in RAVEN's ``editMiriam(..., 'fill')`` mode.
@@ -82,10 +86,9 @@ def add_sbo_terms(
         occurs in at least 2 compartments. A custom detector replaces this
         convention (for example RAVEN's ``getTransportRxns`` via the MATLAB
         engine).
-    only_last_reaction_for_pseudo
-        If True, the biomass, NGAM and pseudoreaction terms are assigned to the last
-        reaction only, as in yeast-GEM's ``addSBOterms.m``, whose loop header
-        ``for i = numel(...)`` lacks ``1:``. Default False.
+    assign_genes
+        If True (default), every gene gets SBO:0000243. Set to False to leave the genes as
+        they are.
     """
     biomass_met_names = frozenset(biomass_met_names)
     biomass_met_suffixes = tuple(biomass_met_suffixes)
@@ -100,8 +103,10 @@ def add_sbo_terms(
         ngam_rxn_name=ngam_rxn_name,
         pseudo_substrings=pseudoreaction_name_substrings,
         transport_detector=transport_detector,
-        only_last_reaction_for_pseudo=only_last_reaction_for_pseudo,
     )
+    if assign_genes:
+        for gene in model.genes:
+            _fill_sbo(gene, GENE_SBO)
     return model
 
 
@@ -127,7 +132,6 @@ def _assign_reaction_sbo(
     ngam_rxn_name: str,
     pseudo_substrings: tuple[str, ...],
     transport_detector: Callable[[cobra.Model], set[str]],
-    only_last_reaction_for_pseudo: bool,
 ) -> None:
     """Compute the SBO term of each reaction by successive overrides, then
     fill the terms into the model in a single pass, as the MATLAB ``rxnSBO``
@@ -156,10 +160,8 @@ def _assign_reaction_sbo(
     for rxn_id in transport_set:
         sbo_for_rxn[rxn_id] = "SBO:0000655"
 
-    # Pseudoreaction override. The legacy bug-compat flag scopes this
-    # loop to the last reaction only; the default walks the whole list.
-    pseudo_targets = [rxns[-1]] if only_last_reaction_for_pseudo else rxns
-    for rxn in pseudo_targets:
+    # Pseudoreaction override.
+    for rxn in rxns:
         if rxn.name == biomass_rxn_name:
             sbo_for_rxn[rxn.id] = "SBO:0000629"
         elif rxn.name == ngam_rxn_name:
