@@ -26,6 +26,23 @@ MassStrategy = Literal["mw", "mw_minus_2h", "mw_minus_water", "grams"]
 
 
 @dataclass(frozen=True)
+class LinkedPseudoreaction:
+    """A pseudoreaction that is rescaled together with a biomass component.
+
+    Attributes
+    ----------
+    pseudoreaction_name
+        ``model.reactions[*].name`` of the pseudoreaction.
+    metabolite_name
+        ``model.metabolites[*].name`` of the metabolite that the pseudoreaction produces. Its
+        coefficient is not rescaled.
+    """
+
+    pseudoreaction_name: str
+    metabolite_name: str
+
+
+@dataclass(frozen=True)
 class BiomassComponent:
     """One component of the biomass equation (protein, carbohydrate, and so on).
 
@@ -34,7 +51,8 @@ class BiomassComponent:
     name
         Short name of the component. It is also the ``model.metabolites`` name of
         the metabolite that the pseudoreaction produces, which
-        :func:`rescale_pseudoreaction` uses to identify the product.
+        :func:`rescale_pseudoreaction` uses to identify the product, unless
+        ``metabolite_name`` is given.
     pseudoreaction_name
         ``model.reactions[*].name`` of the pseudoreaction. The reaction is
         looked up by ``name``, not by ``id``, following the yeast-GEM naming
@@ -43,11 +61,29 @@ class BiomassComponent:
         How to convert the pseudoreaction's substrates into a mass
         fraction. :data:`MassStrategy` lists the choices and their
         offsets.
+    metabolite_name
+        Name of the metabolite that the pseudoreaction produces, if it is not ``name`` (for
+        example ``"lipid backbone"`` for the component ``"lipid_backbone"``).
+    scale_with
+        Pseudoreactions (:class:`LinkedPseudoreaction`) that :func:`rescale_pseudoreaction`
+        rescales by the same factor as this one but that do not count in the mass fractions,
+        such as the lipid chain next to the lipid backbone.
     """
 
     name: str
     pseudoreaction_name: str
     mass_strategy: MassStrategy = "mw"
+    metabolite_name: str | None = None
+    scale_with: tuple[LinkedPseudoreaction, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.scale_with, tuple):
+            object.__setattr__(self, "scale_with", tuple(self.scale_with))
+
+    @property
+    def product_name(self) -> str:
+        """Name of the metabolite that the pseudoreaction produces."""
+        return self.metabolite_name or self.name
 
 
 @dataclass(frozen=True)
