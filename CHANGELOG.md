@@ -12,7 +12,7 @@
 
 ### Breaking changes
 
-* `annotation.load_delta_g` and `annotation.save_delta_g` are the new names of `load_delta_g_csv` and `save_delta_g_csv`, after RAVEN's `loadDeltaG` and `saveDeltaG`, and the old names are removed. The files are tab-delimited by default, with the header `id`, `deltaG`; a file with the extension `.csv` is comma-delimited, and `sep` sets any other delimiter. `load_delta_g` reads the first and the second column when `id_column` and `value_column` are not given (was: the columns `Var1` and `Var2`), and records a value as a float whatever the other rows hold (a tab-delimited column without a missing value is read as integers by pandas, so `10000000` would otherwise be recorded as `"10000000"` instead of `"10000000.0"`). `save_delta_g` writes the header `id`, `deltaG` (was: `Var1`, `Var2`), values with up to 15 significant digits and `NaN` for a missing value (was: `121.0` and an empty field), so that it writes the same file as RAVEN's `saveDeltaG`.
+* `annotation.load_delta_g` and `annotation.save_delta_g` are the new names of `load_delta_g_csv` and `save_delta_g_csv`, after RAVEN's `loadDeltaG` and `saveDeltaG`, and the old names are removed. The files are tab-delimited by default, with the header `id`, `deltaG`; a file with the extension `.csv` is comma-delimited, and `sep` sets any other delimiter.
 
 ### Model I/O
 
