@@ -50,6 +50,32 @@ def _toy_model() -> cobra.Model:
 
 # --- add_sbo_terms -----------------------------------------------------
 
+def _toy_model_with_genes() -> cobra.Model:
+    m = _toy_model()
+    m.reactions.get_by_id("metab1").gene_reaction_rule = "g1 or g2"
+    return m
+
+
+def test_genes_get_gene_sbo():
+    m = _toy_model_with_genes()
+    add_sbo_terms(m)
+    assert [g.annotation["sbo"] for g in m.genes] == ["SBO:0000243", "SBO:0000243"]
+
+
+def test_existing_gene_sbo_is_kept():
+    m = _toy_model_with_genes()
+    m.genes.get_by_id("g1").annotation["sbo"] = "SBO:0000000"
+    add_sbo_terms(m)
+    assert m.genes.get_by_id("g1").annotation["sbo"] == "SBO:0000000"
+    assert m.genes.get_by_id("g2").annotation["sbo"] == "SBO:0000243"
+
+
+def test_genes_can_be_left_alone():
+    m = _toy_model_with_genes()
+    add_sbo_terms(m, assign_genes=False)
+    assert all("sbo" not in g.annotation for g in m.genes)
+
+
 def test_default_biomass_names_set_is_reasonable():
     assert {"biomass", "DNA", "RNA", "protein", "lipid"} <= DEFAULT_BIOMASS_MET_NAMES
 

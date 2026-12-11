@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Annotation
+
+* `add_sbo_terms` also assigns SBO:0000243 (gene) to the genes, as yeast-GEM's `addSBOterms` did. Existing gene SBO terms are kept. Pass `assign_genes=False` to leave the genes as they are.
+
 ### Model I/O
 
 * The SBML file of `export_for_git` lists the members of each group in the order of the reactions, as RAVEN's `exportModel` does (was: in an order that changed from one Python process to the next, because cobra keeps the members of a group in a set).

@@ -17,6 +17,7 @@ DEFAULT_BIOMASS_MET_NAMES: frozenset[str] = frozenset(
 )
 DEFAULT_BIOMASS_RXN_NAME: str = "biomass pseudoreaction"
 DEFAULT_NGAM_RXN_NAME: str = "non-growth associated maintenance reaction"
+GENE_SBO: str = "SBO:0000243"
 
 
 def add_sbo_terms(
@@ -29,8 +30,9 @@ def add_sbo_terms(
     pseudoreaction_name_substrings: Iterable[str] = ("pseudoreaction", "SLIME rxn"),
     transport_detector: Callable[[cobra.Model], set[str]] | None = None,
     only_last_reaction_for_pseudo: bool = False,
+    assign_genes: bool = True,
 ) -> cobra.Model:
-    """Assign SBO terms to metabolites and reactions in-place.
+    """Assign SBO terms to metabolites, reactions and genes in-place.
 
     **Metabolite SBO assignment**
 
@@ -52,6 +54,10 @@ def add_sbo_terms(
     - The reaction whose ``name`` matches ``ngam_rxn_name``: SBO:0000630.
     - Other reactions whose ``name`` contains any of ``pseudoreaction_name_substrings``:
       SBO:0000395.
+
+    **Gene SBO assignment**
+
+    - SBO:0000243 (gene) for every gene, unless ``assign_genes`` is False.
 
     The SBO term is written to ``annotation['sbo']`` only when that key is missing or
     empty, as in RAVEN's ``editMiriam(..., 'fill')`` mode.
@@ -86,6 +92,9 @@ def add_sbo_terms(
         If True, the biomass, NGAM and pseudoreaction terms are assigned to the last
         reaction only, as in yeast-GEM's ``addSBOterms.m``, whose loop header
         ``for i = numel(...)`` lacks ``1:``. Default False.
+    assign_genes
+        If True (default), every gene gets SBO:0000243. Set to False to leave the genes as
+        they are.
     """
     biomass_met_names = frozenset(biomass_met_names)
     biomass_met_suffixes = tuple(biomass_met_suffixes)
@@ -102,6 +111,9 @@ def add_sbo_terms(
         transport_detector=transport_detector,
         only_last_reaction_for_pseudo=only_last_reaction_for_pseudo,
     )
+    if assign_genes:
+        for gene in model.genes:
+            _fill_sbo(gene, GENE_SBO)
     return model
 
 
