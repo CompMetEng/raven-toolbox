@@ -9,8 +9,8 @@ import pandas as pd
 from raven_toolbox.annotation import (
     DEFAULT_BIOMASS_MET_NAMES,
     add_sbo_terms,
-    load_delta_g_csv,
-    save_delta_g_csv,
+    load_delta_g,
+    save_delta_g,
 )
 from raven_toolbox.annotation.sbo import _default_transport_detector
 
@@ -148,14 +148,14 @@ def test_save_then_load_round_trip(tmp_path):
     m.metabolites.get_by_id("glc_e").notes["deltaG"] = "0.5"
 
     csv = tmp_path / "met_dg.csv"
-    written = save_delta_g_csv(m.metabolites, csv)
+    written = save_delta_g(m.metabolites, csv)
     assert written == len(m.metabolites)
     df = pd.read_csv(csv)
-    assert list(df.columns) == ["Var1", "Var2"]
+    assert list(df.columns) == ["id", "deltaG"]
 
     # Reload on a fresh model
     fresh = _toy_model()
-    stamped = load_delta_g_csv(fresh.metabolites, csv)
+    stamped = load_delta_g(fresh.metabolites, csv)
     assert stamped == 2
     assert fresh.metabolites.get_by_id("atp_c").notes["deltaG"] == "-12.34"
     assert fresh.metabolites.get_by_id("glc_e").notes["deltaG"] == "0.5"
@@ -164,10 +164,10 @@ def test_save_then_load_round_trip(tmp_path):
 def test_save_writes_nan_for_missing_notes(tmp_path):
     m = _toy_model()  # no notes set
     csv = tmp_path / "met_dg.csv"
-    save_delta_g_csv(m.metabolites, csv)
+    save_delta_g(m.metabolites, csv)
     df = pd.read_csv(csv)
     assert len(df) == len(m.metabolites)
-    assert df["Var2"].apply(lambda v: math.isnan(v)).all()
+    assert df["deltaG"].apply(lambda v: math.isnan(v)).all()
 
 
 def test_load_skips_nan_rows(tmp_path):
@@ -180,21 +180,21 @@ def test_load_skips_nan_rows(tmp_path):
         {"Var1": ["atp_c", "glc_e"], "Var2": [math.nan, 1.0]}
     ).to_csv(csv, index=False)
 
-    load_delta_g_csv(m.metabolites, csv)
+    load_delta_g(m.metabolites, csv)
     assert m.metabolites.get_by_id("atp_c").notes["deltaG"] == "preserved"
     assert m.metabolites.get_by_id("glc_e").notes["deltaG"] == "1.0"
 
 
 def test_load_stores_the_missing_sentinel_literally(tmp_path):
     """The ΔG side-car tables write 10000000 for "no valid ΔG", and yeast-GEM's side-car carries it on
-    777 of its 4102 reaction rows. load_delta_g_csv does not interpret CSV values, so this is recorded
-    like any other matched value -- matching RAVEN's loadDeltaGCSV, which has no sentinel concept at
+    777 of its 4102 reaction rows. load_delta_g does not interpret CSV values, so this is recorded
+    like any other matched value -- matching RAVEN's loadDeltaG, which has no sentinel concept at
     all. Callers who need to treat it as absent filter it themselves after loading."""
     m = _toy_model()
     csv = tmp_path / "met_dg.csv"
     pd.DataFrame({"Var1": ["atp_c", "glc_e"], "Var2": [10000000.0, 1.0]}).to_csv(csv, index=False)
 
-    stamped = load_delta_g_csv(m.metabolites, csv)
+    stamped = load_delta_g(m.metabolites, csv)
     assert stamped == 2
     assert m.metabolites.get_by_id("atp_c").notes["deltaG"] == "10000000.0"
     assert m.metabolites.get_by_id("glc_e").notes["deltaG"] == "1.0"
@@ -204,7 +204,7 @@ def test_custom_columns_and_note_key(tmp_path):
     m = _toy_model()
     m.metabolites.get_by_id("atp_c").notes["dG_kJ"] = "-30.5"
     csv = tmp_path / "out.csv"
-    save_delta_g_csv(
+    save_delta_g(
         m.metabolites, csv,
         id_column="id", value_column="dG", note_key="dG_kJ",
     )
@@ -212,8 +212,43 @@ def test_custom_columns_and_note_key(tmp_path):
     assert list(df.columns) == ["id", "dG"]
 
     fresh = _toy_model()
-    load_delta_g_csv(
+    load_delta_g(
         fresh.metabolites, csv,
         id_column="id", value_column="dG", note_key="dG_kJ",
     )
     assert fresh.metabolites.get_by_id("atp_c").notes["dG_kJ"] == "-30.5"
+
+
+def test_tab_delimited_is_the_default_and_round_trips(tmp_path):
+    m = _toy_model()
+    m.metabolites.get_by_id("atp_c").notes["deltaG"] = "-12.34"
+    m.metabolites.get_by_id("glc_e").notes["deltaG"] = "10000000"
+    tsv = tmp_path / "met_dg.tsv"
+    save_delta_g(m.metabolites, tsv)
+    lines = tsv.read_text().splitlines()
+    assert lines[0] == "id\tdeltaG"
+    assert lines[1].startswith("atp_c\t-12.34")
+
+    fresh = _toy_model()
+    assert load_delta_g(fresh.metabolites, tsv) == 2
+    assert fresh.metabolites.get_by_id("atp_c").notes["deltaG"] == "-12.34"
+    # Integer-looking values are recorded as floats whatever the other rows hold
+    assert fresh.metabolites.get_by_id("glc_e").notes["deltaG"] == "10000000.0"
+
+
+def test_load_reads_the_first_two_columns_whatever_their_labels(tmp_path):
+    m = _toy_model()
+    tsv = tmp_path / "met_dg.tsv"
+    tsv.write_text("Var1\tVar2\natp_c\t-1.5\n")
+    assert load_delta_g(m.metabolites, tsv) == 1
+    assert m.metabolites.get_by_id("atp_c").notes["deltaG"] == "-1.5"
+
+
+def test_explicit_sep_overrides_the_extension(tmp_path):
+    m = _toy_model()
+    m.metabolites.get_by_id("atp_c").notes["deltaG"] = "2.5"
+    path = tmp_path / "met_dg.txt"
+    save_delta_g(m.metabolites, path, sep=";")
+    assert path.read_text().splitlines()[0] == "id;deltaG"
+    fresh = _toy_model()
+    assert load_delta_g(fresh.metabolites, path, sep=";") == 1
