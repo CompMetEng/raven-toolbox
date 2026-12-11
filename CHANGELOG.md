@@ -5,6 +5,11 @@
 ### Biomass
 
 * `BiomassComponent` has the optional fields `metabolite_name` (the name of the metabolite its pseudoreaction produces, if it is not the component name) and `scale_with` (`LinkedPseudoreaction` entries that `rescale_pseudoreaction`, and so `scale_biomass`, rescale by the same factor but that do not count in the mass fractions, such as the lipid chain next to the lipid backbone).
+* 
+### Annotation
+
+* `add_sbo_terms` also assigns SBO:0000243 (gene) to the genes, as yeast-GEM's `addSBOterms` did. Existing gene SBO terms are kept. Pass `assign_genes=False` to leave the genes as they are.
+* `add_sbo_terms` has no `only_last_reaction_for_pseudo` option: the option kept a typo of yeast-GEM's `addSBOterms` (only the last reaction got the biomass, NGAM and pseudoreaction terms).
 
 ### Breaking changes
 
