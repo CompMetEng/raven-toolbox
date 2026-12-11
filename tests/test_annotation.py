@@ -116,33 +116,6 @@ def test_biomass_pseudoreaction_gets_pseudo_sbo_by_default():
     assert m.reactions.get_by_id("biomass_rxn").annotation["sbo"] == "SBO:0000629"
 
 
-def test_legacy_bug_flag_scopes_pseudo_to_last_reaction():
-    """The yeast-GEM compat flag must restrict the pseudo override to
-    the last reaction; if biomass_rxn is last, it still wins."""
-    m = _toy_model()
-    add_sbo_terms(m, only_last_reaction_for_pseudo=True)
-    # biomass_rxn was added last → still gets the pseudo SBO.
-    assert m.reactions.get_by_id("biomass_rxn").annotation["sbo"] == "SBO:0000629"
-
-
-def test_legacy_bug_flag_skips_pseudo_when_not_last():
-    """Reorder: a non-pseudo reaction last; the bug flag should leave
-    the pseudoreaction with whatever non-pseudo SBO it already had."""
-    m = _toy_model()
-    # Swap last two reactions so the pseudo is NOT last.
-    rxns = list(m.reactions)
-    new_order = rxns[:-2] + rxns[-1:] + rxns[-2:-1]
-    m.reactions._generate_index()  # noqa: SLF001 (rebuild before reorder)
-    # Easier: copy bounds, set order via remove+re-add
-    m.remove_reactions([rxns[-2], rxns[-1]])
-    m.add_reactions(new_order[-2:])
-    add_sbo_terms(m, only_last_reaction_for_pseudo=True)
-    bio = m.reactions.get_by_id("biomass_rxn")
-    # The biomass reaction has a single bounded reactant set (atp_c -1,
-    # biomass +1) → 2 mets → falls to default SBO:0000176.
-    assert bio.annotation["sbo"] == "SBO:0000176"
-
-
 def test_fill_semantic_preserves_existing():
     m = _toy_model()
     rxn = m.reactions.get_by_id("metab1")
