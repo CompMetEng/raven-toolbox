@@ -38,6 +38,9 @@ Schema (all keys optional):
       - { rxn: r_1654, lb: -1000 }
       - { rxn: r_1992, lb: 0 }
       - { rxn: r_1663, lb: 0, ub: 0 }
+      # copies: true sets the same lb / ub on the copies of the reaction in an
+      # enzyme-constrained model: <id>_REV, <id>_EXP_<n> and <id>_REV_EXP_<n>.
+      - { rxn: r_0714, lb: 0, ub: 0, copies: true }
 
     # Sanity-check counter. Emits a warning if the actual count of
     # ``lb == -1000`` bound entries doesn't match.
@@ -50,6 +53,7 @@ function — keep the upstream generic.
 """
 from __future__ import annotations
 
+import re
 import warnings
 from pathlib import Path
 from typing import Any
@@ -207,9 +211,31 @@ def _apply_bounds(model: cobra.Model, cfg: dict[str, Any]) -> int:
         new_lb = float(entry["lb"]) if "lb" in entry else rxn.lower_bound
         new_ub = float(entry["ub"]) if "ub" in entry else rxn.upper_bound
         set_reaction_bounds(rxn, new_lb, new_ub)
+        if "copies" in entry:
+            if not isinstance(entry["copies"], bool):
+                raise ValueError(
+                    f"{rxn.id}: copies must be true or false, not {entry['copies']!r}"
+                )
+            if entry["copies"]:
+                for copy in _copies(model, rxn.id):
+                    set_reaction_bounds(
+                        copy,
+                        float(entry["lb"]) if "lb" in entry else copy.lower_bound,
+                        float(entry["ub"]) if "ub" in entry else copy.upper_bound,
+                    )
         if entry.get("lb") == -1000:
             n_uptake += 1
     return n_uptake
+
+
+def _copies(model: cobra.Model, rxn_id: str) -> list[cobra.Reaction]:
+    """Copies of a reaction in an enzyme-constrained model.
+
+    ``<id>_REV`` (reverse half of a split reversible reaction), ``<id>_EXP_<n>``
+    (enzyme variants) and ``<id>_REV_EXP_<n>``; empty for a model without them.
+    """
+    pattern = re.compile(re.escape(rxn_id) + r"(?:_REV(?:_EXP_\d+)?|_EXP_\d+)")
+    return [r for r in model.reactions if pattern.fullmatch(r.id)]
 
 
 def _check_uptake_count(cfg: dict[str, Any], n_uptake: int) -> None:
