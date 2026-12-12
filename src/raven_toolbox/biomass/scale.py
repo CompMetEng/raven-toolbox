@@ -67,9 +67,10 @@ def rescale_pseudoreaction(
     by ``factor`` and rebalance H+ to preserve charge neutrality.
 
     Ports ``rescalePseudoReaction.m``. A substrate is any
-    metabolite whose ``name`` differs from the component's product name; the
-    component's own metabolite (for example ``protein`` for the protein
-    pseudoreaction) keeps its coefficient. After the rescaling the
+    metabolite whose ``name`` differs from the component's product name (the component name, or
+    ``metabolite_name`` of the component); the component's own metabolite (for example
+    ``protein`` for the protein pseudoreaction) keeps its coefficient. The pseudoreactions in
+    ``scale_with`` of the component are rescaled by the same factor in the same way. After the rescaling the
     coefficient of ``config.proton_met`` is recomputed so that the
     total ionic charge of the reaction is zero.
 
@@ -96,28 +97,38 @@ def rescale_pseudoreaction(
         If the pseudoreaction or the proton metabolite is not in the model.
     """
     comp = config.get(component_name)
-    rxn = _find_pseudoreaction(model, comp)
     proton_met = model.metabolites.get_by_id(config.proton_met)
-    uncharged = [m.id for m in rxn.metabolites if m is not proton_met and m.charge is None]
-    if uncharged:
-        raise ValueError(
-            f"Cannot rebalance the charge of {rxn.id!r}: the following metabolites have no "
-            f"charge, so the charge balance is unknown rather than zero: {', '.join(uncharged)}."
-        )
+    targets = [(_find_pseudoreaction(model, comp), comp.product_name)]
+    for linked in comp.scale_with:
+        targets.append((_find_reaction_by_name(model, linked.pseudoreaction_name),
+                        linked.metabolite_name))
+    # Check all the charges first, so that nothing is changed if the balance is unknown.
+    for rxn, _ in targets:
+        uncharged = [m.id for m in rxn.metabolites if m is not proton_met and m.charge is None]
+        if uncharged:
+            raise ValueError(
+                f"Cannot rebalance the charge of {rxn.id!r}: the following metabolites have no "
+                f"charge, so the charge balance is unknown rather than zero: "
+                f"{', '.join(uncharged)}."
+            )
+    for rxn, product_name in targets:
+        _rescale_reaction(rxn, product_name, factor, proton_met)
 
-    # Step 1: scale substrate coefficients (everything but the component
-    # product). Use a fresh dict to avoid mutating during iteration.
+
+def _rescale_reaction(
+    rxn: cobra.Reaction, product_name: str, factor: float, proton_met: cobra.Metabolite
+) -> None:
+    # Step 1: scale substrate coefficients (everything but the product). Use a fresh dict to
+    # avoid mutating during iteration.
     deltas: dict[cobra.Metabolite, float] = {}
     for met, coef in rxn.metabolites.items():
-        if met.name == comp.name:
-            continue  # the product — leave alone
+        if met.name == product_name:
+            continue  # the product: leave alone
         deltas[met] = (factor - 1.0) * coef  # combine=True adds (factor-1)*coef
     if deltas:
         rxn.add_metabolites(deltas, combine=True)
 
-    # Step 2: H+ rebalance. The legacy code first zeroes H+, then sets
-    # it to negate the rxn's current ionic charge. With combine=True we
-    # express the same with two `_set_coefficient` calls.
+    # Step 2: H+ rebalance: zero H+, then set it to negate the current ionic charge.
     _set_coefficient(rxn, proton_met, 0.0)
     total_charge = sum(
         m.charge * coef for m, coef in rxn.metabolites.items() if m is not proton_met
@@ -299,13 +310,17 @@ def _formula_mw(formula: str) -> float:
 
 
 def _find_pseudoreaction(model: cobra.Model, comp: BiomassComponent) -> cobra.Reaction:
+    return _find_reaction_by_name(model, comp.pseudoreaction_name, comp.name)
+
+
+def _find_reaction_by_name(
+    model: cobra.Model, name: str, component_name: str | None = None
+) -> cobra.Reaction:
     for rxn in model.reactions:
-        if rxn.name == comp.pseudoreaction_name:
+        if rxn.name == name:
             return rxn
-    raise KeyError(
-        f"Component {comp.name!r}: no reaction named "
-        f"{comp.pseudoreaction_name!r} in model."
-    )
+    prefix = f"Component {component_name!r}: no" if component_name else "No"
+    raise KeyError(f"{prefix} reaction named {name!r} in model.")
 
 
 def _set_coefficient(rxn: cobra.Reaction, met: cobra.Metabolite, value: float) -> None:

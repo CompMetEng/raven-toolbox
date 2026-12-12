@@ -30,7 +30,7 @@ the model. The example builds one ``BiomassConfig`` and passes it to each operat
 GAM and NGAM are fitted to chemostat uptakes and a maintenance coefficient with
 :func:`fit_maintenance` (see :mod:`raven_toolbox.biomass.maintenance`).
 """
-from raven_toolbox.biomass.config import BiomassComponent, BiomassConfig
+from raven_toolbox.biomass.config import BiomassComponent, BiomassConfig, LinkedPseudoreaction
 from raven_toolbox.biomass.fit_parameters import (
     FitParametersResult,
     ParameterPosition,
@@ -60,6 +60,7 @@ __all__ = [
     "BiomassComponent",
     "BiomassConfig",
     "FitParametersResult",
+    "LinkedPseudoreaction",
     "MaintenanceConfig",
     "MaintenanceFit",
     "ParameterPosition",
