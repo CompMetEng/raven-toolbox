@@ -84,6 +84,27 @@ def test_bounds_lb_gt_ub_bypasses_cobra_validator():
     assert rxn.upper_bound == 0
 
 
+def test_bounds_copies_true_sets_bounds_on_enzyme_constrained_copies():
+    m = _toy_model()
+    for rxn_id in ("blocked_REV", "blocked_EXP_1", "blocked_REV_EXP_2", "blocked_EXPORT"):
+        m.add_reactions([cobra.Reaction(rxn_id, lower_bound=0, upper_bound=1000)])
+    apply_condition(m, {"bounds": [{"rxn": "blocked", "lb": 0, "ub": 0, "copies": True}]})
+    closed = {r.id for r in m.reactions if r.bounds == (0, 0)}
+    assert closed == {"blocked", "blocked_REV", "blocked_EXP_1", "blocked_REV_EXP_2"}
+
+
+def test_bounds_without_copies_leave_the_copies():
+    m = _toy_model()
+    m.add_reactions([cobra.Reaction("blocked_REV", lower_bound=0, upper_bound=1000)])
+    apply_condition(m, {"bounds": [{"rxn": "blocked", "lb": 0, "ub": 0}]})
+    assert m.reactions.get_by_id("blocked_REV").bounds == (0, 1000)
+
+
+def test_bounds_copies_must_be_a_boolean():
+    with pytest.raises(ValueError, match="copies must be true or false"):
+        apply_condition(_toy_model(), {"bounds": [{"rxn": "blocked", "ub": 0, "copies": "yes"}]})
+
+
 def test_bounds_missing_rxn_warns_and_continues():
     m = _toy_model()
     with pytest.warns(UserWarning, match="not_a_real_rxn"):
