@@ -46,6 +46,7 @@ from raven_toolbox.analysis.flux_sampling import (
     FluxSamplingResult,
     _sample_achr,
     _sample_chrr,
+    _sample_crhmc,
 )
 
 logger = logging.getLogger(__name__)
@@ -61,8 +62,8 @@ def random_sampling(
     *,
     method: str = "achr",
     seed: int | None = None,
-    thinning: int = 100,
-    warmup: int = 1000,
+    thinning: int | None = None,
+    warmup: int | None = None,
     fixed_width_tol: float = 1e-7,
     n_objectives: int = 2,
     good_reactions: Iterable[str] | None = None,
@@ -99,7 +100,7 @@ def random_sampling(
     n_samples:
         Number of flux vectors to return.
     method:
-        ``"achr"`` (default), ``"chrr"``, or ``"random_objective"``.
+        ``"achr"`` (default), ``"chrr"``, ``"crhmc"``, or ``"random_objective"``.
     seed:
         Seed for reproducible chains and draws.
     thinning:
@@ -140,6 +141,12 @@ def random_sampling(
     if n_samples <= 0:
         raise ValueError("n_samples must be positive.")
     chosen = method.lower()
+    # One crhmc step is a whole Hamiltonian trajectory, so its defaults are far
+    # lower than those of the hit-and-run samplers.
+    if thinning is None:
+        thinning = 1 if chosen == "crhmc" else 100
+    if warmup is None:
+        warmup = 100 if chosen == "crhmc" else 1000
     if chosen == "achr":
         return _sample_achr(model, n_samples=n_samples, thinning=thinning, seed=seed)
     if chosen == "chrr":
@@ -150,6 +157,15 @@ def random_sampling(
             warmup=warmup,
             seed=seed,
             tol=1e-9,
+            fixed_width_tol=fixed_width_tol,
+        )
+    if chosen == "crhmc":
+        return _sample_crhmc(
+            model,
+            n_samples=n_samples,
+            thinning=thinning,
+            warmup=warmup,
+            seed=seed,
             fixed_width_tol=fixed_width_tol,
         )
     if chosen in ("random_objective", "objective"):
@@ -168,7 +184,7 @@ def random_sampling(
             n_proc=n_proc,
         )
     raise ValueError(
-        f"Unknown method {method!r}; expected 'achr', 'chrr', or 'random_objective'."
+        f"Unknown method {method!r}; expected 'achr', 'chrr', 'crhmc', or 'random_objective'."
     )
 
 

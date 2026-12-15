@@ -2,7 +2,7 @@
 
 Two near-uniform samplers of the flux polytope ``{v : S v = 0, lb <= v <= ub}``,
 reached through the unified :func:`~raven_toolbox.analysis.sampling.random_sampling`
-entry point (``method="achr"`` default, or ``method="chrr"``):
+entry point (``method="achr"`` default, ``"chrr"`` or ``"crhmc"``):
 
 * **CHRR**: Coordinate Hit-and-Run with Rounding (Haraldsdóttir et al. 2017,
   Bioinformatics 33:1741). The polytope is reduced to a full-dimensional body via
@@ -43,7 +43,7 @@ import cobra
 import numpy as np
 import pandas as pd
 from cobra.flux_analysis import flux_variability_analysis
-from scipy.linalg import null_space
+from scipy.linalg import cho_factor, cho_solve, null_space, qr
 from scipy.optimize import linprog
 
 logger = logging.getLogger(__name__)
@@ -64,7 +64,7 @@ class FluxSamplingResult:
         Flux vectors shaped n_samples × n_reactions (one sample per row, reaction
         ids as columns; the ``cobra.sampling`` layout).
     method:
-        ``"achr"``, ``"chrr"``, or ``"random_objective"``.
+        ``"achr"``, ``"chrr"``, ``"crhmc"``, or ``"random_objective"``.
     good_reactions:
         ``random_objective`` only: reaction ids eligible as random objectives;
         ``None`` for the MCMC methods.
@@ -89,6 +89,8 @@ class FluxSamplingResult:
     mve_converged: bool | None = None
     n_warmup: int | None = None
     fixed_reactions: list[str] = field(default_factory=list)
+    accept_rate: float | None = None
+    step_size: float | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -411,6 +413,300 @@ def _sample_chrr(
         mve_converged=converged,
         fixed_reactions=[rxn_ids[i] for i in fixed_idx],
     )
+
+
+# --------------------------------------------------------------------------- #
+# CRHMC — Constrained Riemannian Hamiltonian Monte Carlo
+# --------------------------------------------------------------------------- #
+class _CRHMCProblem:
+    """The polytope ``{x : A x = b, l <= x <= u}`` and the barrier metric.
+
+    The metric is the Hessian of the logarithmic barrier of the bounds. With
+    ``g = diag(phi''(x))``, ``h = 1/g`` and ``M = A diag(h) A^T`` the Hamiltonian
+    of the chain on the subspace ``A x = b`` is
+    ``H(x, s) = 1/2 log det g + 1/2 log det M + 1/2 s^T P s`` with
+    ``P = H - H A^T M^-1 A H`` (``H = diag(h)``), and ``s ~ N(0, g)``.
+    """
+
+    def __init__(self, A: np.ndarray, l: np.ndarray, u: np.ndarray) -> None:
+        self.A, self.l, self.u = A, l, u
+
+    def state(self, x: np.ndarray, leverage: bool) -> dict | None:
+        dl, du = x - self.l, self.u - x
+        if np.any(dl <= 0) or np.any(du <= 0):
+            return None
+        g = 1.0 / dl**2 + 1.0 / du**2
+        h = 1.0 / g
+        M = (self.A * h) @ self.A.T
+        try:
+            c = cho_factor(M, lower=True, check_finite=False)
+        except np.linalg.LinAlgError:
+            return None
+        st = {
+            "g": g,
+            "h": h,
+            "t3": 2.0 / du**3 - 2.0 / dl**3,    # third derivative of the barrier
+            "c": c,
+            "logdet_m": 2.0 * np.sum(np.log(np.diag(c[0]))),
+        }
+        if leverage:
+            Z = cho_solve(c, self.A, check_finite=False)
+            st["ell"] = np.einsum("ij,ij->j", self.A, Z) * h
+        return st
+
+    def velocity(self, st: dict, s: np.ndarray) -> np.ndarray:
+        t = st["h"] * s
+        r = cho_solve(st["c"], self.A @ t, check_finite=False)
+        return st["h"] * (s - self.A.T @ r)
+
+    def grad_x(self, st: dict, s: np.ndarray) -> np.ndarray:
+        q = self.velocity(st, s)
+        return 0.5 * st["t3"] * (st["h"] * (1.0 - st["ell"]) - q**2)
+
+    def energy(self, st: dict, s: np.ndarray) -> float:
+        t = st["h"] * s
+        At = self.A @ t
+        kin = s @ t - At @ cho_solve(st["c"], At, check_finite=False)
+        return float(0.5 * np.sum(np.log(st["g"])) + 0.5 * st["logdet_m"] + 0.5 * kin)
+
+    def step(
+        self, x: np.ndarray, s: np.ndarray, st: dict, eta: float,
+        tol: float = 1e-9, max_iter: int = 50,
+    ) -> tuple[np.ndarray, np.ndarray, dict] | None:
+        """One generalised leapfrog step (Girolami and Calderhead 2011).
+
+        Returns ``None`` if an implicit solve does not converge or leaves the
+        polytope.
+        """
+        with np.errstate(all="ignore"):
+            return self._step(x, s, st, eta, tol, max_iter)
+
+    def _step(
+        self, x: np.ndarray, s: np.ndarray, st: dict, eta: float,
+        tol: float, max_iter: int,
+    ) -> tuple[np.ndarray, np.ndarray, dict] | None:
+        sh = s
+        for _ in range(max_iter):
+            snew = s - 0.5 * eta * self.grad_x(st, sh)
+            done = np.max(np.abs(snew - sh)) <= tol * (1.0 + np.max(np.abs(sh)))
+            sh = snew
+            if done:
+                break
+        if not done or not np.all(np.isfinite(sh)):
+            return None
+
+        q1 = self.velocity(st, sh)
+        xn = x + eta * q1
+        x_prev = x
+        for _ in range(max_iter):
+            stn = self.state(xn, leverage=False)
+            if stn is None:
+                # An iterate outside the polytope does not mean the exact
+                # solution is: pull it back towards the last valid iterate.
+                for _ in range(10):
+                    xn = 0.5 * (xn + x_prev)
+                    stn = self.state(xn, leverage=False)
+                    if stn is not None:
+                        break
+                if stn is None:
+                    return None
+            x_prev = xn
+            xnew = x + 0.5 * eta * (q1 + self.velocity(stn, sh))
+            done = np.max(np.abs(xnew - xn)) <= tol * (1.0 + np.max(np.abs(xn)))
+            xn = xnew
+            if done:
+                break
+        if not done:
+            return None
+        st2 = self.state(xn, leverage=True)
+        if st2 is None:
+            return None
+        s2 = sh - 0.5 * eta * self.grad_x(st2, sh)
+        if not np.all(np.isfinite(s2)):
+            return None
+        return xn, s2, st2
+
+    def center(self, x: np.ndarray, max_iter: int = 30) -> np.ndarray:
+        """Damped Newton steps towards the analytic centre of the polytope."""
+        def f(z: np.ndarray) -> float:
+            return float(-np.sum(np.log(z - self.l)) - np.sum(np.log(self.u - z)))
+
+        fx = f(x)
+        for _ in range(max_iter):
+            st = self.state(x, leverage=False)
+            if st is None:
+                break
+            g1 = -1.0 / (x - self.l) + 1.0 / (self.u - x)
+            t = st["h"] * g1
+            r = cho_solve(st["c"], self.A @ t, check_finite=False)
+            dx = -(t - st["h"] * (self.A.T @ r))
+            dec = -g1 @ dx
+            if dec < 1e-8:
+                break
+            alpha = 1.0
+            while alpha > 1e-8:
+                xn = x + alpha * dx
+                if np.all(xn > self.l) and np.all(xn < self.u):
+                    fn = f(xn)
+                    if fn <= fx - 0.25 * alpha * dec:
+                        break
+                alpha /= 2.0
+            if alpha <= 1e-8:
+                break
+            x, fx = xn, fn
+        return x
+
+
+def _independent_rows(A: np.ndarray) -> np.ndarray:
+    """Indices of a maximal set of linearly independent rows of ``A``."""
+    nz = np.flatnonzero(np.abs(A).sum(axis=1) > 0)
+    if nz.size == 0:
+        return nz
+    _, R, p = qr(A[nz].T, pivoting=True, mode="economic")
+    d = np.abs(np.diag(R))
+    rank = int(np.sum(d > max(A.shape) * np.finfo(float).eps * d.max() * 10))
+    return np.sort(nz[p[:rank]])
+
+
+def _crhmc_start(A: np.ndarray, b: np.ndarray, l: np.ndarray, u: np.ndarray) -> np.ndarray:
+    """Point of ``A x = b`` with the largest relative distance ``r`` to both
+    bounds of every variable: max r s.t. l + r w <= x <= u - r w, w = (u - l)/2."""
+    m, n = A.shape
+    w = (u - l) / 2.0
+    c = np.concatenate([np.zeros(n), [-1.0]])
+    A_ub = np.vstack([
+        np.hstack([-np.eye(n), w[:, None]]),
+        np.hstack([np.eye(n), w[:, None]]),
+    ])
+    b_ub = np.concatenate([-l, u])
+    A_eq = np.hstack([A, np.zeros((m, 1))])
+    res = linprog(
+        c, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq, b_eq=b,
+        bounds=[(None, None)] * n + [(0.0, 1.0)], method="highs",
+    )
+    if not res.success or res.x[-1] <= 1e-9:
+        raise ValueError(
+            "Could not find an interior point: the flux polytope has empty "
+            "interior (it may be a single point or lower-dimensional than detected)."
+        )
+    return res.x[:n]
+
+
+def _sample_crhmc(
+    model: cobra.Model,
+    *,
+    n_samples: int,
+    thinning: int,
+    warmup: int,
+    seed: int | None,
+    fixed_width_tol: float,
+    n_steps: int = 16,
+) -> FluxSamplingResult:
+    """Constrained Riemannian Hamiltonian Monte Carlo (Kook et al. 2022).
+
+    Samples the flux polytope uniformly. See :func:`random_sampling`.
+    """
+    rng = np.random.default_rng(seed)
+    S, lb, ub, rxn_ids = _model_arrays(model)
+    n_rxns = len(rxn_ids)
+
+    # Fold implicitly-fixed reactions into the right-hand side and tighten the
+    # bounds to the flux variability range, which makes every reaction finite
+    # without changing the polytope.
+    fva = flux_variability_analysis(model, fraction_of_optimum=0.0)
+    min_f = fva["minimum"].reindex(rxn_ids).to_numpy()
+    max_f = fva["maximum"].reindex(rxn_ids).to_numpy()
+    fixed = (max_f - min_f) < fixed_width_tol
+    fixed_vals = (max_f + min_f) / 2.0
+    free = ~fixed
+    v0 = np.zeros(n_rxns)
+    v0[fixed] = fixed_vals[fixed]
+    fixed_ids = [rxn_ids[i] for i in np.flatnonzero(fixed)]
+
+    A = S[:, free]
+    b = -S[:, fixed] @ fixed_vals[fixed]
+    l = np.maximum(lb, min_f)[free]
+    u = np.minimum(ub, max_f)[free]
+    if not (np.all(np.isfinite(l)) and np.all(np.isfinite(u))):
+        raise ValueError(
+            "The flux polytope is unbounded. Give every reaction that can carry "
+            "unbounded flux a finite bound."
+        )
+
+    keep = _independent_rows(A)
+    A, b = A[keep], b[keep]
+    d = A.shape[1] - A.shape[0]
+
+    def result(samples: np.ndarray, acc: float | None, eta: float | None) -> FluxSamplingResult:
+        return FluxSamplingResult(
+            samples=pd.DataFrame(samples, columns=rxn_ids),
+            method="crhmc",
+            n_dimensions=max(d, 0),
+            fixed_reactions=fixed_ids,
+            accept_rate=acc,
+            step_size=eta,
+        )
+
+    if d <= 0:
+        x = (l + u) / 2.0
+        if A.shape[0]:
+            x = x - A.T @ np.linalg.solve(A @ A.T, A @ x - b)
+        v0[free] = x
+        return result(np.tile(v0, (n_samples, 1)), None, None)
+
+    prob = _CRHMCProblem(A, l, u)
+    x = prob.center(_crhmc_start(A, b, l, u))
+    st = prob.state(x, leverage=True)
+    assert st is not None
+
+    eta = 0.2 / np.sqrt(d)
+    target = 0.9
+    total = warmup + thinning * n_samples
+    samples = np.zeros((n_samples, n_rxns))
+    rec = n_acc = n_try = 0
+    AAt = cho_factor(A @ A.T, lower=True)
+
+    for it in range(1, total + 1):
+        s = np.sqrt(st["g"]) * rng.standard_normal(A.shape[1])
+        h0 = prob.energy(st, s)
+        xn, sn, stn = x, s, st
+        ok = True
+        for _ in range(n_steps):
+            out = prob.step(xn, sn, stn, eta)
+            if out is None:
+                ok = False
+                break
+            xn, sn, stn = out
+        acc_prob = 0.0
+        if ok:
+            acc_prob = min(1.0, float(np.exp(-(prob.energy(stn, sn) - h0))))
+            if not np.isfinite(acc_prob):
+                acc_prob = 0.0
+        accept = rng.random() < acc_prob
+        if accept:
+            x, st = xn, stn
+
+        if it <= warmup:
+            # Tune the step size towards the target acceptance. A failed
+            # implicit solve rejects a trajectory whose reverse could have
+            # succeeded, which biases the chain, so shrink hard on failure.
+            eta *= np.exp(0.3 * (acc_prob - target)) if ok else 0.6
+            if it == warmup:
+                # The tuning settles at the edge where implicit solves start
+                # to fail; cut the step to a third to leave a margin.
+                eta /= 3.0
+        else:
+            n_try += 1
+            n_acc += int(accept)
+
+        if it > warmup and (it - warmup) % thinning == 0:
+            xr = x - A.T @ cho_solve(AAt, A @ x - b)
+            v = v0.copy()
+            v[free] = xr
+            samples[rec] = v
+            rec += 1
+
+    return result(samples, n_acc / max(n_try, 1), float(eta))
 
 
 # --------------------------------------------------------------------------- #

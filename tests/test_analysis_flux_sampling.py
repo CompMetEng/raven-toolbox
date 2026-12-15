@@ -246,3 +246,62 @@ def test_unknown_method_raises(branched_model):
 def test_rejects_nonpositive_samples(branched_model):
     with pytest.raises(ValueError, match="n_samples"):
         random_sampling(branched_model, n_samples=0)
+
+
+# --------------------------------------------------------------------------- #
+# CRHMC
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def parallel_model():
+    """EX_in -> a -> {R1, R2} -> b -> EX_out: (R1, R2) is uniform on [0,6]^2 cut
+    by R1 + R2 <= 10, with mean(R1) 2.862, sd(R1) 1.681 and corr(R1, R2) -0.119."""
+    m = cobra.Model("parallel")
+    a, b = (cobra.Metabolite(x, compartment="c") for x in "ab")
+    m.add_metabolites([a, b])
+
+    def rxn(rid, mets, ub):
+        r = cobra.Reaction(rid, lower_bound=0.0, upper_bound=ub)
+        r.add_metabolites(mets)
+        return r
+
+    m.add_reactions([
+        rxn("EX_in", {a: 1}, 10.0),
+        rxn("R1", {a: -1, b: 1}, 6.0),
+        rxn("R2", {a: -1, b: 1}, 6.0),
+        rxn("EX_out", {b: -1}, 1000.0),
+    ])
+    return m
+
+
+def test_crhmc_keeps_steady_state_and_bounds(branched_model):
+    res = random_sampling(
+        branched_model, 30, method="crhmc", seed=1, warmup=20, thinning=1,
+    )
+    assert isinstance(res, FluxSamplingResult)
+    assert res.method == "crhmc"
+    assert res.n_dimensions == 2
+    assert res.samples.shape == (30, 5)
+    S = cobra.util.create_stoichiometric_matrix(branched_model, array_type="dense")
+    assert np.abs(S @ res.samples.to_numpy().T).max() < 1e-8
+    assert (res.samples["sup"] <= 10.0 + 1e-8).all()
+    assert (res.samples.to_numpy() >= -1e-8).all()
+
+
+def test_crhmc_is_uniform_on_known_polytope(parallel_model):
+    # An integrator biased by failed implicit solves is too narrow here (sd 1.5,
+    # no correlation); the bounds are loose because the chain is short.
+    res = random_sampling(parallel_model, 1200, method="crhmc", seed=1)
+    r1, r2 = res.samples["R1"].to_numpy(), res.samples["R2"].to_numpy()
+    assert r1.mean() == pytest.approx(2.862, abs=0.4)
+    assert 1.55 < r1.std() < 1.85
+    assert np.corrcoef(r1, r2)[0, 1] < -0.03
+
+
+def test_crhmc_is_reproducible_for_a_seed(branched_model):
+    kw = dict(method="crhmc", warmup=20, thinning=1)
+    a = random_sampling(branched_model, 10, seed=7, **kw).samples
+    b = random_sampling(branched_model, 10, seed=7, **kw).samples
+    c = random_sampling(branched_model, 10, seed=8, **kw).samples
+    assert a.equals(b)
+    assert not a.equals(c)
+

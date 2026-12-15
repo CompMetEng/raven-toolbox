@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Analysis
+
+* New: `random_sampling` takes `method="crhmc"`, Constrained Riemannian Hamiltonian Monte Carlo (Kook et al. 2022, the algorithm of the MATLAB package PolytopeSampler), a near-uniform sampler of the flux polytope that adapts its steps to the shape of the polytope and mixes well where `achr` and `chrr` do not, at a higher cost per step. One step is a whole Hamiltonian trajectory, so the defaults of `thinning` and `warmup` with this method are 1 and 100; for `achr` and `chrr` they stay 100 and 1000 (`thinning` and `warmup` default to `None` and the method picks them). `FluxSamplingResult` has the new fields `accept_rate` and `step_size`. RAVEN has the same method as `randomSampling(model, n, 'method', 'crhmc')`.
+
 ### Breaking changes
 
 * `annotation.load_delta_g` and `annotation.save_delta_g` are the new names of `load_delta_g_csv` and `save_delta_g_csv`, after RAVEN's `loadDeltaG` and `saveDeltaG`, and the old names are removed. The files are tab-delimited by default, with the header `id`, `deltaG`; a file with the extension `.csv` is comma-delimited, and `sep` sets any other delimiter. `load_delta_g` reads the first and the second column when `id_column` and `value_column` are not given (was: the columns `Var1` and `Var2`), and records a value as a float whatever the other rows hold (a tab-delimited column without a missing value is read as integers by pandas, so `10000000` would otherwise be recorded as `"10000000"` instead of `"10000000.0"`). `save_delta_g` writes the header `id`, `deltaG` (was: `Var1`, `Var2`), values with up to 15 significant digits and `NaN` for a missing value (was: `121.0` and an empty field), so that it writes the same file as RAVEN's `saveDeltaG`.
