@@ -20,7 +20,7 @@ function generate_oracles(only)
 % is recorded in oracles/PROVENANCE.md by this function.
 %
 % generate_oracles('lipids') writes only the oracles of the lipid conversion
-% (tests/parity/test_lipids.py) and records their RAVEN commit in
+% (tests/parity/test_lipids_parity.py) and records their RAVEN commit in
 % oracles/PROVENANCE_lipids.md, so that the other oracles keep their recorded
 % provenance. The lipid functions are in RAVEN's src/lipids.
 
