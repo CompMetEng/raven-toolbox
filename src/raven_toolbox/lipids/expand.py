@@ -561,8 +561,8 @@ class _Builder:
             row = e["row"]
             rxn = cobra.Reaction(e["id"], name=(row.name if row else f"{name} ({e['chains_text']})"),
                                  subsystem=subsystem, lower_bound=bounds[0], upper_bound=bounds[1])
-            rxn.annotation = annotation
-            rxn.notes = notes
+            rxn.annotation = copy.deepcopy(annotation)
+            rxn.notes = copy.deepcopy(notes)
             if row and row.note:
                 rxn.notes["note"] = row.note
             added.append((rxn, {model.metabolites.get_by_id(m): c for m, c in e["stoich"].items()},

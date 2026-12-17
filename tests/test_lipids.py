@@ -232,6 +232,20 @@ def test_slimer_expands_by_chain_balance():
     assert model.metabolites.get_by_id("slm_0001_181").name == "lyso A (18:1)"
 
 
+def test_expanded_reactions_do_not_share_notes_with_each_other():
+    """A note written for one expansion stays with that expansion."""
+    from raven_toolbox.lipids.expand import slimer
+
+    model, config = _toy()
+    model.reactions.get_by_id("r_0002").notes = {"note": "parent note"}
+    config.reactions[0].note = "note of the table row"
+    slimer(model, config, log=lambda *_: None)
+    notes = {r.id: r.notes.get("note") for r in model.reactions
+             if r.id.startswith("slr_") or r.id == "r_0002"}
+    assert notes["r_0002"] == "note of the table row"
+    assert sorted(v for k, v in notes.items() if k != "r_0002") == ["parent note"] * 3
+
+
 def test_slimer_refuses_existing_created_ids():
     from raven_toolbox.lipids.expand import SlimerError, slimer
 

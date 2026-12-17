@@ -104,12 +104,28 @@ def test_raven_fixtures_agree(lipid_dir, raven_root):
     assert not diff_models(built, read_yaml_model(theirs / "slime.yml")).differences
 
 
+def _fields(model) -> dict:
+    """Everything of a reaction and a metabolite that ``diff_models`` does not compare."""
+    def subsystem(value):
+        return tuple(value) if isinstance(value, list | tuple) else (value,) if value else ()
+
+    return {
+        **{("rxn", r.id): (r.name, subsystem(r.subsystem), dict(r.annotation), dict(r.notes))
+           for r in model.reactions},
+        **{("met", m.id): (m.name, m.formula or "", m.charge or 0, m.compartment,
+                           dict(m.annotation))
+           for m in model.metabolites},
+    }
+
+
 def test_yeast_gem_agrees_with_matlab():
     """The conversion of yeast-GEM, needs ``$LIPIDS_PARITY_DIR`` (see tests/parity/README.md).
 
     The directory holds ``config.yml`` with its tables and ``pooled.yml``, and ``slime.yml``,
     the SLIME model that MATLAB's ``slimer`` builds from it. The Python ``slimer`` must give
-    the same model.
+    the same model: what ``diff_models`` compares, and also the names, subsystems, notes and
+    annotations of the reactions and the names, formulas, charges and annotations of the
+    metabolites.
     """
     root = os.environ.get("LIPIDS_PARITY_DIR")
     if not root:
@@ -117,5 +133,10 @@ def test_yeast_gem_agrees_with_matlab():
     folder = Path(root)
     config = read_config(folder / "config.yml")
     built = slimer(read_yaml_model(folder / "pooled.yml"), config, log=lambda *_: None)
-    report = diff_models(built, read_yaml_model(folder / "slime.yml"), max_per_category=10)
+    expected = read_yaml_model(folder / "slime.yml")
+    report = diff_models(built, expected, max_per_category=10)
     assert not report.differences, report.differences[:10]
+    ours, theirs = _fields(built), _fields(expected)
+    assert ours.keys() == theirs.keys()
+    different = [key for key in ours if ours[key] != theirs[key]]
+    assert not different, [(key, ours[key], theirs[key]) for key in different[:3]]

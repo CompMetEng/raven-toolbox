@@ -83,7 +83,7 @@ Two sources, with different trade-offs:
    Commit the resulting JSON, and note the RAVEN commit it came from in
    `oracles/PROVENANCE.md`.
 
-## Lipid conversion (`test_lipids.py`)
+## Lipid conversion (`test_lipids_parity.py`)
 
 The lipid conversion (`raven_toolbox.lipids`, RAVEN's `src/lipids`) is tier 1: `slimer` and
 `setLipidComposition` are deterministic, so both implementations must give the same model from
@@ -121,8 +121,9 @@ should be the reference by default:
    'slime.yml')`), otherwise the test compares this package with itself. RAVEN's `tLipids`
    runs the opposite comparison when `LIPIDS_PARITY_DIR` holds a `slime.yml` written by
    Python. Both runs are not part of CI; they were run when the functions were written and
-   agree on all 3,978 reactions and 2,725 metabolites (coefficients, bounds, names, formulas,
-   gene rules and SBO annotations).
+   agree on all 3,978 reactions and 2,725 metabolites: `diff_models` (coefficients, bounds,
+   gene rules, formulas, charges, compartments) and also names, subsystems, notes and
+   annotations (SBO terms), which `diff_models` does not compare.
 
 Two things that look like differences are not. RAVEN's `addRxns` writes coefficients through
 an equation text that keeps only some digits, so MATLAB's `slimer` sets the coefficients of the
