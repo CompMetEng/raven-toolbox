@@ -123,20 +123,25 @@ def test_pooled_growth_matches_slime_model(converted):
 @needs_model
 def test_config_ids_against_pooled_model(converted):
     """Created ids are absent from the pooled model; referenced ids are present."""
+    from raven_toolbox.lipids.validate import validate_config
+
     _, _, pooled, config, _ = converted
-    mets, rxns = {m.id for m in pooled.metabolites}, {r.id for r in pooled.reactions}
-    kept = {c.name for c in config.classes if c.name_style == "metabolite"}
-    for s in config.species:
-        assert s.parent_met in mets
-        assert (s.met_id in mets) == (s.lipid_class in kept), s.met_id
-        assert not s.split_rxn_id or s.split_rxn_id not in rxns
-    for r in config.reactions:
-        assert r.parent_rxn in rxns
-        assert r.rxn_id == r.parent_rxn or r.rxn_id not in rxns
-    for c in config.classes:
-        for met_id in (c.backbone_met, c.biomass_met):
-            assert not met_id or met_id in mets
-        assert not c.transport_rxn or c.transport_rxn in rxns
+    assert validate_config(pooled, config) == []
+
+
+def test_validate_config_reports_bad_ids():
+    from raven_toolbox.lipids.validate import validate_config
+
+    model, config = _toy()
+    config.species[0].parent_met = "s_9999"
+    config.reactions[0].parent_rxn = "r_9999"
+    config.species[0].split_rxn_id = "r_0001"
+    problems = validate_config(model, config)
+    assert any("s_9999" in p for p in problems)
+    assert any("r_9999" in p for p in problems)
+    assert any("split reaction r_0001 is in the model" in p for p in problems)
+    model, config = _toy()
+    assert validate_config(model, config) == []
 
 
 @needs_model
