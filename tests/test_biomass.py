@@ -468,3 +468,92 @@ def test_scale_biomass_balance_out_with_unset_charge_changes_nothing():
     with pytest.raises(ValueError, match="d_c"):
         scale_biomass(m, cfg, "protein", 0.2, balance_out="DNA")
     assert {r.id: dict(r.metabolites) for r in m.reactions} == before
+
+
+# --- molar masses of metabolites whose formula gives none -------------
+
+def _lipid_model() -> tuple[cobra.Model, BiomassConfig]:
+    """A lipid class with R groups in its formula, one pseudoreaction in mmol."""
+    m = cobra.Model("lipid")
+    m.compartments = {"c": "cytoplasm"}
+    pc = cobra.Metabolite("pc_c", name="phosphatidylcholine", compartment="c", charge=0,
+                          formula="C10H18NO8PR2")
+    erg = cobra.Metabolite("erg_c", name="ergosterol", compartment="c", charge=0,
+                           formula="C28H44O")
+    lipid = cobra.Metabolite("lipid_c", name="lipid", compartment="c", charge=0)
+    h = cobra.Metabolite("h_c", name="H+", compartment="c", charge=1)
+    rxn = cobra.Reaction("r_lipid", name="lipid pseudoreaction")
+    m.add_reactions([rxn])
+    rxn.add_metabolites({pc: -0.02, erg: -0.05, lipid: 1.0})
+    m.add_metabolites([h])
+    config = BiomassConfig.from_components(
+        "r_biomass", "h_c", [BiomassComponent("lipid", "lipid pseudoreaction")])
+    return m, config
+
+
+def test_r_group_formula_counts_without_chains_by_default():
+    m, config = _lipid_model()
+    erg = 28 * 12.01 + 44 * 1.008 + 15.999
+    pc_head = 10 * 12.01 + 18 * 1.008 + 14.007 + 8 * 15.999 + 30.974     # R counts as zero
+    assert sum_biomass(m, config)["lipid"] == pytest.approx((0.05 * erg + 0.02 * pc_head) / 1000)
+
+
+def test_metabolite_mass_replaces_the_formula_mass():
+    m, config = _lipid_model()
+    with_mass = BiomassConfig.from_components(
+        config.biomass_rxn, config.proton_met, config.components,
+        metabolite_mass={"pc_c": 760.0})
+    erg = 28 * 12.01 + 44 * 1.008 + 15.999
+    assert sum_biomass(m, with_mass)["lipid"] == pytest.approx((0.05 * erg + 0.02 * 760.0) / 1000)
+
+
+def test_metabolite_mass_keeps_the_strategy_offset():
+    m, config = _lipid_model()
+    config = BiomassConfig(
+        "r_biomass", "h_c", (BiomassComponent("lipid", "lipid pseudoreaction", "mw_minus_water"),),
+        metabolite_mass={"pc_c": 760.0, "erg_c": 400.0})
+    expected = (0.05 * (400.0 - 18.015) + 0.02 * (760.0 - 18.015)) / 1000
+    assert sum_biomass(m, config)["lipid"] == pytest.approx(expected)
+
+
+def test_metabolite_mass_is_not_used_with_the_grams_strategy():
+    m, _ = _lipid_model()
+    config = BiomassConfig(
+        "r_biomass", "h_c", (BiomassComponent("lipid", "lipid pseudoreaction", "grams"),),
+        metabolite_mass={"pc_c": 760.0})
+    assert sum_biomass(m, config)["lipid"] == pytest.approx(0.07)
+
+
+def test_metabolite_mass_gives_a_mass_for_an_empty_formula():
+    m, config = _lipid_model()
+    m.metabolites.get_by_id("pc_c").formula = ""
+    with pytest.raises(ValueError, match="empty formula"):
+        sum_biomass(m, config)
+    with_mass = BiomassConfig.from_components(
+        config.biomass_rxn, config.proton_met, config.components,
+        metabolite_mass={"pc_c": 760.0})
+    assert sum_biomass(m, with_mass)["lipid"] > 0
+
+
+@pytest.mark.parametrize("mass", [0.0, -1.0, float("nan"), float("inf")])
+def test_metabolite_mass_must_be_positive_and_finite(mass):
+    with pytest.raises(ValueError, match="molar mass"):
+        BiomassConfig("r_biomass", "h_c", metabolite_mass={"pc_c": mass})
+
+
+def test_config_with_metabolite_mass_is_copied_equal_and_hashable():
+    masses = {"pc_c": 760.0}
+    config = BiomassConfig("r_biomass", "h_c", metabolite_mass=masses)
+    masses["pc_c"] = 1.0
+    assert config.metabolite_mass == {"pc_c": 760.0}
+    assert config == BiomassConfig("r_biomass", "h_c", metabolite_mass={"pc_c": 760.0})
+    assert isinstance(hash(config), int)
+
+
+def test_scale_biomass_uses_metabolite_mass():
+    m, config = _lipid_model()
+    config = BiomassConfig.from_components(
+        config.biomass_rxn, config.proton_met, config.components,
+        metabolite_mass={"pc_c": 760.0})
+    scale_biomass(m, config, "lipid", 0.2)
+    assert sum_biomass(m, config)["lipid"] == pytest.approx(0.2)

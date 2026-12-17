@@ -5,7 +5,8 @@
 ### Biomass
 
 * `BiomassComponent` has the optional fields `metabolite_name` (the name of the metabolite its pseudoreaction produces, if it is not the component name) and `scale_with` (`LinkedPseudoreaction` entries that `rescale_pseudoreaction`, and so `scale_biomass`, rescale by the same factor but that do not count in the mass fractions, such as the lipid chain next to the lipid backbone).
-* 
+* `BiomassConfig` has the optional field `metabolite_mass` (molar mass in g/mol by metabolite id). `sum_biomass`, and so `scale_biomass`, use it instead of the mass from the formula, for metabolites such as a lipid class with R groups, whose formula gives no mass.
+
 ### Annotation
 
 * `add_sbo_terms` also assigns SBO:0000243 (gene) to the genes. Existing gene SBO terms are kept. Pass `assign_genes=False` to leave the genes as they are.

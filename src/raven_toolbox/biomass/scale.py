@@ -8,6 +8,7 @@ parameterised module that other GEMs can configure via
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 
 import cobra
 
@@ -38,19 +39,21 @@ def sum_biomass(model: cobra.Model, config: BiomassConfig) -> dict[str, float]:
     model : cobra.Model
         Model that holds the biomass pseudoreactions. It is not modified.
     config : BiomassConfig
-        Biomass components, their pseudoreaction names and their mass strategies.
+        Biomass components, their pseudoreaction names and their mass strategies. A molar mass
+        in ``config.metabolite_mass`` is used instead of the mass from the formula of that
+        metabolite.
 
     Raises
     ------
     ValueError
         If a substrate of a component whose mass strategy is not ``"grams"`` has an
         empty formula or a formula with an element missing from the atomic-weight
-        table.
+        table, and no mass in ``config.metabolite_mass``.
     """
     fractions: dict[str, float] = {}
     total = 0.0
     for comp in config.components:
-        f = _component_fraction(model, comp)
+        f = _component_fraction(model, comp, config.metabolite_mass)
         fractions[comp.name] = f
         total += f
     fractions["total"] = total
@@ -246,7 +249,9 @@ def _scratch_copy(model: cobra.Model, config: BiomassConfig) -> cobra.Model:
     return scratch
 
 
-def _component_fraction(model: cobra.Model, comp: BiomassComponent) -> float:
+def _component_fraction(
+    model: cobra.Model, comp: BiomassComponent, metabolite_mass: Mapping[str, float]
+) -> float:
     """Compute g/gDW of a single component from its pseudoreaction."""
     try:
         rxn = _find_pseudoreaction(model, comp)
@@ -264,7 +269,7 @@ def _component_fraction(model: cobra.Model, comp: BiomassComponent) -> float:
     offset = _mw_offset(comp.mass_strategy)
     mass_g = 0.0
     for met, coef in substrates:
-        mw = _formula_mw(met.formula or "")
+        mw = metabolite_mass.get(met.id) or _formula_mw(met.formula or "")
         if mw == 0:
             raise ValueError(
                 f"Metabolite {met.id} ({met.name!r}) has an empty "

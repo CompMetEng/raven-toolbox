@@ -1,7 +1,8 @@
 """Configuration types for the biomass module."""
 from __future__ import annotations
 
-from collections.abc import Iterable
+import math
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -22,6 +23,9 @@ from typing import Literal
 #: ``"grams"``              substrate coefficients are already in
 #:                          g/gDW (e.g. the lipid-backbone
 #:                          pseudoreaction). No MW lookup takes place.
+#:
+#: A molar mass in ``BiomassConfig.metabolite_mass`` replaces the one from the formula in the
+#: first three strategies; the offset of the strategy is still applied to it.
 MassStrategy = Literal["mw", "mw_minus_2h", "mw_minus_water", "grams"]
 
 
@@ -102,16 +106,31 @@ class BiomassConfig:
     components
         Ordered tuple of :class:`BiomassComponent` describing every
         non-top-level pseudoreaction that contributes to mass.
+    metabolite_mass
+        Molar mass (g/mol) by ``model.metabolites[*].id``, for metabolites whose mass the
+        formula does not give, such as a lipid class with R groups in its formula (R counts as
+        zero mass). :func:`sum_biomass`, and so :func:`scale_biomass`, use the mass here instead of
+        the one from the formula. A component with the ``"grams"`` strategy does not use it.
+        The mapping is copied; every mass must be finite and above zero.
     """
 
     biomass_rxn: str
     proton_met: str
     components: tuple[BiomassComponent, ...] = field(default_factory=tuple)
+    metabolite_mass: Mapping[str, float] = field(default_factory=dict, hash=False)
 
     def __post_init__(self) -> None:
         # Freeze the components into a tuple even if a list was passed.
         if not isinstance(self.components, tuple):
             object.__setattr__(self, "components", tuple(self.components))
+        masses = dict(self.metabolite_mass)
+        for met_id, mass in masses.items():
+            if not (math.isfinite(mass) and mass > 0):
+                raise ValueError(
+                    f"metabolite_mass of {met_id!r} is {mass!r}; a molar mass must be finite "
+                    "and above zero."
+                )
+        object.__setattr__(self, "metabolite_mass", masses)
 
     @classmethod
     def from_components(
@@ -119,12 +138,13 @@ class BiomassConfig:
         biomass_rxn: str,
         proton_met: str,
         components: Iterable[BiomassComponent],
+        metabolite_mass: Mapping[str, float] | None = None,
     ) -> BiomassConfig:
         """Build a :class:`BiomassConfig` from any iterable of components.
 
         The result equals the one from calling the class directly."""
         return cls(biomass_rxn=biomass_rxn, proton_met=proton_met,
-                   components=tuple(components))
+                   components=tuple(components), metabolite_mass=metabolite_mass or {})
 
     def get(self, component_name: str) -> BiomassComponent:
         """Return the component with the given name; raise ``KeyError`` if there is none."""
