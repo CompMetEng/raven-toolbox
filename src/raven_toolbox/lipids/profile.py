@@ -60,15 +60,17 @@ def read_profile(config_yml: Path) -> UnslimerProfile:
     if missing:
         raise ProfileError(f"{SECTION}.slime_layer lacks {missing}")
     chain_names = {}
-    for label, entry in (raw.get("chain_names") or {}).items():
-        chain_names[str(label)] = (str(entry["fatty_acid"]),
-                                   tuple(str(n) for n in entry.get("acyl_coa") or ()))
+    for entry in raw.get("chain_names") or ():
+        chain_names[str(entry["label"])] = (str(entry["fatty_acid"]),
+                                            tuple(str(n) for n in entry.get("acyl_coa") or ()))
     return UnslimerProfile(
         slime_layer=layer,
         excluded_classes=[str(c) for c in raw.get("excluded_classes") or ()],
         chain_names=chain_names,
-        lookup_classes={str(k): str(v) for k, v in (raw.get("lookup_classes") or {}).items()},
-        merge_names={str(k): {str(n) for n in v} for k, v in (raw.get("merge_names") or {}).items()})
+        lookup_classes={str(e["class"]): str(e["template"])
+                        for e in raw.get("lookup_classes") or ()},
+        merge_names={str(e["name"]): {str(n) for n in e["members"]}
+                     for e in raw.get("merge_names") or ()})
 
 
 def write_profile(profile: UnslimerProfile, config_yml: Path) -> None:
@@ -79,13 +81,17 @@ def write_profile(profile: UnslimerProfile, config_yml: Path) -> None:
     section = CommentedMap()
     section["slime_layer"] = CommentedMap((k, profile.slime_layer[k]) for k in _LAYER_KEYS)
     section["excluded_classes"] = list(profile.excluded_classes)
-    names = CommentedMap()
+    # Lists of entries, not mappings keyed by name, so that a reader that turns keys into
+    # variable names (RAVEN's parseYAML) keeps the chain labels and class names.
+    names = CommentedSeq()
     for label, (fatty_acid, acyl_coa) in profile.chain_names.items():
-        entry = CommentedMap(fatty_acid=fatty_acid, acyl_coa=_flow(acyl_coa))
-        names[DoubleQuotedScalarString(label)] = entry
+        names.append(CommentedMap(label=DoubleQuotedScalarString(label), fatty_acid=fatty_acid,
+                                  acyl_coa=_flow(acyl_coa)))
     section["chain_names"] = names
-    section["lookup_classes"] = dict(profile.lookup_classes)
-    section["merge_names"] = {k: sorted(v) for k, v in profile.merge_names.items()}
+    section["lookup_classes"] = [CommentedMap(**{"class": k}, template=v)
+                                 for k, v in profile.lookup_classes.items()]
+    section["merge_names"] = [CommentedMap(name=k, members=sorted(v))
+                              for k, v in profile.merge_names.items()]
     buffer = io.StringIO()
     yaml.dump({SECTION: section}, buffer)
     # Splice the text, so that the other sections stay byte for byte as they are.
