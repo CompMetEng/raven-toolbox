@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Lipids
+
+* The new `lipids` package converts a model between the pooled lipid formulation (one metabolite per lipid class, with R groups for the acyl chains) and the SLIME formulation (one metabolite per chain combination). `slimer(model, config, condition)` builds the SLIME model from a pooled model and a lipid config, `set_lipid_composition(model, config, condition)` sets the lipid composition of the pooled model from the class and chain abundances of a condition, and `unslimer(model, profile)` converts a SLIME model into a pooled model and returns the config. The config is a `lipids:` section of a `config.yml` and the TSV tables beside it (`read_config`, `write_config`); the names `unslimer` reads in the SLIME model are an `UnslimerProfile` in the `lipid_conversion:` section (`read_profile`, `write_profile`). Chain-specific reactions are found by balancing the acyl chains of each reaction; reactions that the balance leaves ambiguous are listed in `exceptions.tsv`, and `slimer` stops with an `AmbiguousExpansion` error for any other (`ambiguity="first"` takes the first). The coefficients of the split reactions use the atomic masses of the biomass functions.
+
 ### Biomass
 
 * `BiomassComponent` has the optional fields `metabolite_name` (the name of the metabolite its pseudoreaction produces, if it is not the component name) and `scale_with` (`LinkedPseudoreaction` entries that `rescale_pseudoreaction`, and so `scale_biomass`, rescale by the same factor but that do not count in the mass fractions, such as the lipid chain next to the lipid backbone).
