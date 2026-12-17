@@ -83,6 +83,53 @@ Two sources, with different trade-offs:
    Commit the resulting JSON, and note the RAVEN commit it came from in
    `oracles/PROVENANCE.md`.
 
+## Lipid conversion (`test_lipids.py`)
+
+The lipid conversion (`raven_toolbox.lipids`, RAVEN's `src/lipids`) is tier 1: `slimer` and
+`setLipidComposition` are deterministic, so both implementations must give the same model from
+the same config and pooled model. The checks run in both directions, because neither side
+should be the reference by default:
+
+1. **MATLAB oracle** (`lipids_composition.json`, `lipids_slime.json`). The fixture is a toy
+   pooled model with its config and tables in `tests/data/parity/lipids/` (authored here).
+   `generate_oracles('lipids')` runs MATLAB's `setLipidComposition` (condition `HIGH`) and
+   `slimer` (condition `REF`) on it and records ids, bounds, stoichiometry, names and formulas.
+   The Python tests assert that this package gives the same. The oracles have their own
+   `oracles/PROVENANCE_lipids.md`, so regenerating them does not change the provenance of the
+   others:
+
+   ```matlab
+   addpath(genpath('<RAVEN checkout>/src'))
+   cd scripts/parity
+   generate_oracles('lipids')
+   ```
+
+2. **Fixture copies in RAVEN** (`test_raven_fixtures_agree`, needs `RAVEN_ROOT` and a RAVEN
+   that has the lipid functions). RAVEN's `tests/function_tests/test_data/lipids/` holds copies
+   of the fixture, plus `pooled_high.yml` and `slime.yml`, which this package wrote. The test
+   asserts that the copies are byte-identical to the fixture here and that this package still
+   writes the same models. RAVEN's `tLipids` then compares its own result with those two
+   files. A change to the Python conversion that RAVEN does not follow fails in one of the
+   two places; a change to the fixture has to be made in both repositories.
+
+3. **yeast-GEM** (`test_yeast_gem_agrees_with_matlab`, needs `LIPIDS_PARITY_DIR`). The toy
+   model has no split reactions and four expansions, so it does not exercise the search over
+   the chain combinations of a genome-scale model. The same comparison on yeast-GEM needs a
+   directory with `config.yml` (and its `lipids/` tables), `pooled.yml`, and `slime.yml`. The
+   first two come from `unslimer` on yeast-GEM; `slime.yml` must be written by *MATLAB*
+   (`writeYAMLmodel(slimer(readYAMLmodel('pooled.yml'), readLipidConfig('config.yml')),
+   'slime.yml')`), otherwise the test compares this package with itself. RAVEN's `tLipids`
+   runs the opposite comparison when `LIPIDS_PARITY_DIR` holds a `slime.yml` written by
+   Python. Both runs are not part of CI; they were run when the functions were written and
+   agree on all 3,978 reactions and 2,725 metabolites (coefficients, bounds, names, formulas,
+   gene rules and SBO annotations).
+
+Two things that look like differences are not. RAVEN's `addRxns` writes coefficients through
+an equation text that keeps only some digits, so MATLAB's `slimer` sets the coefficients of the
+reactions it adds afterwards; a comparison that fails at 1e-5 on the split reactions means that
+step is missing. And `readYAMLmodel` of a model whose last metabolite has no reaction needs
+`S` at the full size of the model (fixed in RAVEN together with the lipid functions).
+
 ## Determinism
 
 `test_determinism.py` is not cross-language: it checks that raven-toolbox gives
@@ -99,6 +146,8 @@ It lives here because it protects the same property the parity tiers do.
 - Every RAVEN-authored model loads and round-trips without losing RAVEN's own
   fields (tier 1).
 - The deterministic paths return the same answer twice.
+- The lipid conversion gives the same toy model as MATLAB RAVEN, from recorded oracles and
+  from the fixture copies in RAVEN (tier 1); the yeast-GEM comparison is run by hand.
 - `test_genome_scale.py`, on a licensed nightly runner, checks that a
   genome-scale ftINIT extraction (`run_ftinit`) has not drifted from its
   recorded baseline (tier 2) — once a baseline exists; see

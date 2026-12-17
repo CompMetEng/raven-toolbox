@@ -1,0 +1,91 @@
+!!omap
+- metaData: !!omap
+  - id: toy
+  - name: blankName
+  - date: "2026-12-17"
+- metabolites:
+  - !!omap
+    - id: s_0001
+    - name: lyso A
+    - compartment: c
+    - charge: 0.0
+    - formula: C3R
+  - !!omap
+    - id: s_0002
+    - name: lyso B
+    - compartment: c
+    - charge: 0.0
+    - formula: C3R
+  - !!omap
+    - id: s_0003
+    - name: diacyl
+    - compartment: c
+    - charge: 0.0
+    - formula: C4R2
+  - !!omap
+    - id: s_0004
+    - name: acyl-CoA
+    - compartment: c
+    - charge: 0.0
+    - formula: C2R
+  - !!omap
+    - id: s_0005
+    - name: coenzyme A
+    - compartment: c
+    - charge: 0.0
+    - formula: ""
+  - !!omap
+    - id: s_0006
+    - name: acyl-CoA 16:0
+    - compartment: c
+    - charge: 0.0
+    - formula: C2R
+  - !!omap
+    - id: s_0007
+    - name: acyl-CoA 18:1
+    - compartment: c
+    - charge: 0.0
+    - formula: C2R
+  - !!omap
+    - id: s_0008
+    - name: lipid
+    - compartment: c
+    - charge: 0.0
+    - formula: ""
+  - !!omap
+    - id: s_0009
+    - name: H+
+    - compartment: c
+    - charge: 1.0
+    - formula: H
+- reactions:
+  - !!omap
+    - id: r_0001
+    - name: acyl-CoA pool
+    - metabolites: !!omap
+      - s_0004: 1.0
+      - s_0006: -0.5
+      - s_0007: -0.5
+    - lower_bound: -1000.0
+    - upper_bound: 1000.0
+  - !!omap
+    - id: r_0002
+    - name: acylation
+    - metabolites: !!omap
+      - s_0001: -1.0
+      - s_0003: 1.0
+      - s_0004: -1.0
+      - s_0005: 1.0
+    - lower_bound: 0.0
+    - upper_bound: 1000.0
+  - !!omap
+    - id: r_0003
+    - name: lipid pseudoreaction
+    - metabolites: !!omap
+      - s_0003: -0.001
+      - s_0008: 1.0
+    - lower_bound: 0.0
+    - upper_bound: 1000.0
+- genes: []
+- compartments: !!omap
+  - c: cytoplasm
