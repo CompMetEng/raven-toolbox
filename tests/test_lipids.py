@@ -390,5 +390,5 @@ def test_profile_round_trip_keeps_other_sections(tmp_path):
     write_profile(profile, path)
     assert path.read_text(encoding="utf-8") == first
     assert first.startswith("lipids:\n  tables: lipids/\nother: 1\n")
-    assert '"16:0":' in first
+    assert 'label: "16:0"' in first
     assert read_profile(path) == profile

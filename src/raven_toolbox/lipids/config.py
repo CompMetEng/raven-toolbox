@@ -152,11 +152,9 @@ def write_config(config: LipidConfig, config_yml: Path) -> None:
             pools[kind][comp] = entry
     section["pools"] = pools
     document["lipids"] = section
-    # A reloaded key such as 16:0 is plain text; quote it again for YAML 1.1 readers.
-    names = (document.get("lipid_conversion") or {}).get("chain_names")
-    if names:
-        for key in list(names):
-            names[DoubleQuotedScalarString(key)] = names.pop(key)
+    # A reloaded label such as 16:0 is plain text; quote it again for YAML 1.1 readers.
+    for entry in (document.get("lipid_conversion") or {}).get("chain_names") or ():
+        entry["label"] = DoubleQuotedScalarString(entry["label"])
 
     config_yml.parent.mkdir(parents=True, exist_ok=True)
     with config_yml.open("w", encoding="utf-8", newline="\n") as fh:
