@@ -358,14 +358,23 @@ class _Builder:
                 met_id = p.met.id
             stoich[met_id] = stoich.get(met_id, 0.0) + rxn.metabolites[p.met]
         key = self.key_of(parts, assignment)
-        return {"stoich": stoich, "key": key,
+        items = [f"{p.met.id}={chains_to_text(p.options[j].chains)}"
+                 for p, j in zip(parts, assignment, strict=True) if p.kind != "fixed"]
+        return {"stoich": stoich, "key": key, "participants": ",".join(sorted(items)),
                 "chains_text": "|".join(sorted(chains_to_text(c) for c in key))}
 
     def expand_all(self) -> tuple[list[cobra.Reaction], list[dict]]:
         by_key: dict[tuple[str, frozenset], list[ReactionRow]] = defaultdict(list)
+        unmatched: dict[tuple[str, frozenset], list[ReactionRow]] = defaultdict(list)
+        by_participants: dict[tuple[str, str], ReactionRow] = {}
         for rxn_row in self.config.reactions:
             configs = frozenset(chains_from_text(t) for t in rxn_row.chains.split("|"))
             by_key[(rxn_row.parent_rxn, configs)].append(rxn_row)
+            if rxn_row.participants:
+                text = ",".join(sorted(rxn_row.participants.split(",")))
+                by_participants.setdefault((rxn_row.parent_rxn, text), rxn_row)
+            else:
+                unmatched[(rxn_row.parent_rxn, configs)].append(rxn_row)
         exceptions: dict[str, list] = defaultdict(list)
         for exc_row in self.config.exceptions:
             exceptions[exc_row.parent_rxn].append(exc_row)
@@ -398,9 +407,13 @@ class _Builder:
             expansions = [self.expand(rxn, parts, a, by_key) for a in chosen]
             used: Counter = Counter()
             for e in expansions:
-                candidates = by_key.get((rxn.id, e["key"]), [])
-                row = candidates[used[e["key"]]] if used[e["key"]] < len(candidates) else None
-                used[e["key"]] += 1
+                # a row with participants belongs to the expansion with those participants; the
+                # other rows of the key go to the remaining expansions in the order of the table
+                row = by_participants.get((rxn.id, e["participants"]))
+                if row is None:
+                    candidates = unmatched.get((rxn.id, e["key"]), [])
+                    row = candidates[used[e["key"]]] if used[e["key"]] < len(candidates) else None
+                    used[e["key"]] += 1
                 e["row"] = row
                 e["parent"] = rxn
                 e["id"] = row.rxn_id if row else f"slr_{_number(rxn.id)}_{self.code_of_key(e)}"

@@ -65,6 +65,12 @@ def test_build_name_round_trips():
     assert build_species_name(pc, chains) == name
 
 
+def test_strip_chain_annotation_removes_the_generated_suffix():
+    assert strip_chain_annotation("MLCL:PC acyltransferase (16:0;16:1;18:0;16:1), mitochondrial") == \
+        "MLCL:PC acyltransferase, mitochondrial"
+    assert strip_chain_annotation("transfer (16:0;18:1|18:1;16:0)") == "transfer"
+
+
 def test_strip_chain_annotation():
     assert strip_chain_annotation("TAG lipase (1-16:0, 2-16:1, 3-16:0), lipid particle") == \
         "TAG lipase, lipid particle"
@@ -406,3 +412,51 @@ def test_profile_round_trip_keeps_other_sections(tmp_path):
     assert first.startswith("lipids:\n  tables: lipids/\nother: 1\n")
     assert 'label: "16:0"' in first
     assert read_profile(path) == profile
+
+
+@needs_model
+def test_rows_are_matched_to_expansions_by_participants_not_by_row_order(converted):
+    """The order of the rows of reactions.tsv does not change which expansion gets which row."""
+    import copy
+    import random
+
+    from raven_toolbox.lipids import slimer
+
+    _, _, pooled, config, _ = converted
+
+    def built(cfg):
+        model = pooled.copy()
+        slimer(model, cfg, log=lambda *_: None)
+        return {r.id: (r.name, r.gene_reaction_rule, r.notes.get("note", ""),
+                       tuple(sorted((m.id, round(c, 9)) for m, c in r.metabolites.items())))
+                for r in model.reactions}
+
+    reference = built(config)
+    shuffled = copy.deepcopy(config)
+    random.Random(7).shuffle(shuffled.reactions)
+    assert built(shuffled) == reference
+
+    # rows without participants are given out in the order of the table, as before
+    for row in shuffled.reactions:
+        row.participants = ""
+    assert built(shuffled) != reference
+
+
+@needs_model
+def test_unslimer_reads_the_names_that_slimer_generates(converted):
+    """An expansion without a row is named with its chains; converting it back works."""
+    import copy
+    from collections import Counter
+
+    from raven_toolbox.lipids import slimer, unslimer
+
+    _, _, pooled, config, _ = converted
+    count = Counter(r.parent_rxn for r in config.reactions)
+    without = copy.deepcopy(config)
+    dropped = [r for r in without.reactions if count[r.parent_rxn] == 1][:3]
+    without.reactions = [r for r in without.reactions if r not in dropped]
+    model = pooled.copy()
+    slimer(model, without, log=lambda *_: None)
+    assert any(r.id.startswith("slr_") for r in model.reactions)
+    unslimer(model, read_profile(CONFIG_YML), log=lambda *_: None)
+    assert len(model.reactions) == len(pooled.reactions)
