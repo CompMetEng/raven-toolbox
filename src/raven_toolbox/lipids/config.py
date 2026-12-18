@@ -18,13 +18,21 @@ SLIME_LAYER_KEYS = ("backbone_rxn", "chain_rxn", "merge_rxn", "backbone_exchange
 
 @dataclass
 class ReactionRow:
-    """A chain-specific reaction of the SLIME model and the pooled reaction it expands from."""
+    """A chain-specific reaction of the SLIME model and the pooled reaction it expands from.
+
+    ``chains`` holds the chain configurations of the widest participants (the key of the
+    expansion). ``participants`` lists the configuration of every class and pool participant,
+    as ``met=chains`` items separated by commas, and identifies the expansion exactly when
+    several expansions share the key. It is empty in tables written without it; ``slimer`` then
+    gives such rows to the expansions of their key in the order of the table.
+    """
     parent_rxn: str
     chains: str
     rxn_id: str
     name: str
     gpr: str = ""
     note: str = ""
+    participants: str = ""
 
 
 @dataclass

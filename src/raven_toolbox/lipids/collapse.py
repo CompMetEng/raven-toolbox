@@ -524,7 +524,9 @@ def unslimer(model: cobra.Model, profile: UnslimerProfile, *, condition="REF",
             chains=_reaction_chains_from(stoich_before, inv.species),
             rxn_id=rxn_id, name=name,
             gpr="" if gpr == parent.gene_reaction_rule else gpr,
-            note="" if note == parent_note else note))
+            note="" if note == parent_note else note,
+            participants=",".join(sorted(_participants(stoich_before, inv.species, pools, pool_of,
+                                                       coa_label, fa_label)))))
     reaction_rows.sort(key=lambda r: (r.parent_rxn, r.rxn_id))
 
     config = LipidConfig(
@@ -578,19 +580,25 @@ def _find_exceptions(model, config, original, inv, pool_of, parent_of, coa_label
         stoich = original[rxn_id][0]
         if parent not in differing or not species_ids & set(stoich):
             continue
-        items = []
-        for met_id in stoich:
-            species = inv.species.get(met_id)
-            if species is not None and species.lipid_class != FATTY_ACID_CLASS:
-                items.append(f"{species.parent_met}={chains_to_text(species.chains)}")
-            elif species is not None:
-                items.append(f"{pools['fatty_acid'][species.comp]['met']}={species.chains[0]}")
-            elif met_id in pool_of:
-                items.append(f"{pool_of[met_id]}={coa_label.get(met_id) or fa_label[met_id]}")
+        items = _participants(stoich, inv.species, pools, pool_of, coa_label, fa_label)
         rows.append(ExceptionRow(parent_rxn=parent, action="map", mapping=",".join(items)))
     log(f"  {len(differing)} pooled reactions expand differently from the input and get "
         f"{len(rows)} rows in exceptions.tsv")
     return rows
+
+
+def _participants(stoich, species, pools, pool_of, coa_label, fa_label) -> list[str]:
+    """The ``met=chains`` items of the class and pool participants of a chain-specific reaction."""
+    items = []
+    for met_id in stoich:
+        member = species.get(met_id)
+        if member is not None and member.lipid_class != FATTY_ACID_CLASS:
+            items.append(f"{member.parent_met}={chains_to_text(member.chains)}")
+        elif member is not None:
+            items.append(f"{pools['fatty_acid'][member.comp]['met']}={member.chains[0]}")
+        elif met_id in pool_of:
+            items.append(f"{pool_of[met_id]}={coa_label.get(met_id) or fa_label[met_id]}")
+    return items
 
 
 def _reaction_chains_from(stoich: dict[str, float], species: dict[str, Species]) -> str:
