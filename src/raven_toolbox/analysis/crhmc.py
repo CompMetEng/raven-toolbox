@@ -459,8 +459,9 @@ def sample_crhmc(
         (``info.n_returned``) differ by at most one (:func:`select_crhmc_draws`).
     seed : int, optional
         Seed, a non-negative integer below 2**32 (default: a new seed from the operating system, returned in
-        ``info.seed``). The chains of several workers use independent random streams of this seed. The same seed gives
-        the same samples with the same solver files on the same processor; it does not give the samples of MATLAB.
+        ``info.seed``). The chains of several workers use independent random streams of this seed. With one worker the same seed gives
+        the same samples with the same solver files on the same processor; with several workers the number of draws
+        depends on when the workers stop, so the samples vary. They are never the samples of MATLAB.
     max_time : float, optional
         Longest run time of the sampler in seconds (default 3600). If the effective sample size has not reached
         ``n_samples`` by then, the draws made so far are returned with a warning.
