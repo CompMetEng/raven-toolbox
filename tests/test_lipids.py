@@ -165,6 +165,17 @@ def test_config_round_trip(converted):
     assert again.chain_abundance == config.chain_abundance
 
 
+@needs_model
+def test_config_and_profile_are_read_and_written_with_string_paths(converted, tmp_path):
+    from raven_toolbox.lipids import write_config
+
+    _, _, _, config, _ = converted
+    target = str(tmp_path / "config.yml")
+    write_config(config, target)
+    assert read_config(target).classes == config.classes
+    assert read_profile(CONFIG_YML) == read_profile(str(CONFIG_YML))
+
+
 # ---------------------------------------------------------------------------
 # slimer on a small model
 # ---------------------------------------------------------------------------
@@ -488,7 +499,7 @@ def test_first_mode_without_exceptions_gives_every_expansion_a_unique_id(convert
 
 @needs_model
 def test_unslimer_reuses_the_class_metabolites_that_skipped_reactions_keep(converted):
-    """A reaction that slimer skips keeps its pooled metabolites; unslimer does not add copies."""
+    """A reaction that slimer skips keeps its pooled class and pool metabolites; unslimer adds no copies."""
     import copy
 
     from raven_toolbox.lipids import slimer, unslimer
@@ -497,7 +508,7 @@ def test_unslimer_reuses_the_class_metabolites_that_skipped_reactions_keep(conve
     _, _, pooled, config, _ = converted
     skipped = copy.deepcopy(config)
     parents = sorted({r.parent_rxn for r in skipped.reactions})
-    for parent in ("r_3160", "r_3372", "r_3845"):
+    for parent in ("r_3160", "r_3372", "r_3845", "r_0127"):
         assert parent in parents
         skipped.exceptions.append(ExceptionRow(parent_rxn=parent, action="skip"))
     model = pooled.copy()

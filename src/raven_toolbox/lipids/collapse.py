@@ -368,6 +368,15 @@ def unslimer(model: cobra.Model, profile: UnslimerProfile, *, condition="REF",
     pools: dict[str, dict[str, dict[str, str]]] = {"acyl_coa": {}, "fatty_acid": {}}
     template = {"acyl_coa": ("acyl-CoA", "acyl-CoA pool"),
                 "fatty_acid": ("fatty acid", "fatty acid pool")}
+    # a pool metabolite that slimer left in place, because a skipped reaction still uses it, is
+    # the pool metabolite of its compartment already
+    chain_met_ids = set(coa_label) | set(fa_label)
+    left_pools: dict[tuple[str, str], str] = {}
+    for m in model.metabolites:
+        if (m.name in (template["acyl_coa"][0], template["fatty_acid"][0])
+                and m.id not in chain_met_ids | species_ids | backbone_ids | set(layer.values())
+                and any(r.id not in slime_rxn_ids | layer_rxn_ids for r in m.reactions)):
+            left_pools.setdefault((m.name, m.compartment), m.id)
     for kind in ("acyl_coa", "fatty_acid"):
         members_by_comp = dict(pooled_mets[kind])
         if kind == "fatty_acid" and fa_class:
@@ -383,6 +392,8 @@ def unslimer(model: cobra.Model, profile: UnslimerProfile, *, condition="REF",
             generic_formula = F.to_generic(example.formula, [coa_label.get(example_id) or fa_label[example_id]])
             if kind == "fatty_acid" and fa_class and comp == "c":
                 met = model.metabolites.get_by_id(fa_class.biomass_met)
+            elif (template[kind][0], comp) in left_pools:
+                met = model.metabolites.get_by_id(left_pools[(template[kind][0], comp)])
             else:
                 met = cobra.Metabolite(ids.take("s"), compartment=comp)
                 model.add_metabolites([met])

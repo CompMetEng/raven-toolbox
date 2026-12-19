@@ -121,11 +121,12 @@ def _flow(items: list[str]) -> CommentedSeq:
     return seq
 
 
-def write_config(config: LipidConfig, config_yml: Path) -> None:
+def write_config(config: LipidConfig, config_yml: str | Path) -> None:
     """Write the ``lipids:`` section into ``config_yml`` and the TSV tables beside it.
 
     Other sections of an existing config.yml are kept.
     """
+    config_yml = Path(config_yml)
     yaml = YAML()
     yaml.width = 100
     yaml.indent(mapping=2, sequence=4, offset=2)
@@ -187,7 +188,7 @@ def write_config(config: LipidConfig, config_yml: Path) -> None:
 # ---------------------------------------------------------------------------
 # Read
 # ---------------------------------------------------------------------------
-def read_config(config_yml: Path) -> LipidConfig:
+def read_config(config_yml: str | Path) -> LipidConfig:
     """Read the ``lipids:`` section of ``config_yml`` and the TSV tables it references."""
     with Path(config_yml).open(encoding="utf-8") as fh:
         section = YAML(typ="safe").load(fh)["lipids"]
