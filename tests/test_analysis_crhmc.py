@@ -1,0 +1,381 @@
+"""Tests for ``sample_crhmc`` and the ``crhmc`` method of ``random_sampling``.
+
+The models have known flux distributions. ``parallel_model`` has two parallel reactions from A to B with
+R1 + R2 = IN <= 5 and R1, R2 >= 0, a triangle with legs 5 whose moments are known exactly. The draws cannot equal those of MATLAB, so correctness is statistical. The tests
+that sample need the solver files (set ``RAVEN_PYTHON_POLYTOPESOLVER``).
+"""
+import warnings
+
+import numpy as np
+import pytest
+from cobra import Metabolite, Model, Reaction
+
+from raven_toolbox.analysis import CRHMCInfo, FluxSamplingResult, random_sampling, sample_crhmc
+from raven_toolbox.analysis import crhmc as crhmc_module
+from raven_toolbox.analysis._polytope import solver as ps
+from raven_toolbox.analysis._polytope.polytope import PolytopeNumerical
+from raven_toolbox.analysis._polytope.sampler import SamplingWarning
+from raven_toolbox.analysis.crhmc import SamplingError, select_crhmc_draws
+
+
+def _available() -> bool:
+    try:
+        ps.load_library(4)
+        return True
+    except ps.SolverNotAvailable:
+        return False
+
+
+requires_solver = pytest.mark.skipif(not _available(), reason="no solver files (set RAVEN_PYTHON_POLYTOPESOLVER)")
+
+
+def _model(reactions: dict, bounds: dict, mets: list[str]) -> Model:
+    """``reactions`` maps an id to a stoichiometry dict; ``bounds`` maps an id to ``(lb, ub)``."""
+    m = Model("test")
+    cm = {i: Metabolite(i, compartment="c") for i in mets}
+    for rid, stoich in reactions.items():
+        r = Reaction(rid)
+        m.add_reactions([r])
+        r.add_metabolites({cm[k]: v for k, v in stoich.items()})
+        r.bounds = bounds[rid]
+    return m
+
+
+def parallel_model() -> Model:
+    return _model(
+        {"IN": {"A": 1}, "R1": {"A": -1, "B": 1}, "R2": {"A": -1, "B": 1}, "OUT": {"B": -1}},
+        {"IN": (0, 5), "R1": (0, 5), "R2": (0, 5), "OUT": (0, 10)},
+        ["A", "B"],
+    )
+
+
+# --------------------------------------------------------------------------- #
+# selection of the draws
+# --------------------------------------------------------------------------- #
+def test_select_keeps_all_draws_when_there_are_few():
+    assert select_crhmc_draws([3, 4, 5, 2], 20).tolist() == list(range(14))
+    assert select_crhmc_draws([3, 4, 5, 2], 14).tolist() == list(range(14))
+
+
+def test_select_shares_the_quota_between_the_chains():
+    n_draws = [100, 100, 100, 100]
+    cols = select_crhmc_draws(n_draws, 10)
+    assert cols.size == 10 and np.all(np.diff(cols) > 0)
+    per_chain = np.bincount(cols // 100, minlength=4)
+    assert per_chain.tolist() == [2, 2, 3, 3]  # equal draws: the later chains get the extra ones
+
+
+def test_select_gives_a_short_chain_all_its_draws():
+    cols = select_crhmc_draws([2, 50, 50, 50], 12)
+    per_chain = np.bincount(np.searchsorted([2, 52, 102], cols, side="right"), minlength=4)
+    assert per_chain[0] == 2 and per_chain.sum() == 12
+    assert per_chain.max() - per_chain[1:].min() <= 1
+
+
+def test_select_with_fewer_samples_than_chains_uses_the_last_chains():
+    cols = select_crhmc_draws([10, 10, 10, 10], 2)
+    assert cols.size == 2 and np.all(cols >= 20)
+
+
+def test_select_skips_a_chain_without_draws_and_spreads_evenly():
+    cols = select_crhmc_draws([0, 10, 10, 10], 6)
+    assert cols.size == 6 and np.all(cols < 30)
+    # evenly spaced within a chain: two draws of ten are the 3rd and 8th
+    assert select_crhmc_draws([10], 2).tolist() == [2, 7]
+
+
+def test_select_returns_exactly_the_requested_number():
+    rng = np.random.default_rng(0)
+    for _ in range(50):
+        n_draws = rng.integers(0, 40, size=4)
+        n = int(rng.integers(1, 120))
+        cols = select_crhmc_draws(n_draws, n)
+        assert cols.size == min(n, n_draws.sum())
+        assert len(set(cols.tolist())) == cols.size and np.all(np.diff(cols) > 0)
+
+
+# --------------------------------------------------------------------------- #
+# option and model checks (no solver needed)
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"n_samples": 0},
+        {"n_samples": 1.5},
+        {"seed": -1},
+        {"seed": 2**32},
+        {"seed": 1.5},
+        {"max_time": 0},
+        {"max_time": True},
+        {"n_workers": 0},
+        {"max_step": 0},
+        {"threads": 0},
+        {"threads": float("inf")},
+        {"min_flux_width": -1},
+        {"min_flux_width": float("nan")},
+        {"solver_threshold": -1},
+        {"run_parallel": "yes"},
+        {"solver_build": "gpu"},
+        {"fallback": 1},
+        {"flux_bounds": np.zeros((3, 2))},
+        {"flux_bounds": np.array([[1.0, 0.0]] * 4)},
+        {"flux_bounds": np.full((4, 2), np.inf)},
+    ],
+)
+def test_invalid_options_raise_value_error(kwargs):
+    with pytest.raises(ValueError, match="sample_crhmc"):
+        sample_crhmc(parallel_model(), **{"n_samples": 10, **kwargs})
+
+
+def test_reversed_bounds_raise_value_error():
+    m = parallel_model()
+    m.reactions.R1.bounds = (1, 2)
+    m.reactions.R1._lower_bound = 3  # bypass the checks of cobra
+    with pytest.raises(ValueError, match="lower bound above"):
+        sample_crhmc(m, 10)
+
+
+def test_unbounded_reactions_raise_sampling_error():
+    m = parallel_model()
+    m.reactions.OUT.bounds = (0, float("inf"))
+    with pytest.raises(SamplingError, match="finite"):
+        sample_crhmc(m, 10)
+
+
+@requires_solver
+def test_an_infeasible_model_raises_sampling_error():
+    m = parallel_model()
+    m.reactions.IN.bounds = (0, 1)
+    m.reactions.OUT.bounds = (2, 10)
+    with pytest.raises(SamplingError, match="no feasible"):
+        sample_crhmc(m, 10, min_flux_width=0)
+
+
+def test_missing_solver_raises_sampling_error(monkeypatch):
+    def fail(*a, **k):
+        raise ps.SolverNotAvailable("none here")
+
+    monkeypatch.setattr(crhmc_module, "load_library", fail)
+    with pytest.raises(SamplingError, match="not available"):
+        sample_crhmc(parallel_model(), 10, min_flux_width=0)
+
+
+def test_crhmc_options_are_refused_for_other_methods():
+    with pytest.raises(TypeError, match="crhmc"):
+        random_sampling(parallel_model(), 10, method="achr", max_time=5)
+
+
+def test_unknown_method_message_lists_crhmc():
+    with pytest.raises(ValueError, match="crhmc"):
+        random_sampling(parallel_model(), 10, method="nope")
+
+
+# --------------------------------------------------------------------------- #
+# sampling
+# --------------------------------------------------------------------------- #
+@requires_solver
+def test_parallel_reactions_are_sampled_uniformly():
+    m = parallel_model()
+    x, info = sample_crhmc(m, 2000, seed=3, min_flux_width=0)
+    assert isinstance(info, CRHMCInfo)
+    assert x.shape == (4, 2000)
+    ids = [r.id for r in m.reactions]
+    r1, r2 = x[ids.index("R1")], x[ids.index("R2")]
+    # R1 + R2 = IN <= 5 with R1, R2 >= 0 and OUT free to match: the triangle with legs 5, uniform
+    assert np.all(r1 >= -1e-8) and np.all(r2 >= -1e-8) and np.all(r1 + r2 <= 5 + 1e-8)
+    assert np.allclose(m.metabolites.A.constraint.lb, 0)
+    s = np.array([[1, -1, -1, 0], [0, 1, 1, -1]], dtype=float)
+    assert np.max(np.abs(s @ x)) < 1e-6
+    # the triangle with legs 5: mean 5/3, variance 25/18, covariance -25/36
+    assert r1.mean() == pytest.approx(5 / 3, abs=0.12)
+    assert r1.std() == pytest.approx(np.sqrt(25 / 18), abs=0.1)
+    assert np.corrcoef(r1, r2)[0, 1] == pytest.approx(-0.5, abs=0.07)
+    assert info.dimension == 2 and info.fixed_rxns == [] and info.thin_free_rxns == []
+    assert info.terminate == [1] and info.terminate_reason == ["samples"]
+    assert info.rhat_max < 1.05
+    assert info.n_returned.sum() == 2000 and info.n_samples_drawn >= 2000
+    assert info.fva_time == 0 and info.flux_bounds is None
+    assert info.solver_build in ("serial", "openmp") and info.seed == 3
+
+
+@requires_solver
+def test_a_fixed_reaction_stays_constant():
+    m = _model(
+        {"IN": {"A": 1}, "R1": {"A": -1, "B": 1}, "R2": {"A": -1, "B": 1}, "OUT": {"B": -1}, "FIX": {"C": 1}, "FIXOUT": {"C": -1}},
+        {"IN": (0, 10), "R1": (0, 10), "R2": (0, 10), "OUT": (0, 20), "FIX": (700, 700), "FIXOUT": (0, 1000)},
+        ["A", "B", "C"],
+    )
+    x, info = sample_crhmc(m, 300, seed=1, min_flux_width=1e-6)
+    ids = [r.id for r in m.reactions]
+    # FIX has equal bounds and is fixed by the presolve; FIXOUT is wide but coupled to it, a range of zero by FVA
+    assert info.fixed_rxns == ["FIXOUT"]
+    assert np.all(x[ids.index("FIX")] == 700) and np.all(x[ids.index("FIXOUT")] == 700)
+    assert np.std(x[ids.index("R1")]) > 0.5
+
+
+@requires_solver
+def test_a_thin_reaction_is_fixed_and_the_others_are_sampled():
+    m = _model(
+        {"IN": {"A": 1}, "R1": {"A": -1, "B": 1}, "R2": {"A": -1, "B": 1}, "OUT": {"B": -1}, "TH": {"C": 1}, "SINK": {"C": -1}},
+        {"IN": (0, 10), "R1": (0, 10), "R2": (0, 10), "OUT": (0, 20), "TH": (0, 1e-8), "SINK": (0, 10)},
+        ["A", "B", "C"],
+    )
+    x, info = sample_crhmc(m, 300, seed=2)
+    ids = [r.id for r in m.reactions]
+    assert "TH" in info.fixed_rxns and "SINK" in info.fixed_rxns
+    assert np.ptp(x[ids.index("TH")]) == 0
+    assert np.std(x[ids.index("R1")]) > 0.5
+    assert info.flux_bounds is not None and list(info.flux_bounds.columns) == ["minimum", "maximum"]
+    assert info.fva_time > 0
+
+
+@requires_solver
+def test_given_flux_bounds_skip_the_first_flux_variability_analysis():
+    m = parallel_model()
+    _, first = sample_crhmc(m, 100, seed=1)
+    assert first.flux_bounds is not None and first.fva_time > 0
+    _, second = sample_crhmc(m, 100, seed=1, flux_bounds=first.flux_bounds)
+    assert second.fva_time == 0 or second.fva_time < first.fva_time
+
+
+@requires_solver
+def test_without_min_flux_width_a_thin_reaction_is_sampled_exactly():
+    m = _model(
+        {"IN": {"A": 1}, "R1": {"A": -1, "B": 1}, "OUT": {"B": -1}, "TH": {"C": 1}, "SINK": {"C": -1}},
+        {"IN": (0, 10), "R1": (0, 10), "OUT": (0, 10), "TH": (0, 1e-3), "SINK": (0, 10)},
+        ["A", "B", "C"],
+    )
+    x, info = sample_crhmc(m, 400, seed=4, min_flux_width=0)
+    ids = [r.id for r in m.reactions]
+    assert info.fixed_rxns == []
+    th = x[ids.index("TH")]
+    assert th.min() >= -1e-9 and th.max() <= 1e-3 + 1e-9 and np.std(th) > 1e-4
+
+
+def _enzyme_model() -> Model:
+    # U = 1e-7 * R1 stays free: it is coupled to a wide reaction
+    m = _model(
+        {"IN": {"A": 1}, "R1": {"A": -1, "B": 1, "E": -1e-7}, "OUT": {"B": -1}, "U": {"E": 1}, "R2": {"A": -1, "B": 1}},
+        {"IN": (0, 10), "R1": (0, 10), "OUT": (0, 20), "U": (0, 10), "R2": (0, 10)},
+        ["A", "B", "E"],
+    )
+    return m
+
+
+@requires_solver
+def test_a_coupled_thin_reaction_stays_free():
+    m = _enzyme_model()
+    x, info = sample_crhmc(m, 300, seed=1)
+    ids = [r.id for r in m.reactions]
+    assert info.thin_free_rxns == ["U"] and "U" not in info.fixed_rxns
+    assert np.allclose(x[ids.index("U")], 1e-7 * x[ids.index("R1")], atol=1e-12, rtol=1e-4)
+    assert not info.fallback
+
+
+@requires_solver
+def test_fallback_fixes_the_thin_reactions_after_a_numerical_failure(monkeypatch):
+    m = _enzyme_model()
+    real = crhmc_module._sampler.sample
+    calls = []
+
+    def flaky(problem, n, opts):
+        calls.append(1)
+        if len(calls) == 1:
+            raise PolytopeNumerical("the central path failed")
+        return real(problem, n, opts)
+
+    monkeypatch.setattr(crhmc_module._sampler, "sample", flaky)
+    with pytest.warns(SamplingWarning, match="fixed in total"):
+        x, info = sample_crhmc(m, 200, seed=1)
+    assert info.fallback and "central path" in info.fallback_reason
+    assert "U" in info.fixed_rxns and info.thin_free_rxns == []
+    assert x.shape == (5, 200)
+
+
+@requires_solver
+def test_fallback_after_draws_that_miss_the_mass_balances(monkeypatch):
+    m = _enzyme_model()
+    real = crhmc_module._sampler.sample
+    calls = []
+
+    def corrupt(problem, n, opts):
+        out = real(problem, n, opts)
+        calls.append(1)
+        if len(calls) == 1:
+            out.samples = out.samples + 1.0
+        return out
+
+    monkeypatch.setattr(crhmc_module._sampler, "sample", corrupt)
+    with pytest.warns(SamplingWarning):
+        _, info = sample_crhmc(m, 100, seed=1)
+    assert info.fallback and "mass balances" in info.fallback_reason
+
+
+@requires_solver
+def test_without_fallback_a_failure_raises(monkeypatch):
+    def fail(problem, n, opts):
+        raise PolytopeNumerical("the central path failed")
+
+    monkeypatch.setattr(crhmc_module._sampler, "sample", fail)
+    with pytest.raises(SamplingError, match="switched off"):
+        sample_crhmc(_enzyme_model(), 100, seed=1, fallback=False)
+
+
+@requires_solver
+def test_both_reasons_are_reported_when_the_second_run_fails_too(monkeypatch):
+    def fail(problem, n, opts):
+        raise PolytopeNumerical("the central path failed")
+
+    monkeypatch.setattr(crhmc_module._sampler, "sample", fail)
+    with pytest.warns(SamplingWarning), pytest.raises(SamplingError, match="First run.*Second run"):
+        sample_crhmc(_enzyme_model(), 100, seed=1)
+
+
+@requires_solver
+def test_the_same_seed_gives_the_same_draws_and_other_seeds_differ():
+    m = parallel_model()
+    a, _ = sample_crhmc(m, 200, seed=5, min_flux_width=0, max_step=300)
+    b, _ = sample_crhmc(m, 200, seed=5, min_flux_width=0, max_step=300)
+    c, _ = sample_crhmc(m, 200, seed=6, min_flux_width=0, max_step=300)
+    d, info = sample_crhmc(m, 200, min_flux_width=0, max_step=300)
+    assert np.array_equal(a, b) and not np.array_equal(a, c) and not np.array_equal(a, d)
+    assert isinstance(info.seed, int)
+
+
+@requires_solver
+def test_stopping_at_max_step_warns_and_reports_the_reason():
+    with pytest.warns(SamplingWarning, match="maxStep"):
+        x, info = sample_crhmc(parallel_model(), 10**6, seed=1, min_flux_width=0, max_step=200)
+    assert info.terminate == [2] and info.terminate_reason == ["maxStep"]
+    assert x.shape[1] < 10**6 and x.shape[1] == info.n_returned.sum()
+
+
+@requires_solver
+def test_exactly_the_requested_number_of_columns_is_returned():
+    for n in (1, 3, 77):
+        x, info = sample_crhmc(parallel_model(), n, seed=1, min_flux_width=0)
+        assert x.shape[1] == n and info.n_returned.sum() == n
+
+
+# --------------------------------------------------------------------------- #
+# random_sampling
+# --------------------------------------------------------------------------- #
+@requires_solver
+def test_random_sampling_with_crhmc_returns_a_flux_sampling_result():
+    m = parallel_model()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res = random_sampling(m, 150, method="crhmc", seed=2, min_flux_width=0)
+    assert isinstance(res, FluxSamplingResult) and res.method == "crhmc"
+    assert res.samples.shape == (150, 4)
+    assert list(res.samples.columns) == [r.id for r in m.reactions]
+    assert res.n_dimensions == 2 and isinstance(res.info, CRHMCInfo)
+    assert np.max(np.abs(res.samples["IN"] - res.samples["R1"] - res.samples["R2"])) < 1e-6
+
+
+@requires_solver
+def test_random_sampling_warns_about_thinning_and_warmup_and_maps_n_proc():
+    with pytest.warns(UserWarning, match="thinning"):
+        res = random_sampling(parallel_model(), 100, method="crhmc", seed=2, thinning=5, min_flux_width=0, n_proc=2)
+    assert len(res.info.terminate) == 2
+    assert res.info.n_returned.size == 8
