@@ -484,3 +484,51 @@ def test_first_mode_without_exceptions_gives_every_expansion_a_unique_id(convert
     shuffled = copy.deepcopy(bare)
     random.Random(3).shuffle(shuffled.reactions)
     assert built(shuffled) == reference
+
+
+@needs_model
+def test_unslimer_reuses_the_class_metabolites_that_skipped_reactions_keep(converted):
+    """A reaction that slimer skips keeps its pooled metabolites; unslimer does not add copies."""
+    import copy
+
+    from raven_toolbox.lipids import slimer, unslimer
+    from raven_toolbox.lipids.config import ExceptionRow
+
+    _, _, pooled, config, _ = converted
+    skipped = copy.deepcopy(config)
+    parents = sorted({r.parent_rxn for r in skipped.reactions})
+    for parent in ("r_3160", "r_3372", "r_3845"):
+        assert parent in parents
+        skipped.exceptions.append(ExceptionRow(parent_rxn=parent, action="skip"))
+    model = pooled.copy()
+    slimer(model, skipped, log=lambda *_: None)
+    unslimer(model, read_profile(CONFIG_YML), log=lambda *_: None)
+    assert len(model.metabolites) == len(pooled.metabolites)
+    assert len(model.reactions) == len(pooled.reactions)
+
+    def by_name(rxn):
+        return sorted((m.name, m.compartment, round(c, 6)) for m, c in rxn.metabolites.items())
+
+    assert all(by_name(r) == by_name(model.reactions.get_by_id(r.id)) for r in pooled.reactions)
+
+
+@needs_model
+def test_slimer_warns_when_the_chain_and_class_abundances_disagree(converted):
+    """The chain abundances must supply the chains that the class abundances need."""
+    import copy
+    import warnings
+
+    from raven_toolbox.lipids import chain_balance, slimer
+
+    _, _, pooled, config, _ = converted
+    supply, demand = chain_balance(config, "REF")
+    assert abs(supply / demand - 1) < 0.005
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        slimer(pooled.copy(), config, log=lambda *_: None)
+
+    off = copy.deepcopy(config)
+    for values in off.chain_abundance.values():
+        values["REF"] *= 1.02
+    with pytest.warns(UserWarning, match="chain abundances of 'REF' supply"):
+        slimer(pooled.copy(), off, log=lambda *_: None)

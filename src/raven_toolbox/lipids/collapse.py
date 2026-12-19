@@ -319,9 +319,18 @@ def unslimer(model: cobra.Model, profile: UnslimerProfile, *, condition="REF",
             unexpanded.append(UnexpandedRow(cls, comp, met_id))
             if not lipid_class.backbone_formula:
                 lipid_class.backbone_formula = model.metabolites.get_by_id(met_id).formula or ""
+    # A class metabolite that slimer left in place, because a skipped reaction still uses it, is
+    # the class metabolite of its compartment already.
+    species_ids = {s.met_id for s in inv.species.values()}
+    backbone_ids = set(kept_backbones.values())
+    left_pooled: dict[tuple[str, str], str] = {}
+    for m in model.metabolites:
+        if (m.name in inv.classes and m.id not in species_ids | backbone_ids | set(layer.values())
+                and any(r.id not in slime_rxn_ids | layer_rxn_ids for r in m.reactions)):
+            left_pooled.setdefault((m.name, m.compartment), m.id)
     for cls, comp in needed:
         lipid_class = inv.classes[cls]
-        kept_id = kept_backbones.get((cls, comp))
+        kept_id = kept_backbones.get((cls, comp)) or left_pooled.get((cls, comp))
         if kept_id is None:
             met = cobra.Metabolite(ids.take("s"), compartment=comp)
             model.add_metabolites([met])
