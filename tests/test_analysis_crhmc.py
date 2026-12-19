@@ -484,26 +484,167 @@ def test_a_single_point_domain_reports_rhat_one_and_no_effective_sample_size():
 @requires_solver
 def test_the_pool_of_the_flux_variability_analysis_gives_the_same_ranges_and_falls_back(monkeypatch):
     monkeypatch.setattr(crhmc_module, "_POOL_MIN_REACTIONS", 1)
+    monkeypatch.setattr(crhmc_module, "_POOL_MIN_REACTIONS_STARTED", 1)
     monkeypatch.setattr(crhmc_module, "_available_cores", lambda: 2)
     model = parallel_model()
     serial = crhmc_module._Fva(_work_copy(model), False).ranges()
     fva = crhmc_module._Fva(_work_copy(model), True)
     sizes = []
-    real = crhmc_module.multiprocessing.Pool
+    real = crhmc_module.concurrent.futures.ProcessPoolExecutor
 
     def spy(processes, *a, **k):
         sizes.append(processes)
         return real(processes, *a, **k)
 
-    monkeypatch.setattr(crhmc_module.multiprocessing, "Pool", spy)
+    monkeypatch.setattr(crhmc_module.concurrent.futures, "ProcessPoolExecutor", spy)
     assert np.allclose(fva.ranges(), serial, atol=1e-8)
     assert sizes == [2]  # the cores of the process, not those of the machine
 
     def fail(*a, **k):
         raise OSError("no pool")
 
-    monkeypatch.setattr(crhmc_module.multiprocessing, "Pool", fail)
-    assert np.allclose(fva.ranges(), serial, atol=1e-8)  # one after the other
+    monkeypatch.setattr(crhmc_module.concurrent.futures, "ProcessPoolExecutor", fail)
+    with pytest.warns(SamplingWarning, match="one process"):
+        assert np.allclose(fva.ranges(), serial, atol=1e-8)  # one after the other
+
+
+@requires_solver
+@pytest.mark.parametrize("task", ["pool_task_exits", "pool_task_key_error"])
+def test_a_pool_process_that_dies_or_a_task_that_fails_does_not_hang_the_analysis(monkeypatch, task):
+    import polytope_worker_targets as t
+
+    monkeypatch.setattr(crhmc_module, "_POOL_MIN_REACTIONS", 1)
+    monkeypatch.setattr(crhmc_module, "_POOL_MIN_REACTIONS_STARTED", 1)
+    monkeypatch.setattr(crhmc_module, "_available_cores", lambda: 2)
+    monkeypatch.setattr(crhmc_module, "_pool_task", getattr(t, task))
+    model = parallel_model()
+    serial = crhmc_module._Fva(_work_copy(model), False).ranges()
+    with pytest.warns(SamplingWarning, match="one process"):
+        out = crhmc_module._Fva(_work_copy(model), True).ranges()
+    assert np.allclose(out, serial, atol=1e-8)
+
+
+@requires_solver
+def test_the_pool_is_not_used_in_a_daemonic_process_and_gives_the_ranges():
+    import multiprocessing
+
+    with multiprocessing.get_context("spawn").Pool(1) as pool:
+        out, messages = pool.apply(_ranges_in_daemon)
+    assert np.allclose(out, crhmc_module._Fva(_work_copy(parallel_model()), False).ranges(), atol=1e-8)
+    assert any("daemonic" in m for m in messages)
+
+
+def _ranges_in_daemon():
+    import warnings as w
+
+    crhmc_module._POOL_MIN_REACTIONS = crhmc_module._POOL_MIN_REACTIONS_STARTED = 1
+    crhmc_module._available_cores = lambda: 2
+    with w.catch_warnings(record=True) as caught:
+        w.simplefilter("always")
+        out = crhmc_module._Fva(_work_copy(parallel_model()), True).ranges()
+    return out, [str(c.message) for c in caught]
+
+
+def test_a_script_without_a_main_guard_is_refused_while_a_child_imports_it(monkeypatch):
+    import multiprocessing
+
+    monkeypatch.setattr(multiprocessing.current_process(), "_inheriting", True, raising=False)
+    with pytest.raises(SamplingError, match="__main__"):
+        sample_crhmc(parallel_model(), 10)
+
+
+def test_the_pool_threshold_is_larger_where_processes_are_started(monkeypatch):
+    monkeypatch.setattr(crhmc_module.multiprocessing, "get_start_method", lambda *a, **k: "fork")
+    assert crhmc_module._pool_threshold() == 100
+    for method in ("spawn", "forkserver"):
+        monkeypatch.setattr(crhmc_module.multiprocessing, "get_start_method", lambda *a, _m=method, **k: _m)
+        assert crhmc_module._pool_threshold() == 2000
+
+
+@requires_solver
+def test_flux_ranges_are_scaled_in_reaction_order_and_never_cross(monkeypatch):
+    model = _work_copy(parallel_model())
+    fva = crhmc_module._Fva(model, False)
+    seen = []
+    real = model.slim_optimize
+
+    def spy(*a, **k):
+        coefs = model.solver.objective.expression.as_coefficients_dict()
+        nz = {v.name: float(c) for v, c in coefs.items() if c != 0}
+        seen.append((model.solver.objective.direction, nz))
+        return real(*a, **k)
+
+    monkeypatch.setattr(model, "slim_optimize", spy)
+    out = fva.ranges([1, 2])
+    k = crhmc_module._OBJECTIVE_SCALE
+    expected = [("R1", 1.0), ("R1", -1.0), ("R2", 1.0), ("R2", -1.0)]  # the maximum and the minimum of one reaction
+    assert len(seen) == 4
+    for (direction, nz), (rid, sign) in zip(seen, expected, strict=True):
+        assert direction == "max"
+        assert nz == {rid: sign * k, model.reactions.get_by_id(rid).reverse_id: -sign * k}
+    assert np.all(out[:, 1] >= out[:, 0])
+
+
+@requires_solver
+def test_ranges_that_cross_by_noise_are_made_equal_and_flux_bounds_round_trip(monkeypatch):
+    real = crhmc_module._ranges_chunk
+
+    def noisy(*a, **k):
+        out, n = real(*a, **k)
+        out[:, 1] = out[:, 0] - 1e-12  # every maximum a little below its minimum
+        return out, n
+
+    monkeypatch.setattr(crhmc_module, "_ranges_chunk", noisy)
+    fva = crhmc_module._Fva(_work_copy(parallel_model()), False)
+    out = fva.ranges()
+    assert np.all(out[:, 1] >= out[:, 0])
+    monkeypatch.undo()
+    crossing = np.array([[0.0, 5.0 - 1e-12], [0.0, 5.0], [0.0, 5.0], [1e-12, 0.0]])
+    x, info = sample_crhmc(parallel_model(), 20, flux_bounds=crossing, seed=1, max_time=30)
+    assert x.shape[1] > 0
+    x2, _ = sample_crhmc(parallel_model(), 20, flux_bounds=info.flux_bounds, seed=1, max_time=30)
+    assert x2.shape[1] > 0
+    with pytest.raises(ValueError, match="above the maximal"):
+        sample_crhmc(parallel_model(), 20, flux_bounds=np.array([[0.0, 5.0], [0.0, 5.0], [0.0, 5.0], [1.0, 0.0]]))
+
+
+@requires_solver
+def test_the_flux_variability_time_does_not_contain_the_range_checks():
+    work = _work_copy(parallel_model())
+    fva = crhmc_module._Fva(work, False)
+    fva.ranges()
+    t = fva.time
+    with fva.session(np.array([0.0, 0, 0, 0]), np.array([5.0, 5, 5, 10]), [0, 1]) as solve_end:
+        for _ in range(5):
+            solve_end(0, 1)
+    assert fva.time == t
+
+
+@requires_solver
+def test_an_error_of_the_flux_variability_stage_is_a_sampling_error_and_a_memory_error_is_not(monkeypatch):
+    def broken(*a, **k):
+        raise KeyError("r_0001")
+
+    monkeypatch.setattr(crhmc_module._Fva, "ranges", broken)
+    with pytest.raises(SamplingError, match="flux variability analysis failed.*r_0001"):
+        sample_crhmc(parallel_model(), 20)
+
+    def no_memory(*a, **k):
+        raise MemoryError
+
+    monkeypatch.setattr(crhmc_module._Fva, "ranges", no_memory)
+    with pytest.raises(MemoryError):
+        sample_crhmc(parallel_model(), 20)
+
+
+@requires_solver
+def test_a_memory_error_of_the_sampler_is_not_wrapped(monkeypatch):
+    def no_memory(*a, **k):
+        raise MemoryError
+
+    monkeypatch.setattr(crhmc_module._sampler, "sample", no_memory)
+    with pytest.raises(MemoryError):
+        sample_crhmc(parallel_model(), 20)
 
 
 @requires_solver
@@ -530,3 +671,75 @@ def test_verified_ends_leave_the_sets_of_fixed_reactions_unchanged():
     r1 = crhmc_module._Fva(work, False).ranges()
     r2 = crhmc_module._Fva(_work_copy(m), False).ranges(verify=True)
     assert np.array_equal(r1[:, 1] - r1[:, 0] < 1e-6, r2[:, 1] - r2[:, 0] < 1e-6)
+
+
+@requires_solver
+def test_the_memory_limit_is_shared_between_the_workers_and_validated(monkeypatch):
+    seen = []
+    real = crhmc_module._sampler.sample
+
+    def spy(problem, n, opts):
+        seen.append((opts.n_workers, opts.memory_storage.memory_limit))
+        return real(problem, n, opts)
+
+    monkeypatch.setattr(crhmc_module._sampler, "sample", spy)
+    sample_crhmc(parallel_model(), 10, seed=1, max_time=20, memory_limit=8e6)
+    assert seen == [(1, 8e6)]
+    for bad in (0, -1, True, "1"):
+        with pytest.raises(ValueError, match="memory_limit"):
+            sample_crhmc(parallel_model(), 10, memory_limit=bad)
+    # the share of one of four workers is a quarter of the limit
+    captured = {}
+
+    def capture(problem, n, opts):
+        captured["limit"] = opts.memory_storage.memory_limit
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(crhmc_module._sampler, "sample", capture)
+    with pytest.raises(SamplingError):
+        sample_crhmc(parallel_model(), 10, n_workers=4, memory_limit=8e6)
+    assert captured["limit"] == 2e6
+
+
+@requires_solver
+def test_a_blocked_reaction_that_takes_range_is_freed_and_the_other_blocked_reactions_stay_fixed():
+    # T carries 1e-7 times the flux of IN, but its range was reported as zero, so it counts as blocked; Z1 and Z2 are
+    # blocked for real; IN2 has a range of 1e-7 and nothing coupled to it
+    m = _model(
+        {
+            "IN": {"A": 1e-7},
+            "T": {"A": -1.0},
+            "P": {"B": 1},
+            "Q": {"B": -1},
+            "Z1": {"C1": 1},
+            "Z2": {"C2": 1},
+            "IN2": {"D": 1},
+            "OUT2": {"D": -1},
+        },
+        {"IN": (0, 1), "T": (0, 5), "P": (0, 1), "Q": (0, 1), "Z1": (0, 5), "Z2": (0, 5), "IN2": (0, 1e-7), "OUT2": (0, 1)},
+        ["A", "B", "C1", "C2", "D"],
+    )
+    ids = [r.id for r in m.reactions]
+    lb = np.array([r.lower_bound for r in m.reactions])
+    ub = np.array([r.upper_bound for r in m.reactions])
+    fb = np.array([[0, 1], [0, 0], [0, 1], [0, 1], [0, 0], [0, 0], [0, 1e-7], [0, 1e-7]], dtype=float)
+    fva = crhmc_module._Fva(_work_copy(m), False)
+    lb_s, ub_s, fixed, thin_free = crhmc_module._fix_thin_reactions(fva, lb, ub, fb, 1e-6)
+    assert [ids[i] for i in fixed] == ["Z1", "Z2"] or set(ids[i] for i in fixed) >= {"Z1", "Z2"}
+    assert "T" not in [ids[i] for i in fixed]
+    assert "T" in [ids[i] for i in thin_free]
+    assert ub_s[ids.index("T")] > lb_s[ids.index("T")]
+    assert ub_s[ids.index("Z1")] == lb_s[ids.index("Z1")]
+
+
+def test_the_culprits_of_a_blocked_set_are_found_one_after_the_other():
+    calls = []
+
+    def loses(part):
+        calls.append(len(part))
+        return bool({3, 11} & set(part.tolist()))  # two reactions that take range
+
+    got = crhmc_module._blocked_culprits(np.arange(20), loses)
+    assert sorted(got.tolist()) == [3, 11]
+    assert len(calls) < 25
+    assert crhmc_module._blocked_culprits(np.arange(5), lambda part: False).size == 0

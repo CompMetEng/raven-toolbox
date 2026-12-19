@@ -25,6 +25,7 @@ of MATLAB because the random number generators differ.
 """
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import math
 import multiprocessing
@@ -171,10 +172,20 @@ def select_crhmc_draws(n_draws, n_samples: int) -> np.ndarray:
 # --------------------------------------------------------------------------- #
 # flux variability analysis and the rule for thin reactions
 # --------------------------------------------------------------------------- #
-# a pool of processes costs more than a few linear programs
+# A pool of processes costs more than a few linear programs: a process that is forked is ready at once, one that is
+# started (spawn, forkserver: the default on Windows, macOS and Python 3.14) imports the packages and the model first,
+# which takes several seconds.
 _POOL_MIN_REACTIONS = 100
+_POOL_MIN_REACTIONS_STARTED = 2000
 # processes of the pool at most: every process holds a copy of the model
 _POOL_MAX_PROCESSES = 16
+# factor of the objective of the flux variability programs: the solver stops early when the gain of a step is tiny,
+# which a flux range of 1e-7 gives with a unit coefficient (GLPK returned 60 % of the maximum)
+_OBJECTIVE_SCALE = 1e3
+# a linear program of the analysis that takes longer than this many seconds (the simplex method can stall on a
+# degenerate vertex; the usual program takes milliseconds) is stopped and solved again with other scales of the objective
+_PROGRAM_TIMEOUT = 20
+_OBJECTIVE_SCALES_RETRY = (1e6, 1.0)
 # tolerance of the verified ends (absolute, as the feasibility tolerance of the solvers)
 _END_TOLERANCE = 1e-9
 
@@ -182,11 +193,26 @@ _END_TOLERANCE = 1e-9
 def _ranges_chunk(model, fwd, rev, chunk, lbv, ubv, verify):
     """Minimal and maximal flux of the reactions ``chunk`` (indices) of ``model``, which has no other objective.
 
-    Returns ``(ranges, n_solved)``; a program that fails gives NaN. Maxima come first, then minima, each in the
-    order of ``chunk``. With ``verify`` the solutions of the programs are used to close ends: if a solution has
+    Returns ``(ranges, n_solved)``; a program that fails gives NaN. The reactions come in the order of ``chunk``,
+    for each the maximum and then the minimum (as ``getAllowedBounds``); every program maximises, with the
+    coefficients ``K`` for the maximum and ``-K`` for the minimum (``K`` is ``_OBJECTIVE_SCALE``), and the value is
+    divided by ``K``. A program that fails or takes longer than ``_PROGRAM_TIMEOUT`` seconds is solved again with
+    the scales ``_OBJECTIVE_SCALES_RETRY``. With ``verify`` the solutions of the programs are used to close ends: if a solution has
     the flux of a reaction of the chunk at its model bound (within ``_END_TOLERANCE``), that end is the bound and its
     program is skipped (the rule of ``getAllowedBounds`` with ``verifyEnds``). Every chunk keeps its own state.
     """
+    solver = model.solver
+    objective = solver.objective
+    objective.direction = "max"
+    timeout = solver.configuration.timeout
+    solver.configuration.timeout = _PROGRAM_TIMEOUT
+    try:
+        return _ranges_programs(model, fwd, rev, chunk, lbv, ubv, verify)
+    finally:
+        solver.configuration.timeout = timeout
+
+
+def _ranges_programs(model, fwd, rev, chunk, lbv, ubv, verify):
     solver = model.solver
     objective = solver.objective
     out = np.full((len(chunk), 2), np.nan)
@@ -195,15 +221,17 @@ def _ranges_chunk(model, fwd, rev, chunk, lbv, ubv, verify):
     f_names = [fwd[i].name for i in chunk]
     r_names = [rev[i].name for i in chunk]
     n_solved = 0
-    for col, direction in ((1, "max"), (0, "min")):
-        objective.direction = direction
-        for k, i in enumerate(chunk):
+    for k, i in enumerate(chunk):
+        for col, sign in ((1, 1.0), (0, -1.0)):
             if verify and known[k, col]:
                 out[k, col] = ub_c[k] if col else lb_c[k]
                 continue
-            objective.set_linear_coefficients({fwd[i]: 1.0, rev[i]: -1.0})
             try:
-                out[k, col] = model.slim_optimize(error_value=math.nan)
+                for scale in (_OBJECTIVE_SCALE, *_OBJECTIVE_SCALES_RETRY):
+                    objective.set_linear_coefficients({fwd[i]: sign * scale, rev[i]: -sign * scale})
+                    out[k, col] = sign * model.slim_optimize(error_value=math.nan) / scale
+                    if math.isfinite(out[k, col]):
+                        break
                 n_solved += 1
                 if verify and math.isfinite(out[k, col]):
                     pv = solver.primal_values
@@ -230,11 +258,17 @@ def _pool_task(args):
     return _ranges_chunk(_WORKER["model"], _WORKER["fwd"], _WORKER["rev"], chunk, lbv, ubv, verify)
 
 
+def _pool_threshold() -> int:
+    """Number of reactions from which a pool pays: a pool of forked processes starts at once, the others do not."""
+    return _POOL_MIN_REACTIONS if multiprocessing.get_start_method() == "fork" else _POOL_MIN_REACTIONS_STARTED
+
+
 class _Fva:
     """Flux variability analysis of a model without objective, with bounds that can be replaced.
 
     The linear programs of a list of reactions run in a pool of processes (as ``getAllowedBounds`` uses ``parfor``)
-    when ``run_parallel`` is true, there are at least 100 reactions and the process has more than one core; the pool
+    when ``run_parallel`` is true, there are at least 100 reactions (2000 where the processes are started and not
+    forked) and the process has more than one core; the pool
     has one process per core available to the process (at most 16), not the number of cores of the machine, and
     reaction ``k`` of the list goes to process ``k`` modulo the number of processes. Otherwise, and when the pool
     fails, they run in this process, with the coefficients of the one variable that a program needs set directly,
@@ -275,21 +309,39 @@ class _Fva:
                 self._set_bounds(lb, ub)
             lbv = np.array([r.lower_bound for r in model.reactions])
             ubv = np.array([r.upper_bound for r in model.reactions])
-            if self.run_parallel and idx.size >= _POOL_MIN_REACTIONS and workers > 1:
-                try:
-                    out = self._ranges_pool(idx, lbv, ubv, verify, workers)
-                except (OSError, RuntimeError, ValueError):
-                    out = None  # no pool could be used: the programs run one after the other
+            if self.run_parallel and idx.size >= _pool_threshold() and workers > 1:
+                out = self._try_pool(idx, lbv, ubv, verify, workers)
             if out is None:
                 out, n = _ranges_chunk(model, self._fwd, self._rev, idx, lbv, ubv, verify)
                 self.n_solved += n
+        # LP noise can put the maximum of a reaction with a range of zero below its minimum
+        out[:, 1] = np.where(out[:, 1] < out[:, 0], out[:, 0], out[:, 1])
         self.time += time.perf_counter() - t
         return out
 
+    def _try_pool(self, idx, lbv, ubv, verify: bool, workers: int) -> np.ndarray | None:
+        """The ranges from a pool of processes, or ``None`` (with a warning) when no pool can be used."""
+        if multiprocessing.current_process().daemon:
+            reason = "a daemonic process (a worker of a multiprocessing pool) cannot start processes"
+        else:
+            try:
+                return self._ranges_pool(idx, lbv, ubv, verify, workers)
+            except Exception as exc:  # noqa: BLE001 - a dead process, no pipe, a task that fails: the serial loop decides
+                reason = f"the pool failed ({type(exc).__name__}: {exc}); if a process of the pool could not start, the script needs `if __name__ == \"__main__\":`"
+        warnings.warn(
+            f"sample_crhmc: the flux variability analysis runs in one process: {reason}.", SamplingWarning, stacklevel=4
+        )
+        return None
+
     def _ranges_pool(self, idx, lbv, ubv, verify: bool, workers: int) -> np.ndarray:
         chunks = [idx[c::workers] for c in range(workers)]
-        with multiprocessing.Pool(workers, initializer=_pool_init, initargs=(self.model,)) as pool:
-            results = pool.map(_pool_task, [(chunk, lbv, ubv, verify) for chunk in chunks], chunksize=1)
+        with concurrent.futures.ProcessPoolExecutor(workers, initializer=_pool_init, initargs=(self.model,)) as pool:
+            futures = [pool.submit(_pool_task, (chunk, lbv, ubv, verify)) for chunk in chunks]
+            try:
+                results = [f.result() for f in futures]
+            except BaseException:
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
         out = np.full((idx.size, 2), np.nan)
         for c, (part, n) in enumerate(results):
             out[c::workers] = part
@@ -301,7 +353,6 @@ class _Fva:
         """Bounds ``lb``, ``ub`` on the model and a function ``solve_end(j, sgn)`` that maximises (``sgn`` 1) or
         minimises (``sgn`` -1) the flux of reaction ``j`` and returns the fluxes of the reactions ``idx``
         (``None`` if the program fails). The programs start from the previous basis."""
-        t = time.perf_counter()
         model = self.model
         solver = model.solver
         idx = np.asarray(idx, dtype=int)
@@ -321,10 +372,7 @@ class _Fva:
         with model:
             self._set_bounds(lb, ub)
             solver.objective.direction = "max"
-            try:
-                yield solve_end
-            finally:
-                self.time += time.perf_counter() - t
+            yield solve_end
 
     def _set_bounds(self, lb, ub) -> None:
         for r, lo, hi in zip(self.model.reactions, lb, ub, strict=True):
@@ -424,6 +472,29 @@ def _range_loss(fva: _Fva, lbf, ubf, idx, fb0, tol, any_only: bool) -> np.ndarra
     return loss
 
 
+def _blocked_culprits(blocked: np.ndarray, loses) -> np.ndarray:
+    """The reactions of ``blocked`` to free so that the rest no longer takes range from a wider reaction.
+
+    ``loses(part)`` tells whether fixing ``part`` makes a wider reaction lose range. While the whole remaining set
+    loses range, the shortest prefix that does is found by bisection (about ``log2(n)`` tests) and its last
+    element, which turns the prefix from harmless into harmful, is freed. Reactions that act together are found
+    one after the other.
+    """
+    current = np.asarray(blocked, dtype=int)
+    freed: list[int] = []
+    while current.size and loses(current):
+        lo, hi = 1, current.size  # the prefix current[:hi] loses range
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if loses(current[:mid]):
+                hi = mid
+            else:
+                lo = mid + 1
+        freed.append(int(current[hi - 1]))
+        current = np.delete(current, hi - 1)
+    return np.array(freed, dtype=int)
+
+
 def _fix_thin_reactions(fva: _Fva, lb0, ub0, fb, min_flux_width: float):
     """Fix the reactions whose flux range is below ``min_flux_width``, as far as that takes no range from a wider one.
 
@@ -434,7 +505,9 @@ def _fix_thin_reactions(fva: _Fva, lb0, ub0, fb, min_flux_width: float):
     with it. The analysis stops at the first batch of wider reactions in which one loses range (the narrowest ones and
     the suspects come first). The reactions that cause a loss are found by splitting the set in halves, and the set that
     is left is checked over all wider reactions. A wider reaction that keeps its range with a set fixed keeps it with a
-    part of the set.
+    part of the set. When the blocked reactions themselves take range from a wider reaction (a program that missed a
+    range of 1e-7 gave one of them), only those that do are freed (:func:`_blocked_culprits`) and appear in
+    ``thin_free``; the other blocked reactions stay fixed.
 
     Returns ``(lb, ub, fixed, thin_free)``.
     """
@@ -482,6 +555,7 @@ def _fix_thin_reactions(fva: _Fva, lb0, ub0, fb, min_flux_width: float):
         return np.array(acc, dtype=int)
 
     accepted = cand
+    freed: list[int] = []
     if cand.size:
         suspects = np.zeros(0, dtype=int)  # wider reactions known to lose range with some set
         for it in range(1, 7):
@@ -490,15 +564,24 @@ def _fix_thin_reactions(fva: _Fva, lb0, ub0, fb, min_flux_width: float):
             if lost.size == 0:
                 break
             if accepted.size == 0:
-                blocked = np.zeros(0, dtype=int)  # the blocked reactions themselves take range away
-                break
+                # the blocked reactions themselves take range away (a program that missed a range of 1e-7 gave one of
+                # them): free the ones that do, and keep the others fixed. Every pass frees one reaction, and the
+                # sixth iteration frees all of them as before.
+                if it == 6:
+                    freed.extend(blocked.tolist())
+                    blocked = np.zeros(0, dtype=int)
+                    break
+                culprits = _blocked_culprits(blocked, lambda part, s=suspects: range_lost(np.zeros(0, dtype=int), part, s, 10, True).size > 0)
+                freed.extend(culprits.tolist())
+                blocked = blocked[~np.isin(blocked, culprits)]
+                continue
             suspects = np.concatenate([lost, suspects[~np.isin(suspects, lost)]])
             resolved = resolve(accepted, suspects)
             if np.array_equal(resolved, accepted) or it == 6:
                 resolved = np.zeros(0, dtype=int)  # the effects of the parts add up: leave all of them free
             accepted = resolved
     fixed = np.sort(np.concatenate([blocked, accepted]).astype(int))
-    thin_free = cand[~np.isin(cand, accepted)]
+    thin_free = np.unique(np.concatenate([cand[~np.isin(cand, accepted)], np.array(freed, dtype=int)])).astype(int)
     lb, ub = pin(fixed)
     return lb, ub, fixed, thin_free
 
@@ -506,6 +589,19 @@ def _fix_thin_reactions(fva: _Fva, lb0, ub0, fb, min_flux_width: float):
 # --------------------------------------------------------------------------- #
 # the sampler run
 # --------------------------------------------------------------------------- #
+@contextlib.contextmanager
+def _wrap_errors(stage: str):
+    """Report an error of a stage before the sampler as a :class:`SamplingError`; ``MemoryError`` and the
+    ``SamplingError`` of the stage stay as they are."""
+    try:
+        yield
+    except (SamplingError, MemoryError):
+        raise
+    except Exception as exc:  # noqa: BLE001 - as RAVEN:sampling in MATLAB, every error of a stage is reported as one
+        detail = str(exc) if isinstance(exc, (ValueError, RuntimeError)) and str(exc) else f"{type(exc).__name__}: {exc}"
+        raise SamplingError(f"sample_crhmc: the {stage} failed: {detail}") from exc
+
+
 def _attempt(model_s, problem, n_samples, opts, thin_free_count):
     """Run the sampler and check the draws against ``S v = 0``.
 
@@ -527,6 +623,8 @@ def _attempt(model_s, problem, n_samples, opts, thin_free_count):
         return None, "the sampler failed: " + msg
     except SolverNotAvailable as exc:
         raise SamplingError(f"the compiled solver of the PolytopeSampler is not available: {exc}") from exc
+    except MemoryError:
+        raise  # the caller can free memory or use fewer workers
     except Exception as exc:  # noqa: BLE001 - as RAVEN:sampling in MATLAB, every error of the sampler is reported as one
         detail = str(exc) if isinstance(exc, (ValueError, RuntimeError)) and str(exc) else f"{type(exc).__name__}: {exc}"
         raise SamplingError(f"the sampler failed: {detail}") from exc
@@ -589,6 +687,7 @@ def sample_crhmc(
     solver_build: str = "auto",
     threads: int | None = None,
     max_step: float = math.inf,
+    memory_limit: float = 4 * 1024**3,
     run_parallel: bool = True,
     fallback: bool = True,
 ) -> tuple[np.ndarray, CRHMCInfo]:
@@ -631,6 +730,10 @@ def sample_crhmc(
         ``n_samples`` by then, the draws made so far are returned with a warning.
     n_workers : int, optional
         Number of processes, each with four chains (default 1). The samples come from all chains.
+    memory_limit : float, optional
+        Memory for the stored draws of all samplers together in bytes (default 4 GiB); every one of the ``n_workers``
+        samplers gets an equal part. When a sampler reaches its part it keeps every second draw, and stops when that
+        does not help; the draws made so far are returned with a warning.
     min_flux_width : float, optional
         Reactions with a flux range below this value are fixed if that takes no range away from a wider reaction
         (default 1e-6); 0 samples the exact polytope, which can be slower when some reactions have a very small range.
@@ -723,6 +826,8 @@ def sample_crhmc(
         raise ValueError("sample_crhmc: n_workers must be a positive integer.")
     if not isinstance(max_step, (int, float, np.number)) or _is_bool(max_step) or not max_step >= 1:
         raise ValueError("sample_crhmc: max_step must be a number of at least 1 (inf for no limit).")
+    if not isinstance(memory_limit, (int, float, np.number)) or _is_bool(memory_limit) or not memory_limit > 0:
+        raise ValueError("sample_crhmc: memory_limit must be a positive number of bytes.")
     if threads is not None and (_is_bool(threads) or not isinstance(threads, (int, float, np.number))
                                 or not math.isfinite(threads) or threads < 1):
         raise ValueError("sample_crhmc: threads must be a finite number of at least 1.")
@@ -739,6 +844,9 @@ def sample_crhmc(
     if not _is_bool(fallback):
         raise ValueError("sample_crhmc: fallback must be True or False.")
 
+    if _sampler.importing_main():
+        # a script without `if __name__ == "__main__":` that a worker or a pool process runs again
+        raise SamplingError(f"sample_crhmc: {_sampler.MAIN_GUARD_MESSAGE}.")
     rxn_ids = [r.id for r in model.reactions]
     n_rxns = len(rxn_ids)
     if n_rxns == 0:
@@ -757,13 +865,15 @@ def sample_crhmc(
         if isinstance(flux_bounds, pd.DataFrame):
             fb = flux_bounds.reindex(rxn_ids)[["minimum", "maximum"]].to_numpy(dtype=float)
         else:
-            fb = np.asarray(flux_bounds, dtype=float)
+            fb = np.array(flux_bounds, dtype=float)
         if fb.shape != (n_rxns, 2) or not np.all(np.isfinite(fb)):
             raise ValueError("sample_crhmc: flux_bounds must be a finite array with one row per reaction and two columns.")
-        if np.any(fb[:, 0] > fb[:, 1]):
+        # ends that cross by the noise of the solver (as in ranges that an earlier call returned) are made equal
+        if np.any(fb[:, 0] - fb[:, 1] > _END_TOLERANCE):
             raise ValueError(
                 "sample_crhmc: flux_bounds has reactions with a minimal flux above the maximal flux."
             )
+        fb[:, 1] = np.maximum(fb[:, 1], fb[:, 0])
 
     # ---- the model ---------------------------------------------------------------------------------
     # the sampler works with S v = 0; a right-hand side of the mass balances is not used
@@ -781,20 +891,21 @@ def sample_crhmc(
     fva = _Fva(work, run_parallel)
     s_mat = _stoichiometry(model)
 
-    # a feasible flux vector; the sampler would fail without a clear message
-    if fva.solve(np.zeros(n_rxns), lb, ub) is None:
-        raise SamplingError("sample_crhmc: the model has no feasible flux distribution with its bounds.")
+    with _wrap_errors("flux variability analysis"):
+        # a feasible flux vector; the sampler would fail without a clear message
+        if fva.solve(np.zeros(n_rxns), lb, ub) is None:
+            raise SamplingError("sample_crhmc: the model has no feasible flux distribution with its bounds.")
 
-    # fix the reactions with a range below min_flux_width
-    fixed = np.zeros(0, dtype=int)
-    thin_free = np.zeros(0, dtype=int)
-    lb_s, ub_s = lb.copy(), ub.copy()
-    if min_flux_width > 0:
-        if fb is None:
-            fb = fva.ranges(verify=True)
-            if not np.all(np.isfinite(fb)):
-                raise SamplingError("sample_crhmc: the flux ranges of some reactions could not be calculated.")
-        lb_s, ub_s, fixed, thin_free = _fix_thin_reactions(fva, lb, ub, fb, min_flux_width)
+        # fix the reactions with a range below min_flux_width
+        fixed = np.zeros(0, dtype=int)
+        thin_free = np.zeros(0, dtype=int)
+        lb_s, ub_s = lb.copy(), ub.copy()
+        if min_flux_width > 0:
+            if fb is None:
+                fb = fva.ranges(verify=True)
+                if not np.all(np.isfinite(fb)):
+                    raise SamplingError("sample_crhmc: the flux ranges of some reactions could not be calculated.")
+            lb_s, ub_s, fixed, thin_free = _fix_thin_reactions(fva, lb, ub, fb, min_flux_width)
 
     # ---- the solver and the options ------------------------------------------------------------------
     try:
@@ -823,6 +934,7 @@ def sample_crhmc(
     opts.max_time = float(max_time)
     opts.max_step = max_step
     opts.n_workers = n_workers
+    opts.memory_storage.memory_limit = float(memory_limit) / n_workers
     opts.solver_threshold = float(solver_threshold)
     opts.threads = threads
     opts.solver_build = build
@@ -842,19 +954,20 @@ def sample_crhmc(
         n_free = thin_free.size
         fixed = np.sort(np.concatenate([fixed, thin_free]))
         thin_free = np.zeros(0, dtype=int)
-        lb_f, ub_f, vertex = _pin_at_vertex(fva, fb, fixed, lb, ub)
-        # the reactions that are coupled to the fixed ones lose range: those that are left with a range below
-        # min_flux_width are fixed at the same flux vector (which satisfies all the fixed values)
-        for _ in range(10):
-            # the reactions that are fixed already have no range to check; a program that failed (NaN) ends the loop
-            free = np.flatnonzero(ub_f > lb_f)
-            r = fva.ranges(free, lb_f, ub_f, verify=True)
-            more = free[r[:, 1] - r[:, 0] < min_flux_width]
-            if more.size == 0:
-                break
-            lb_f[more] = np.minimum(np.maximum(vertex[more], lb_f[more]), ub_f[more])
-            ub_f[more] = lb_f[more]
-            fixed = np.sort(np.concatenate([fixed, more]))
+        with _wrap_errors("flux variability analysis of the fallback"):
+            lb_f, ub_f, vertex = _pin_at_vertex(fva, fb, fixed, lb, ub)
+            # the reactions that are coupled to the fixed ones lose range: those that are left with a range below
+            # min_flux_width are fixed at the same flux vector (which satisfies all the fixed values)
+            for _ in range(10):
+                # the reactions that are fixed already have no range to check; a program that failed (NaN) ends the loop
+                free = np.flatnonzero(ub_f > lb_f)
+                r = fva.ranges(free, lb_f, ub_f, verify=True)
+                more = free[r[:, 1] - r[:, 0] < min_flux_width]
+                if more.size == 0:
+                    break
+                lb_f[more] = np.minimum(np.maximum(vertex[more], lb_f[more]), ub_f[more])
+                ub_f[more] = lb_f[more]
+                fixed = np.sort(np.concatenate([fixed, more]))
         problem["lb"], problem["ub"] = lb_f, ub_f
         warnings.warn(
             f"sample_crhmc: sampling with {n_free} thin reactions that are coupled to wider reactions left free failed: "
