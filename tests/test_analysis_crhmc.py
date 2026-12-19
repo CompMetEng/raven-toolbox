@@ -379,3 +379,154 @@ def test_random_sampling_warns_about_thinning_and_warmup_and_maps_n_proc():
         res = random_sampling(parallel_model(), 100, method="crhmc", seed=2, thinning=5, min_flux_width=0, n_proc=2)
     assert len(res.info.terminate) == 2
     assert res.info.n_returned.size == 8
+
+
+# --------------------------------------------------------------------------- #
+# errors, flux variability analysis, single point
+# --------------------------------------------------------------------------- #
+def test_a_model_without_reactions_raises_value_error():
+    with pytest.raises(ValueError, match="no reactions"):
+        sample_crhmc(Model("empty"), 10)
+
+
+@requires_solver
+def test_every_error_of_the_sampler_becomes_a_sampling_error(monkeypatch):
+    for exc in (AssertionError(), IndexError("out of range"), OverflowError("cannot convert float infinity")):
+        def fail(problem, n, opts, exc=exc):
+            raise exc
+
+        monkeypatch.setattr(crhmc_module._sampler, "sample", fail)
+        with pytest.raises(SamplingError, match="sampler failed") as info:
+            sample_crhmc(parallel_model(), 10, min_flux_width=0, fallback=False)
+        assert info.value.__cause__ is exc
+
+
+@requires_solver
+def test_keyboard_interrupt_is_not_wrapped(monkeypatch):
+    def interrupt(problem, n, opts):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(crhmc_module._sampler, "sample", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        sample_crhmc(parallel_model(), 10, min_flux_width=0)
+
+
+@requires_solver
+def test_bounds_beyond_the_clip_of_the_sampler_give_a_sampling_error():
+    m = _model({"IN": {"A": 1}, "OUT": {"A": -1}}, {"IN": (2e7, 3e7), "OUT": (2e7, 3e7)}, ["A"])
+    with pytest.raises(SamplingError, match="beyond"):
+        sample_crhmc(m, 10, min_flux_width=0)
+
+
+@requires_solver
+def test_draws_that_are_not_finite_start_the_fallback(monkeypatch):
+    real = crhmc_module._sampler.sample
+    calls = []
+
+    def nan_draws(problem, n, opts):
+        out = real(problem, n, opts)
+        calls.append(1)
+        if len(calls) == 1:
+            out.samples = out.samples.copy()
+            out.samples[0, 0] = np.nan
+        return out
+
+    monkeypatch.setattr(crhmc_module._sampler, "sample", nan_draws)
+    with pytest.warns(SamplingWarning):
+        _, info = sample_crhmc(_enzyme_model(), 100, seed=1)
+    assert info.fallback and "not finite" in info.fallback_reason
+
+
+def _work_copy(model):
+    work = model.copy()
+    for met in work.metabolites:
+        met.constraint.lb = met.constraint.ub = 0.0
+    return work
+
+
+@requires_solver
+def test_flux_ranges_equal_those_of_cobra_and_a_failed_program_gives_nan():
+    from cobra.flux_analysis import flux_variability_analysis
+
+    model = parallel_model()
+    fva = crhmc_module._Fva(_work_copy(model), True)
+    own = fva.ranges()
+    ref_model = _work_copy(model)
+    ref_model.objective = {ref_model.reactions[0]: 0.0}
+    ref = flux_variability_analysis(ref_model, fraction_of_optimum=0.0, processes=1)
+    assert np.allclose(own, ref[["minimum", "maximum"]].to_numpy(), atol=1e-9)
+    assert np.allclose(fva.ranges([1, 3]), own[[1, 3]])
+    # replaced bounds: R1 + R2 = IN <= 1 with OUT >= 2 has no feasible flux, which gives NaN instead of an exception
+    lb = np.array([0.0, 0.0, 0.0, 2.0])
+    ub = np.array([1.0, 5.0, 5.0, 10.0])
+    assert np.all(np.isnan(fva.ranges(None, lb, ub)))
+    assert np.allclose(fva.ranges(), own)  # the model keeps its own bounds and no objective
+
+
+@requires_solver
+def test_a_stored_zero_coefficient_does_not_change_the_result():
+    m = parallel_model()
+    m.reactions.R1.add_metabolites({m.metabolites.B: 1.0})  # R1 already has it: now 2
+    m.reactions.R1.add_metabolites({m.metabolites.B: -1.0})  # back to 1
+    s = crhmc_module._stoichiometry(m)
+    assert s.nnz == 6
+
+
+@requires_solver
+def test_a_single_point_domain_reports_rhat_one_and_no_effective_sample_size():
+    m = _model({"IN": {"A": 1}, "OUT": {"A": -1}}, {"IN": (2, 2), "OUT": (2, 2)}, ["A"])
+    with pytest.warns(SamplingWarning, match="single point"):
+        x, info = sample_crhmc(m, 20)
+    assert np.allclose(x, 2) and x.shape[1] == 1
+    assert info.rhat_max == 1.0 and info.ess.size == 0
+
+
+@requires_solver
+def test_the_pool_of_the_flux_variability_analysis_gives_the_same_ranges_and_falls_back(monkeypatch):
+    monkeypatch.setattr(crhmc_module, "_POOL_MIN_REACTIONS", 1)
+    monkeypatch.setattr(crhmc_module, "_available_cores", lambda: 2)
+    model = parallel_model()
+    serial = crhmc_module._Fva(_work_copy(model), False).ranges()
+    fva = crhmc_module._Fva(_work_copy(model), True)
+    sizes = []
+    real = crhmc_module.multiprocessing.Pool
+
+    def spy(processes, *a, **k):
+        sizes.append(processes)
+        return real(processes, *a, **k)
+
+    monkeypatch.setattr(crhmc_module.multiprocessing, "Pool", spy)
+    assert np.allclose(fva.ranges(), serial, atol=1e-8)
+    assert sizes == [2]  # the cores of the process, not those of the machine
+
+    def fail(*a, **k):
+        raise OSError("no pool")
+
+    monkeypatch.setattr(crhmc_module.multiprocessing, "Pool", fail)
+    assert np.allclose(fva.ranges(), serial, atol=1e-8)  # one after the other
+
+
+@requires_solver
+def test_verified_ends_skip_programs_and_keep_the_ranges():
+    model = parallel_model()
+    plain = crhmc_module._Fva(_work_copy(model), False)
+    verified = crhmc_module._Fva(_work_copy(model), False)
+    exact = plain.ranges()
+    closed = verified.ranges(verify=True)
+    assert np.allclose(closed, exact, atol=2e-9)
+    assert plain.n_solved == 8 and verified.n_solved < plain.n_solved
+    # the ends that are closed are the model bounds themselves
+    bounds = np.array([[0, 5], [0, 5], [0, 5], [0, 10]], dtype=float)
+    reached = np.isclose(closed, bounds, atol=1e-12)
+    assert reached.sum() > 0 and np.all(np.isclose(closed[reached], bounds[reached], atol=0))
+
+
+@requires_solver
+def test_verified_ends_leave_the_sets_of_fixed_reactions_unchanged():
+    m = _enzyme_model()
+    base_x, base = sample_crhmc(m, 50, seed=1)
+    assert base.fixed_rxns is not None
+    work = _work_copy(m)
+    r1 = crhmc_module._Fva(work, False).ranges()
+    r2 = crhmc_module._Fva(_work_copy(m), False).ranges(verify=True)
+    assert np.array_equal(r1[:, 1] - r1[:, 0] < 1e-6, r2[:, 1] - r2[:, 0] < 1e-6)
