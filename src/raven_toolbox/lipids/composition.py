@@ -69,6 +69,24 @@ def chain_balance(config: LipidConfig, condition: str) -> tuple[float, float]:
     return supply, demand
 
 
+def balance_chain_abundance(config: LipidConfig, condition: str) -> float:
+    """Scale the chain abundances of ``condition`` so that they supply the chains the classes need.
+
+    All chains are scaled by the same factor, so the chain distribution stays as measured and
+    only the total changes. ``config`` is changed in place and the factor is returned. Use it when
+    :func:`chain_balance` shows that the two abundances of a condition disagree, for example
+    because the class and chain abundances were measured or scaled separately; the SLIME model
+    can only grow when the chains supplied and needed agree within a few tenths of a percent.
+    """
+    supply, demand = chain_balance(config, condition)
+    if supply <= 0 or demand <= 0:
+        raise CompositionError(f"no chains to balance for condition {condition!r}")
+    factor = demand / supply
+    for chain in config.chains:
+        config.chain_abundance[chain.label][condition] *= factor
+    return factor
+
+
 def set_lipid_composition(model: cobra.Model, config: LipidConfig,
                           condition: str | None = None) -> cobra.Model:
     """Write the pooling reactions and the lipid pseudoreaction of ``condition`` into ``model``."""

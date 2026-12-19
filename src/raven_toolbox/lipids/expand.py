@@ -568,7 +568,8 @@ class _Builder:
                 warnings.warn(
                     f"the chain abundances of {self.condition!r} supply {supply:.4g} mmol/gDW of chains "
                     f"and the class abundances need {demand:.4g} ({difference:+.2%}); the SLIME "
-                    f"model can only grow when the two agree within a few tenths of a percent",
+                    f"model can only grow when the two agree within a few tenths of a percent "
+                    f"(balance_chain_abundance scales the chain abundances to the classes)",
                     stacklevel=3)
         self.read_pools()
         parents, expansions = self.expand_all()

@@ -532,3 +532,31 @@ def test_slimer_warns_when_the_chain_and_class_abundances_disagree(converted):
         values["REF"] *= 1.02
     with pytest.warns(UserWarning, match="chain abundances of 'REF' supply"):
         slimer(pooled.copy(), off, log=lambda *_: None)
+
+
+@needs_model
+def test_balance_chain_abundance_scales_the_chains_to_the_classes(converted):
+    """The chain distribution stays as it is; only the total changes, until supply equals need."""
+    import copy
+    import warnings
+
+    from raven_toolbox.lipids import balance_chain_abundance, chain_balance, slimer
+    from raven_toolbox.lipids.composition import chain_fractions
+
+    _, _, pooled, config, _ = converted
+    off = copy.deepcopy(config)
+    for values in off.chain_abundance.values():
+        values["REF"] *= 1.02
+    before = chain_fractions(off, "REF")
+    factor = balance_chain_abundance(off, "REF")
+    supply, demand = chain_balance(off, "REF")
+    assert abs(supply / demand - 1) < 1e-12
+    assert 0.97 < factor < 0.99
+    after = chain_fractions(off, "REF")
+    assert all(abs(after[k] - before[k]) < 1e-12 for k in before)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        slimer(pooled.copy(), off, log=lambda *_: None)
+    model = pooled.copy()
+    slimer(model, off, log=lambda *_: None)
+    assert model.slim_optimize() > 0.05
