@@ -165,6 +165,17 @@ def test_config_round_trip(converted):
     assert again.chain_abundance == config.chain_abundance
 
 
+@needs_model
+def test_config_and_profile_are_read_and_written_with_string_paths(converted, tmp_path):
+    from raven_toolbox.lipids import write_config
+
+    _, _, _, config, _ = converted
+    target = str(tmp_path / "config.yml")
+    write_config(config, target)
+    assert read_config(target).classes == config.classes
+    assert read_profile(CONFIG_YML) == read_profile(str(CONFIG_YML))
+
+
 # ---------------------------------------------------------------------------
 # slimer on a small model
 # ---------------------------------------------------------------------------

@@ -49,7 +49,7 @@ class UnslimerProfile:
     merge_names: dict[str, set[str]] = field(default_factory=dict)
 
 
-def read_profile(config_yml: Path) -> UnslimerProfile:
+def read_profile(config_yml: str | Path) -> UnslimerProfile:
     with Path(config_yml).open(encoding="utf-8") as fh:
         document = YAML(typ="safe").load(fh) or {}
     raw = document.get(SECTION)
@@ -73,7 +73,7 @@ def read_profile(config_yml: Path) -> UnslimerProfile:
                      for e in raw.get("merge_names") or ()})
 
 
-def write_profile(profile: UnslimerProfile, config_yml: Path) -> None:
+def write_profile(profile: UnslimerProfile, config_yml: str | Path) -> None:
     """Write the profile into ``config_yml`` and keep the other sections."""
     yaml = YAML()
     yaml.width = 100
