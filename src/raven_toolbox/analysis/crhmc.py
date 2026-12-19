@@ -184,7 +184,7 @@ _POOL_MAX_PROCESSES = 16
 _OBJECTIVE_SCALE = 1e3
 # a linear program of the analysis that takes longer than this many seconds (the simplex method can stall on a
 # degenerate vertex; the usual program takes milliseconds) is stopped and solved again with other scales of the objective
-_PROGRAM_TIMEOUT = 20
+_PROGRAM_TIMEOUT = 5
 _OBJECTIVE_SCALES_RETRY = (1e6, 1.0)
 # tolerance of the verified ends (absolute, as the feasibility tolerance of the solvers)
 _END_TOLERANCE = 1e-9
