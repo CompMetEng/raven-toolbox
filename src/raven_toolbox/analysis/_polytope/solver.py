@@ -35,6 +35,7 @@ from __future__ import annotations
 import atexit
 import ctypes
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -88,6 +89,22 @@ class SolverNotAvailable(RuntimeError):
     """The solver files for this platform are missing or cannot be loaded."""
 
 
+# libgomp is not fork-safe: a process forked after the parent has loaded an OpenMP build would hang in its first
+# parallel region. A forked child therefore loads the serial build (see ``load_library``).
+_openmp_loaded = False
+_in_forked_child = False
+
+
+def _after_fork_in_child() -> None:
+    global _in_forked_child
+    if _openmp_loaded:
+        _in_forked_child = True
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
+
+
 def _extension() -> str:
     if sys.platform.startswith("linux"):
         return "so"
@@ -109,7 +126,27 @@ class Library:
         self.path = path
         self.dll = ctypes.CDLL(path)
         d = self.dll
-        d.polytope_solver_abi_version.restype = ctypes.c_int
+        # the interface version is checked first: a file that is not a solver library, or an older one, has not
+        # got the functions that are bound below
+        try:
+            d.polytope_solver_abi_version.restype = ctypes.c_int
+        except AttributeError as exc:
+            raise SolverNotAvailable(f"{path} is not a PolytopeSolver library (no polytope_solver_abi_version)") from exc
+        version = d.polytope_solver_abi_version()
+        if version != ABI_VERSION:
+            raise SolverNotAvailable(f"{path} has interface version {version}, expected {ABI_VERSION}")
+        try:
+            self._bind(d)
+        except AttributeError as exc:
+            raise SolverNotAvailable(f"{path} is older than the interface of this package: {exc}") from exc
+        simd, lanes, omp = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+        d.polytope_solver_info(ctypes.byref(simd), ctypes.byref(lanes), ctypes.byref(omp))
+        self.simd_length, self.lanes, self.has_openmp = simd.value, lanes.value, bool(omp.value)
+        if self.has_openmp:
+            global _openmp_loaded
+            _openmp_loaded = True
+
+    def _bind(self, d) -> None:
         d.polytope_cpu_features.restype = ctypes.c_uint32
         d.polytope_cpu_supports_avx2.restype = ctypes.c_int
         d.polytope_solver_info.argtypes = [ctypes.POINTER(ctypes.c_int)] * 3
@@ -134,12 +171,6 @@ class Library:
         self.has_order = hasattr(d, "polytope_order")
         if self.has_order:
             d.polytope_order.argtypes = [_I64, _P_I64, _P_I64, ctypes.c_int, _P_I64, _P_I64, *err]
-        version = d.polytope_solver_abi_version()
-        if version != ABI_VERSION:
-            raise SolverNotAvailable(f"{path} has interface version {version}, expected {ABI_VERSION}")
-        simd, lanes, omp = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
-        d.polytope_solver_info(ctypes.byref(simd), ctypes.byref(lanes), ctypes.byref(omp))
-        self.simd_length, self.lanes, self.has_openmp = simd.value, lanes.value, bool(omp.value)
 
     def cpu_features(self) -> dict[str, bool]:
         """Features of the processor and the operating system, as the library detects them."""
@@ -180,6 +211,8 @@ class Library:
             raise SolverNotAvailable(f"{self.path} has no ordering functions (polytope_order); use a newer bundle")
         code = {"amd": 0, "metis": 1}[method]
         a = sp.csc_matrix(h)
+        if a.shape[0] != a.shape[1]:
+            raise ValueError(f"the matrix to order must be square, not {a.shape[0]} by {a.shape[1]}")
         a.sort_indices()
         n = a.shape[0]
         col_ptr = np.ascontiguousarray(a.indptr, dtype=np.int64)
@@ -214,8 +247,13 @@ def _cleanup_temp_dirs() -> None:
 atexit.register(_cleanup_temp_dirs)
 
 
+def _version_key(version: str) -> list:
+    """Sort key that orders ``1.9`` before ``1.10`` (digit runs compare as numbers)."""
+    return [(0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.findall(r"\d+|[^\d]+", version)]
+
+
 def _has_files(folder: Path) -> bool:
-    return any((folder / library_name(k)).is_file() for k in (0, 4))
+    return any((folder / library_name(k, sse)).is_file() for k in (0, 4) for sse in (False, True))
 
 
 def _from_environment(build: str, folder: str) -> Path:
@@ -231,7 +269,8 @@ def _from_environment(build: str, folder: str) -> Path:
     prefix = "polytopesolver-openmp-" if build == "openmp" else "polytopesolver-"
     key = binaries.platform_key()
     archives = sorted(
-        p for p in root.glob(f"{prefix}*-{key}.zip") if build == "openmp" or not p.name.startswith("polytopesolver-openmp-")
+        (p for p in root.glob(f"{prefix}*-{key}.zip") if build == "openmp" or not p.name.startswith("polytopesolver-openmp-")),
+        key=lambda p: _version_key(p.name[len(prefix): -len(f"-{key}.zip")]),
     )
     if not archives:
         raise SolverNotAvailable(
@@ -286,13 +325,23 @@ def solver_folder(build: str) -> Path:
 _libraries: dict[str, Library] = {}
 
 
+def unpacked_folders() -> dict:
+    """The folders that unpacked bundle ZIPs went to; a worker process takes them over (see :func:`adopt_folders`)."""
+    return dict(_unpacked)
+
+
+def adopt_folders(folders: dict) -> None:
+    """Use the folders of ``unpacked_folders`` of another process instead of unpacking the ZIP files again."""
+    _unpacked.update(folders)
+
+
 def _open(path: Path) -> Library:
     key = str(path)
     lib = _libraries.get(key)
     if lib is None:
         try:
             lib = Library(path)
-        except OSError as exc:
+        except (OSError, AttributeError) as exc:
             raise SolverNotAvailable(f"the solver library {path} cannot be loaded: {exc}") from exc
         _libraries[key] = lib
     return lib
@@ -331,6 +380,13 @@ def load_library(lanes: int, build: str = "auto") -> Library:
     """
     if build not in ("auto", "serial", "openmp"):
         raise ValueError("solver_build must be 'auto', 'openmp' or 'serial'")
+    if _in_forked_child:
+        if build == "openmp":
+            raise SolverNotAvailable(
+                "the OpenMP build cannot be used in a process that was forked from one that loaded it (libgomp is "
+                "not safe after a fork); start the process with the 'spawn' method or use solver_build='serial'"
+            )
+        build = "serial"
     if build == "auto":
         if binaries.platform_key() == "linux-x86_64":
             try:
@@ -370,6 +426,7 @@ class Solver:
         self.handle = ctypes.c_void_p()
         a = sp.csc_matrix(a, dtype=np.float64)
         a.sum_duplicates()
+        a.eliminate_zeros()  # the factor of the library gets the pattern of the non-zeros only
         a.sort_indices()
         self.m, self.n = a.shape
         self._p = np.ascontiguousarray(a.indptr, dtype=np.int64)

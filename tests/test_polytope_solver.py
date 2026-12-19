@@ -5,7 +5,11 @@ bundle ZIP files or with the unpacked ``serial`` and ``openmp`` folders; without
 ``tests/data/polytope_library/reference.mat`` holds inputs and outputs of the MATLAB mex solver (see
 ``make_reference.m`` in the toolbox-assets repository); the binding is compared with it.
 """
+import os
 import shutil
+import signal
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
@@ -304,3 +308,101 @@ def test_unknown_build_is_rejected():
         ps.load_library(4, "gpu")
     with pytest.raises(ValueError):
         ps.solver_folder("gpu")
+
+
+def test_a_file_that_is_not_a_solver_library_is_refused_with_solver_not_available(tmp_path):
+    import ctypes.util
+
+    name = ctypes.util.find_library("m")
+    candidates = [Path(name)] if name and Path(name).is_file() else []
+    candidates += [Path(p) for p in ("/lib64/libm.so.6", "/usr/lib/x86_64-linux-gnu/libm.so.6", "/usr/lib/libm.dylib")]
+    libm = next((p for p in candidates if p.is_file()), None)
+    if libm is None:
+        pytest.skip("no system library to copy")
+    fake = tmp_path / "libfake"
+    shutil.copy(libm, fake)
+    with pytest.raises(ps.SolverNotAvailable, match="not a PolytopeSolver library"):
+        ps.Library(fake)
+
+
+def test_a_folder_with_only_sse_files_counts_as_a_bundle(tmp_path, monkeypatch):
+    monkeypatch.setattr(ps, "library_name", lambda lanes, sse=False: f"libpolytopesolver{lanes}{'SSE' if sse else ''}.so")
+    (tmp_path / "libpolytopesolver4SSE.so").write_bytes(b"x")
+    assert ps._has_files(tmp_path)
+
+
+def test_versions_of_bundles_are_compared_as_numbers():
+    assert sorted(["1.10", "1.9", "1.2"], key=ps._version_key) == ["1.2", "1.9", "1.10"]
+    assert sorted(["f85505c-py10", "f85505c-py2"], key=ps._version_key) == ["f85505c-py2", "f85505c-py10"]
+
+
+@requires_solver
+def test_order_needs_a_square_matrix():
+    with pytest.raises(ValueError, match="square"):
+        ps.load_library(0).order(sp.csc_matrix(np.ones((3, 5))), "amd")
+
+
+@requires_solver
+def test_a_forked_child_of_a_process_with_openmp_loaded_takes_the_serial_build(monkeypatch):
+    lib = ps.load_library(4, "auto")
+    if not lib.has_openmp:
+        pytest.skip("no OpenMP build")
+    monkeypatch.setattr(ps, "_in_forked_child", True)
+    assert not ps.load_library(4, "auto").has_openmp
+    with pytest.raises(ps.SolverNotAvailable, match="fork"):
+        ps.load_library(4, "openmp")
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "fork"), reason="needs fork")
+@requires_solver
+def test_a_forked_child_runs_the_solver_after_the_parent_used_threads():
+    import multiprocessing
+
+    lib = ps.load_library(4, "auto")
+    if not lib.has_openmp:
+        pytest.skip("no OpenMP build")
+    a = sp.random(20, 40, density=0.3, random_state=1, format="csc") + sp.eye(20, 40, format="csc")
+
+    def run():
+        s = ps.load_library(4, "auto").solver(a)
+        s.set_accuracy_target(0.0)  # double-double lanes in a parallel region
+        s.set_threads(4)
+        s.decompose(np.ones((4, 40)))
+        return s
+
+    run()  # a parallel region of the parent
+    ctx = multiprocessing.get_context("fork")
+    p = ctx.Process(target=run, daemon=True)
+    p.start()
+    p.join(60)
+    if p.is_alive():
+        p.terminate()
+        p.join()
+        pytest.fail("the forked child hangs in the solver")
+    assert p.exitcode == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="signals of POSIX")
+@requires_solver
+def test_ordering_leaves_sigterm_to_the_process():
+    """METIS used to replace the handlers of SIGTERM and SIGABRT while it ran, so that a SIGTERM during the
+    ordering was swallowed and showed up as an error of METIS."""
+    code = (
+        "import os, signal, sys, threading\n"
+        "import scipy.sparse as sp\n"
+        "from raven_toolbox.analysis._polytope import solver\n"
+        "lib = solver.load_library(0)\n"
+        "n = 600\n"
+        "g = sp.diags([1, 1], [1, n], shape=(n * n, n * n))\n"
+        "h = (g + g.T + sp.eye(n * n)).tocsc()\n"
+        "threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM)).start()\n"
+        "try:\n"
+        "    lib.order(h, 'metis')\n"
+        "except Exception as exc:\n"
+        "    print('error', exc, flush=True)\n"
+        "print('survived', flush=True)\n"
+    )
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=300)
+    assert "survived" not in res.stdout and "error" not in res.stdout
+    assert res.returncode == -signal.SIGTERM
