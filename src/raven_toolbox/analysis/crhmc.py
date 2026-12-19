@@ -571,19 +571,18 @@ def _fix_thin_reactions(fva: _Fva, lb0, ub0, fb, min_flux_width: float):
             lost = range_lost(blocked, accepted, order, n_quick)
             if lost.size == 0:
                 break
+            suspects = np.concatenate([lost, suspects[~np.isin(suspects, lost)]])
             if accepted.size == 0:
                 # the blocked reactions themselves take range away (a program that missed a range of 1e-7 gave one of
-                # them): free the ones that do, and keep the others fixed. Every pass frees one reaction, and the
-                # sixth iteration frees all of them as before.
-                if it == 6:
-                    freed.extend(blocked.tolist())
-                    blocked = np.zeros(0, dtype=int)
-                    break
+                # them): free the ones that do, and keep the others fixed. Every pass frees at least one reaction;
+                # at the sixth iteration the rest of the blocked reactions is freed without being listed, as before.
                 culprits = _blocked_culprits(blocked, lambda part, s=suspects: range_lost(np.zeros(0, dtype=int), part, s, 10, True).size > 0)
                 freed.extend(culprits.tolist())
                 blocked = blocked[~np.isin(blocked, culprits)]
+                if it == 6:
+                    blocked = np.zeros(0, dtype=int)
+                    break
                 continue
-            suspects = np.concatenate([lost, suspects[~np.isin(suspects, lost)]])
             resolved = resolve(accepted, suspects)
             if np.array_equal(resolved, accepted) or it == 6:
                 resolved = np.zeros(0, dtype=int)  # the effects of the parts add up: leave all of them free
