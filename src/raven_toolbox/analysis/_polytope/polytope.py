@@ -359,14 +359,14 @@ class Polytope:
     def _simplify(self) -> None:
         self._rescale()
         self._split_dense_cols(self.opts.split_dense_cols)
-        self._reorder()
+        self._reorder(False)
         changed = True
         while changed:
             while changed:
                 changed = False
                 changed = self._remove_dependent_rows() or changed
                 changed = self._remove_fixed_variables() or changed  # only after the dependent rows are removed
-                self._reorder()
+                self._reorder(False)
             self.check_consistency = False  # the rows that follow come from approximate centres
             changed = self._extract_collapsed_variables()
 
@@ -424,14 +424,17 @@ class Polytope:
         solver.set_scale(np.ones(a.shape[1]))
         return a.T @ solver.solve(b)
 
-    def _reorder(self) -> None:
-        """Order the rows of ``A`` so that the Cholesky factor of ``A A' + I`` has little fill (see ``ordering``)."""
+    def _reorder(self, full: bool = True) -> None:
+        """Order the rows of ``A`` so that the Cholesky factor of ``A A' + I`` has little fill (see ``ordering``).
+
+        The presolve calls it with ``full`` false after each change, which takes the AMD order only; the last call
+        takes the best of the nested dissection orders and the AMD order."""
         m = self.A.shape[0]
         self.order_method = "none"
         if m <= 1:
             return
         h = sp.csc_matrix(self.A @ self.A.T + sp.identity(m))
-        p, self.order_method = reorder_permutation(h, load_library(0, self.sampler_opts.solver_build))
+        p, self.order_method = reorder_permutation(h, load_library(0, self.sampler_opts.solver_build), full)
         self.A = sp.csr_matrix(self.A[p])
         self.b = self.b[p]
 

@@ -151,3 +151,23 @@ def test_a_library_without_ordering_functions_is_refused(monkeypatch):
 
     with pytest.raises(ps.SolverNotAvailable, match="polytope_order"):
         ps.Library.order(Old(), sp.identity(3, format="csc"), "amd")
+
+
+@requires_order
+def test_the_intermediate_order_is_the_amd_order_with_a_postorder_and_the_presolve_uses_it(monkeypatch):
+    from raven_toolbox.analysis._polytope import polytope as pm
+    from raven_toolbox.analysis._polytope.options import default_options
+
+    h, d = _reference("yeast")
+    p, how = o.reorder_permutation(h, LIB, full=False)
+    assert how == "amd" and sorted(p.tolist()) == list(range(h.shape[0]))
+    assert o.chol_cost(h, p) == o.chol_cost(h, LIB.order(h, "amd"))
+    # the presolve asks for the full order once (the last call) and for the AMD order after every change before it
+    calls = []
+    real = pm.reorder_permutation
+    monkeypatch.setattr(pm, "reorder_permutation", lambda h, lib, full=True: (calls.append(full), real(h, lib, full))[1])
+    rng = np.random.default_rng(0)
+    a = sp.csr_matrix(rng.integers(-1, 2, size=(30, 60)).astype(float))
+    opts = default_options()
+    pm.Polytope({"aeq": a, "beq": np.zeros(30), "lb": -np.ones(60), "ub": np.ones(60)}, opts)
+    assert calls[-1] is True and calls.count(True) == 1 and len(calls) > 1

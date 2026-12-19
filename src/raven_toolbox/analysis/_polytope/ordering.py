@@ -149,8 +149,11 @@ def nested_dissection_order(h: sp.spmatrix, library) -> tuple[np.ndarray, float]
     return best, best_cost
 
 
-def reorder_permutation(h: sp.spmatrix, library) -> tuple[np.ndarray, str]:
+def reorder_permutation(h: sp.spmatrix, library, full: bool = True) -> tuple[np.ndarray, str]:
     """Row order for ``h = A A' + I``: the cheaper of the nested dissection and the AMD order, then an etree post-order.
+
+    With ``full`` false only the AMD order is computed (the intermediate orders of the presolve, which only keep the
+    factorisations cheap while rows are removed).
 
     Parameters
     ----------
@@ -167,6 +170,9 @@ def reorder_permutation(h: sp.spmatrix, library) -> tuple[np.ndarray, str]:
         Which order was cheaper. MATLAB takes the nested dissection order only if it is strictly cheaper.
     """
     h = sp.csc_matrix(h)
+    if not full:
+        p = library.order(h, "amd")
+        return p[etree_postorder(sp.csc_matrix(sp.csr_matrix(h)[p][:, p]))], "amd"
     p_dissect, cost_dissect = nested_dissection_order(h, library)
     p_amd = library.order(h, "amd")
     method = "dissect" if cost_dissect < chol_cost(h, p_amd) else "amd"
