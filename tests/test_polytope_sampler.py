@@ -6,6 +6,8 @@ random number generator), so correctness is shown statistically; a run of 2000 e
 error of about ``sd / sqrt(2000)`` for the mean of a coordinate, and the tolerances are about four standard errors.
 The tests that sample need the solver files (see ``test_polytope_solver.py``).
 """
+import os
+import sys
 import warnings
 
 import numpy as np
@@ -142,7 +144,7 @@ def test_barrier_center_and_boundary():
     a, rhs = b.boundary(np.array([0.1, 2.9, 1e6, 0.0]))
     assert np.diag(a.toarray()).tolist() == [-1.0, 1.0, -1.0, 1.0]
     assert rhs[0] == 0.0 and rhs[1] == 3.0
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError, match="lower bound"):
         TwoSidedBarrier(np.array([1.0]), np.array([1.0]))
 
 
@@ -399,3 +401,123 @@ def test_samples_violating_nothing_give_no_warning():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         sample(CUBE, 200, _opts())
+
+
+# --------------------------------------------------------------------------- #
+# processes, clocks, memory
+# --------------------------------------------------------------------------- #
+def _run_stand_in(target, n_workers=2):
+    import time as _time
+
+    from raven_toolbox.analysis._polytope import sampler as sm
+
+    opts = _opts(n_workers=n_workers)
+    seeds = np.random.SeedSequence(1).spawn(n_workers)
+    return sm._run_workers(None, opts, 10, seeds, _time.time(), target)
+
+
+def test_a_worker_that_dies_without_a_result_is_reported_and_the_others_are_stopped():
+    import glob
+    import multiprocessing
+    import tempfile
+    import time
+
+    import polytope_worker_targets as t
+
+    pattern = os.path.join(tempfile.gettempdir(), "raven-crhmc-*.pkl")
+    before = set(glob.glob(pattern))
+    t0 = time.time()
+    with pytest.raises(RuntimeError, match="exit code 3"):
+        _run_stand_in(t.dies)
+    assert time.time() - t0 < 120
+    assert multiprocessing.active_children() == []
+    assert set(glob.glob(pattern)) == before  # the file with the polytope is removed
+
+
+def test_an_error_message_of_a_worker_stops_the_run_and_the_other_workers():
+    import multiprocessing
+
+    import polytope_worker_targets as t
+
+    with pytest.raises(RuntimeError, match="boom"):
+        _run_stand_in(t.fails)
+    assert multiprocessing.active_children() == []
+
+
+def test_keyboard_interrupt_and_sigterm_of_the_parent_stop_the_workers():
+    import _thread
+    import multiprocessing
+    import os
+    import signal
+    import threading
+
+    import polytope_worker_targets as t
+
+    timer = threading.Timer(3.0, _thread.interrupt_main)
+    timer.start()
+    with pytest.raises(KeyboardInterrupt):
+        _run_stand_in(t.sleeps)
+    timer.join()
+    assert multiprocessing.active_children() == []
+    if hasattr(signal, "SIGTERM") and os.name == "posix":
+        timer = threading.Timer(3.0, os.kill, (os.getpid(), signal.SIGTERM))
+        timer.start()
+        with pytest.raises(SystemExit):
+            _run_stand_in(t.sleeps)
+        timer.join()
+        assert multiprocessing.active_children() == []
+        assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+
+
+def test_workers_are_refused_while_a_worker_imports_the_main_script(monkeypatch):
+    import types
+
+    from raven_toolbox.analysis._polytope import sampler as sm
+
+    monkeypatch.setitem(sys.modules, "__main__", types.ModuleType("__mp_main__"))
+    with pytest.raises(RuntimeError, match="__main__"):
+        sm._check_main_guard()
+
+
+@requires_solver
+def test_the_sampling_time_does_not_contain_the_preparation(monkeypatch):
+    import time
+
+    from raven_toolbox.analysis._polytope import sampler as sm
+
+    real = sm.Polytope
+
+    def slow(*a, **k):
+        time.sleep(1.0)
+        return real(*a, **k)
+
+    monkeypatch.setattr(sm, "Polytope", slow)
+    t0 = time.perf_counter()
+    res = sample(CUBE, 100, _opts(seed=2, max_step=20))
+    wall = time.perf_counter() - t0
+    assert res.prepare_time >= 1.0
+    assert res.sample_time <= wall - res.prepare_time + 0.05
+
+
+@requires_solver
+def test_a_single_point_domain_has_rhat_one_and_no_effective_sample_size():
+    a = sp.csr_matrix([[1.0, 1.0]])
+    with pytest.warns(SamplingWarning, match="single point"):
+        res = sample({"aeq": a, "beq": np.array([0.0]), "lb": np.zeros(2), "ub": np.ones(2)}, 10, _opts())
+    assert np.all(res.rhat == 1.0) and res.rhat.size == 2
+    assert res.ess.size == 0
+
+
+def test_the_chain_store_does_not_grow_beyond_the_memory_limit():
+    from raven_toolbox.analysis._polytope.sampler import _ChainStore
+
+    record = 4 * 10 * 8
+    store = _ChainStore(4, 10, memory_limit=100 * record)
+    capacities = set()
+    for _ in range(101):
+        store.append(np.zeros((4, 10)))
+        capacities.add(store._buf.shape[0])
+    assert max(capacities) <= 102  # not 128
+    assert store.count == 101
+    store.append(np.zeros((4, 10)))  # an append beyond the cap still works
+    assert store.count == 102

@@ -8,8 +8,16 @@ samplers on several processes share their estimates of the sampling rate and sto
 """
 from __future__ import annotations
 
+import contextlib
 import math
 import multiprocessing
+import os
+import pickle
+import queue as _queue
+import signal
+import sys
+import tempfile
+import threading
 import time
 import traceback
 import warnings
@@ -19,7 +27,7 @@ from typing import Any
 import numpy as np
 
 from raven_toolbox.analysis._polytope.barrier import WeightedTwoSidedBarrier
-from raven_toolbox.analysis._polytope.diagnostics import effective_sample_size, rhat
+from raven_toolbox.analysis._polytope.diagnostics import effective_sample_size, nanmax, nanmin, rhat
 from raven_toolbox.analysis._polytope.hamiltonian import Hamiltonian, implicit_midpoint
 from raven_toolbox.analysis._polytope.options import Options, default_options
 from raven_toolbox.analysis._polytope.polytope import Polytope
@@ -40,14 +48,20 @@ class SamplingWarning(UserWarning):
 class _ChainStore:
     """The recorded states ``(lanes, n, draws)`` of a sampler, with amortised appends."""
 
-    def __init__(self, lanes: int, n: int):
+    def __init__(self, lanes: int, n: int, memory_limit: float = math.inf):
         self.lanes, self.n = lanes, n
         self._buf = np.empty((16, lanes, n))
         self.count = 0
+        # the number of records at which the memory limit is exceeded (and the sampler thins or stops); the buffer
+        # does not grow beyond it, so that its capacity does not double past the limit
+        self._max_records = max(16, int(memory_limit // (lanes * n * 8)) + 2) if math.isfinite(memory_limit) else None
 
     def append(self, x) -> None:
         if self.count == self._buf.shape[0]:
-            bigger = np.empty((2 * self._buf.shape[0], self.lanes, self.n))
+            capacity = 2 * self._buf.shape[0]
+            if self._max_records is not None and self.count < self._max_records:
+                capacity = min(capacity, self._max_records)
+            bigger = np.empty((capacity, self.lanes, self.n))
             bigger[: self.count] = self._buf[: self.count]
             self._buf = bigger
         self._buf[self.count] = x
@@ -104,7 +118,8 @@ class Sampler:
     rng : numpy.random.Generator
         Random source of this sampler (independent of the other samplers).
     start_time : float
-        ``time.time()`` of the start of the run; ``opts.max_time`` counts from it.
+        ``time.time()`` of the start of the run; ``opts.max_time`` counts from it. The sampling time of the
+        output counts from the construction of the sampler, as in the MATLAB package (two clocks).
     index, shared :
         Position of this sampler among ``opts.n_workers`` samplers and their shared state.
     """
@@ -115,7 +130,8 @@ class Sampler:
         self.opts = opts
         self.N = n
         self.rng = rng
-        self.start_time = start_time
+        self.start_time = start_time  # of the run: ``opts.max_time`` counts from it
+        self.t0 = time.time()  # of this sampler: ``sample_time`` counts from it (without the preparation)
         self.n_workers = opts.n_workers
         self.index = index
         self.shared = shared
@@ -139,7 +155,7 @@ class Sampler:
         self.accepted_step: Any = 0.0
 
         # mixing time
-        self.chains = _ChainStore(opts.simd_len, self.ham.n)
+        self.chains = _ChainStore(opts.simd_len, self.ham.n, opts.memory_storage.memory_limit)
         self.mixing_time = math.nan
         self.sample_rate = math.nan
         self.total_num_samples = 0.0
@@ -213,7 +229,7 @@ class Sampler:
             assert self.shared is not None
             self._broadcast(force=True)
             self.shared.stop.value = self.terminate
-        self.output["sample_time"] = time.time() - self.start_time
+        self.output["sample_time"] = time.time() - self.t0
         self.output["terminate"] = self.terminate
         self.output["terminate_reason"] = self.terminate_reason
 
@@ -285,7 +301,7 @@ class _MixingTimeEstimator:
 
     def step(self, s: Sampler) -> None:
         if np.mean(s.n_effective_step) > self.next_estimate_step:
-            ess = float(np.min(effective_sample_size(s.chains.array)))
+            ess = float(nanmin(effective_sample_size(s.chains.array)))
             if not self.removed_initial and ess > 2 * s.opts.n_remove_initial_samples:
                 draws = s.chains.count
                 k = math.ceil(s.opts.n_remove_initial_samples * (draws / ess))
@@ -293,7 +309,7 @@ class _MixingTimeEstimator:
                 s.accepted_step = s.accepted_step * (1 - k / draws)
                 s.chains.drop_first(k)
                 self.removed_initial = True
-                ess = float(np.min(effective_sample_size(s.chains.array)))
+                ess = float(nanmin(effective_sample_size(s.chains.array)))
             s.mixing_time = s.iter_per_record * s.chains.count / ess
             self.sample_rate = s.chains.lanes / s.mixing_time
             self.est_num_samples = s.i * self.sample_rate
@@ -369,7 +385,7 @@ class _MemoryStorage:
             s.output["ess"] = np.zeros(lanes)
             return
         if self.opts.thin_output:
-            ess = np.min(effective_sample_size(chains), axis=0)
+            ess = nanmin(effective_sample_size(chains), axis=0)
         else:
             ess = count * np.ones(lanes)
         out = []
@@ -379,7 +395,7 @@ class _MemoryStorage:
             gap = max(1, math.ceil(count / ess[i]))
             out_i = chains[i][:, ::gap]
             n_draws[i] = out_i.shape[1]
-            ess_out[i] = np.min(effective_sample_size(out_i))  # of the thinned chain
+            ess_out[i] = nanmin(effective_sample_size(out_i))  # of the thinned chain
             out.append(s.problem.T @ out_i + s.problem.y[:, None])
         s.output["chains"] = np.hstack(out)
         s.output["n_draws"] = n_draws
@@ -484,7 +500,7 @@ class _DynamicWeight:
         bad_step = (s.prob < 0.5) | (s.ode_step == s.opts.max_ode_step)
         self.consecutive_bad_step = bad_step * self.consecutive_bad_step + bad_step
         if not s.freezed and not np.all(s.accept):
-            lsc = np.max(s.ham.lsc, axis=0)
+            lsc = nanmax(s.ham.lsc, axis=0)
             w = s.ham.barrier.w
             threshold = 4 if np.max(self.consecutive_bad_step) > 2 else 16
             idx = np.flatnonzero(lsc > threshold * w)
@@ -535,21 +551,123 @@ class SampleResult:
     extra: dict = field(default_factory=dict)
 
 
-def _run_sampler(problem, opts, n, seed_state, start_time, index, shared):
+def _run_sampler(problem, opts, n, seed_state, start_time, index, shared, parent=None):
     rng = np.random.Generator(np.random.PCG64(seed_state))
     s = Sampler(problem, opts, n, rng, start_time, index, shared)
+    last_check = time.time()
     with np.errstate(all="ignore"):
         while s.terminate == 0:
             s.step()
+            if parent is not None and time.time() - last_check > 1.0:
+                # a worker whose parent has gone (killed, interrupted) stops instead of running to ``max_time``
+                last_check = time.time()
+                if not parent.is_alive():
+                    return None
         s.finalize()
     return s.output
 
 
-def _worker(problem, opts, n, seed_state, start_time, index, shared, queue):
+def _worker(blob_path, seed_state, start_time, index, shared, queue, folders):
     try:
-        queue.put((index, _run_sampler(problem, opts, n, seed_state, start_time, index, shared), None))
+        from raven_toolbox.analysis._polytope import solver
+
+        solver.adopt_folders(folders)
+        with open(blob_path, "rb") as fh:
+            problem, opts, n = pickle.load(fh)  # noqa: S301 - written by the parent of this process
+        parent = multiprocessing.parent_process()
+        out = _run_sampler(problem, opts, n, seed_state, start_time, index, shared, parent)
+        if out is not None:
+            queue.put((index, out, None))
     except BaseException as exc:  # noqa: BLE001 - reported to the parent
         queue.put((index, None, f"{exc!r}\n{traceback.format_exc()}"))
+
+
+def _check_main_guard() -> None:
+    """Refuse to start workers from a script that is being imported by a worker (no ``__main__`` guard)."""
+    main = sys.modules.get("__main__")
+    if getattr(main, "__name__", "") == "__mp_main__":
+        raise RuntimeError(
+            "n_workers > 1 starts new processes, which import the main script again: put the call into a "
+            "function and call it under `if __name__ == \"__main__\":` (a Jupyter notebook or an interactive "
+            "session needs no guard)."
+        )
+
+
+@contextlib.contextmanager
+def _sigterm_as_exit():
+    """In the main thread, let SIGTERM end the run like an exception, so that the workers are stopped."""
+    if threading.current_thread() is not threading.main_thread() or signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL:
+        yield
+        return
+
+    def handler(signum, frame):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+
+def _run_workers(polytope, opts, n, seeds, start, target=None):
+    """Run ``opts.n_workers`` samplers in processes and collect their outputs (in the order of the workers).
+
+    The processes are daemons and are stopped (and joined) whatever happens: an error of a worker, a worker that
+    ends without a result (killed, out of memory), ``KeyboardInterrupt`` and SIGTERM of this process.
+    """
+    from raven_toolbox.analysis._polytope import solver
+
+    ctx = multiprocessing.get_context("spawn")
+    shared = _Shared(ctx, opts.n_workers)
+    queue = ctx.Queue()
+    # The polytope is pickled once, into a file that the workers read: a process that gets it through its start-up
+    # pipe makes the parent wait in ``start()`` until the child has imported the package and read all of it, so that
+    # the workers would start one after the other.
+    fd, blob_path = tempfile.mkstemp(prefix="raven-crhmc-", suffix=".pkl")
+    with os.fdopen(fd, "wb") as fh:
+        pickle.dump((polytope, opts, n), fh, protocol=pickle.HIGHEST_PROTOCOL)
+    folders = solver.unpacked_folders()
+    procs = [
+        ctx.Process(target=_worker if target is None else target, args=(blob_path, seeds[j], start, j, shared, queue, folders), daemon=True)
+        for j in range(opts.n_workers)
+    ]
+    results: dict[int, dict] = {}
+    try:
+        with _sigterm_as_exit():
+            for p in procs:
+                p.start()
+            while len(results) < len(procs):
+                try:
+                    index, out, err = queue.get(timeout=1.0)
+                except _queue.Empty:
+                    gone = [j for j, p in enumerate(procs) if j not in results and p.exitcode is not None]
+                    if not gone:
+                        continue
+                    try:  # a result that was sent just before the process ended
+                        index, out, err = queue.get(timeout=1.0)
+                    except _queue.Empty:
+                        j = gone[0]
+                        raise RuntimeError(
+                            f"sampler process {j} ended with exit code {procs[j].exitcode} without a result "
+                            "(it was killed, ran out of memory, or could not start: a script that starts workers "
+                            "needs `if __name__ == \"__main__\":`)"
+                        ) from None
+                if err is not None:
+                    raise RuntimeError(f"a sampler process failed: {err}")
+                results[index] = out
+    finally:
+        for p in procs:
+            if p.is_alive():
+                p.terminate()
+        for p in procs:
+            if p.pid is not None:
+                p.join(5)
+        queue.close()
+        queue.cancel_join_thread()
+        with contextlib.suppress(OSError):
+            os.unlink(blob_path)
+    return [results[j] for j in range(opts.n_workers)]
 
 
 def _shuffle_seed() -> int:
@@ -588,6 +706,8 @@ def sample(problem: dict, n: int, opts: Options | None = None) -> SampleResult:
     start = time.time()
     t0 = time.perf_counter()
     opts = default_options() if opts is None else opts
+    if opts.n_workers > 1:
+        _check_main_guard()
     if opts.seed is None:
         opts.seed = _shuffle_seed()
     if not (isinstance(opts.seed, (int, np.integer)) and 0 <= opts.seed < 2**32):
@@ -599,33 +719,15 @@ def sample(problem: dict, n: int, opts: Options | None = None) -> SampleResult:
     if polytope.n == 0:
         warnings.warn("The domain consists only of a single point.", SamplingWarning, stacklevel=2)
         samples = polytope.y.reshape(-1, 1)
-        return SampleResult(samples, np.array([1]), np.array([1.0]), [1], ["samples"], np.full(samples.shape[0], np.nan),
+        # as in sample.m: one draw; R-hat is 1 and there is no effective sample size to report
+        return SampleResult(samples, np.array([1]), np.zeros(0), [1], ["samples"], np.ones(samples.shape[0]),
                             polytope, opts, prepare_time, 0.0)
 
     seeds = np.random.SeedSequence(opts.seed).spawn(max(opts.n_workers, 1))
     if opts.n_workers == 1:
         outputs = [_run_sampler(polytope, opts, n, seeds[0], start, 0, None)]
     else:
-        ctx = multiprocessing.get_context("spawn")
-        shared = _Shared(ctx, opts.n_workers)
-        queue = ctx.Queue()
-        procs = [
-            ctx.Process(target=_worker, args=(polytope, opts, n, seeds[j], start, j, shared, queue))
-            for j in range(opts.n_workers)
-        ]
-        for p in procs:
-            p.start()
-        results = {}
-        for _ in procs:
-            index, out, err = queue.get()
-            if err is not None:
-                for p in procs:
-                    p.terminate()
-                raise RuntimeError(f"a sampler process failed: {err}")
-            results[index] = out
-        for p in procs:
-            p.join()
-        outputs = [results[j] for j in range(opts.n_workers)]
+        outputs = _run_workers(polytope, opts, n, seeds, start)
 
     samples = np.hstack([o["chains"] for o in outputs]) if not opts.raw_output else None
     n_draws = np.concatenate([o["n_draws"] for o in outputs])

@@ -3,9 +3,19 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["effective_sample_size", "rhat"]
+__all__ = ["effective_sample_size", "nanmax", "nanmin", "rhat"]
 
 _BLOCK = 256
+
+
+def nanmin(a, axis=None):
+    """Minimum that skips NaN like MATLAB's ``min`` (NaN only where all values are NaN)."""
+    return np.fmin.reduce(np.asarray(a, dtype=float), axis=axis)
+
+
+def nanmax(a, axis=None):
+    """Maximum that skips NaN like MATLAB's ``max`` (NaN only where all values are NaN)."""
+    return np.fmax.reduce(np.asarray(a, dtype=float), axis=axis)
 
 
 def _ess_rows(x: np.ndarray) -> np.ndarray:
