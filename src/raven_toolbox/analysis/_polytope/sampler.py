@@ -119,6 +119,8 @@ class Sampler:
         self.n_workers = opts.n_workers
         self.index = index
         self.shared = shared
+        self._share_cache: dict[str, float] = {}
+        self._last_broadcast = time.time()
         self.terminate = 0  # 0 running, 1 enough samples, 2 time / steps / memory, 3 step size too small, < 0 other worker
         self.terminate_reason = ""
         self.freezed = False
@@ -200,6 +202,7 @@ class Sampler:
             return
         if self.n_workers > 1:
             self._receive()
+            self._broadcast()
         self.i += 1
 
     def finalize(self) -> None:
@@ -208,6 +211,7 @@ class Sampler:
                 module.finalize(self)
         if self.n_workers > 1 and self.terminate > 0:
             assert self.shared is not None
+            self._broadcast(force=True)
             self.shared.stop.value = self.terminate
         self.output["sample_time"] = time.time() - self.start_time
         self.output["terminate"] = self.terminate
@@ -218,8 +222,19 @@ class Sampler:
     # ------------------------------------------------------------------ #
     def share(self, name: str, value: float) -> None:
         if self.n_workers > 1:
-            assert self.shared is not None
+            self._share_cache[name] = value
+
+    def _broadcast(self, force: bool = False) -> None:
+        """Publish the cached values to the other samplers every ``broadcast_interval`` seconds."""
+        if not self._share_cache:
+            return
+        if not force and time.time() - self._last_broadcast <= self.opts.broadcast_interval:
+            return
+        assert self.shared is not None
+        for name, value in self._share_cache.items():
             (self.shared.est if name == "estNumSamples" else self.shared.rate)[self.index] = value
+        self._share_cache = {}
+        self._last_broadcast = time.time()
 
     def _receive(self) -> None:
         assert self.shared is not None

@@ -79,7 +79,9 @@ def _central_path(a, b, f, opts, x, weighted: bool):
 
         if t_grad == 1:
             full_step += 1
-            if full_step > np.log(dual_err / opts.ipm_dual_tol) and full_step > 8:
+            with np.errstate(divide="ignore"):  # log(0) is -inf, as in MATLAB
+                log_ratio = np.log(dual_err / opts.ipm_dual_tol)
+            if full_step > log_ratio and full_step > 8:
                 break
         else:
             full_step = 0

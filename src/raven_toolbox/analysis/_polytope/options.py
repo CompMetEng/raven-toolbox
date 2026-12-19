@@ -62,6 +62,7 @@ class Options:
 
     # termination
     max_time: float = 3600.0
+    broadcast_interval: float = 0.5  # seconds between the updates that workers send each other
     max_step: float = math.inf
 
     # HMC
