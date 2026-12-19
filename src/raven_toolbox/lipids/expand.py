@@ -314,7 +314,12 @@ class _Builder:
         for key, sols in groups.items():
             scored = [(self.violations(parts, s), s) for s in sols]
             best = min(v for v, _ in scored)
-            same = [s for v, s in scored if v == best]
+            # the order of the equal solutions is that of the search, which follows the order of the
+            # model; sorting them by their chains makes "first" the same for every ordering
+            same = sorted((s for v, s in scored if v == best),
+                          key=lambda s: "|".join(sorted(
+                              f"{p.met.id}={chains_to_text(p.options[j].chains)}"
+                              for p, j in zip(parts, s, strict=True))))
             allowed = max(1, len(rows_by_key.get((rxn.id, key), [])))
             if len(same) > allowed:
                 if self.ambiguity == "strict":
