@@ -23,6 +23,10 @@ function generate_oracles(only)
 % (tests/parity/test_lipids_parity.py) and records their RAVEN commit in
 % oracles/PROVENANCE_lipids.md, so that the other oracles keep their recorded
 % provenance. The lipid functions are in RAVEN's src/lipids.
+%
+% generate_oracles('biomass') writes only the biomass mass fractions with given
+% molar masses (tests/parity/test_biomass_parity.py) and records their RAVEN
+% commit in oracles/PROVENANCE_biomass.md.
 
 here = fileparts(mfilename('fullpath'));
 repoRoot = fileparts(fileparts(here));
@@ -50,7 +54,36 @@ if any(strcmp(only, {'all', 'lipids'}))
     lipidOracles(fixtureDir, oracleDir);
     writeProvenance(oracleDir, 'PROVENANCE_lipids.md', 'slimer');
 end
+if any(strcmp(only, {'all', 'biomass'}))
+    biomassOracles(fixtureDir, oracleDir);
+    writeProvenance(oracleDir, 'PROVENANCE_biomass.md', 'getBiomassFractions');
+end
 fprintf('Oracles written to %s\n', oracleDir);
+end
+
+
+function biomassOracles(fixtureDir, oracleDir)
+% Mass fractions of the lipid pseudoreaction of tests/data/parity/biomass_lipid.yml: the mass
+% from the formula (R groups count as zero), with given molar masses, with a given mass and
+% the offset of a strategy, and with the strategy 'grams', which ignores given masses.
+model = readYAMLmodel(fullfile(fixtureDir, 'biomass_lipid.yml'));
+cases = struct('name', {'formula', 'given', 'given_minus_water', 'grams'}, ...
+    'strategy', {'mw', 'mw', 'mw_minus_water', 'grams'}, ...
+    'ids', {{}, {'pc_c'}, {'pc_c', 'erg_c'}, {'pc_c'}}, ...
+    'masses', {[], 760, [760 400], 760});
+out = struct();
+for i = 1:numel(cases)
+    config = struct('biomass_rxn', 'r_biomass', 'proton_met', 'h_c');
+    config.components = {struct('name', 'lipid', 'pseudoreaction_name', 'lipid pseudoreaction', ...
+        'mass_strategy', cases(i).strategy)};
+    if ~isempty(cases(i).ids)
+        config.metabolite_mass = struct('id', cases(i).ids, 'mass', num2cell(cases(i).masses));
+    end
+    fractions = getBiomassFractions(model, config);
+    out.(cases(i).name) = struct('strategy', cases(i).strategy, 'ids', {cases(i).ids}, ...
+        'masses', reshape(cases(i).masses, 1, []), 'lipid', fractions.lipid);
+end
+writeOracle(oracleDir, 'biomass_metabolite_mass', out);
 end
 
 

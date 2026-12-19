@@ -131,6 +131,16 @@ reactions it adds afterwards; a comparison that fails at 1e-5 on the split react
 step is missing. And `readYAMLmodel` of a model whose last metabolite has no reaction needs
 `S` at the full size of the model (fixed in RAVEN together with the lipid functions).
 
+## Biomass with given molar masses (`test_biomass_parity.py`)
+
+`sum_biomass` and RAVEN's `getBiomassFractions` are tier 1. The fixture `biomass_lipid.yml` has a
+lipid pseudoreaction with a class that has R groups in its formula. `generate_oracles('biomass')`
+runs `getBiomassFractions` on it with four settings (the mass from the formula, a given molar
+mass, a given mass with the offset of `mw_minus_water`, and the strategy `grams`, which ignores
+given masses) and records the fractions in `biomass_metabolite_mass.json`, with the RAVEN commit
+in `oracles/PROVENANCE_biomass.md`. The test gives Python the same four settings and compares at
+a relative 1e-9.
+
 ## Determinism
 
 `test_determinism.py` is not cross-language: it checks that raven-toolbox gives
