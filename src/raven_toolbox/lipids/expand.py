@@ -41,6 +41,7 @@ from __future__ import annotations
 import copy
 import itertools
 import sys
+import warnings
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,6 +49,7 @@ from pathlib import Path
 import cobra
 
 from . import formula as F
+from .composition import chain_balance
 from .config import LipidConfig, ReactionRow, read_config
 from .species import (
     Chain,
@@ -59,6 +61,7 @@ from .species import (
 )
 
 FATTY_ACID_CLASS = "fatty acid"
+CHAIN_BALANCE_TOLERANCE = 0.005    # relative difference of the chains supplied and needed
 SPLIT_NOTE = "pseudo-reaction part of the SLIMEr formalism (PR #112); units in mg/gDWh"
 SBO_SPECIES, SBO_PSEUDO_MET = "SBO:0000247", "SBO:0000649"
 SBO_PSEUDO_RXN, SBO_EXCHANGE = "SBO:0000395", "SBO:0000632"
@@ -557,6 +560,16 @@ class _Builder:
         model, cfg, layer = self.model, self.config, self.config.slime_layer
         self.log(f"Input: {len(model.reactions)} reactions, {len(model.metabolites)} metabolites")
         self.check_ids()
+        supply, demand = chain_balance(cfg, self.condition)
+        if demand > 0:
+            difference = supply / demand - 1
+            self.log(f"  chains supplied by the chain abundances: {difference:+.2%} of those the classes need")
+            if abs(difference) > CHAIN_BALANCE_TOLERANCE:
+                warnings.warn(
+                    f"the chain abundances of {self.condition!r} supply {supply:.4g} mmol/gDW of chains "
+                    f"and the class abundances need {demand:.4g} ({difference:+.2%}); the SLIME "
+                    f"model can only grow when the two agree within a few tenths of a percent",
+                    stacklevel=3)
         self.read_pools()
         parents, expansions = self.expand_all()
         if self.errors:

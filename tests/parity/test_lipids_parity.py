@@ -77,6 +77,7 @@ def test_composition_matches_matlab_oracle(lipid_dir, oracle):
     _compare(model, expected)
 
 
+@pytest.mark.filterwarnings("ignore:the chain abundances")   # the abundances of the small fixture do not balance
 def test_slimer_matches_matlab_oracle(lipid_dir, oracle):
     expected = oracle("lipids_slime")
     config = read_config(lipid_dir / "config.yml")
