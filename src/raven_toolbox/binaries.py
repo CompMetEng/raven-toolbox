@@ -196,6 +196,72 @@ def _make_executable(path: Path) -> None:
     path.chmod(mode | ((mode & 0o444) >> 2))
 
 
+def _download_and_extract(entry: dict, dest_dir: Path, label: str) -> None:
+    """Download the ZIP of a registry ``entry`` into ``dest_dir``, verify it and extract it.
+
+    The archive is deleted after extraction. ``label`` names the bundle in the error
+    message of a checksum mismatch.
+    """
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    archive = dest_dir / "_download.zip"
+    # Download into a sibling .part file and rename on success: an interrupted
+    # download leaves the partial behind .part, never as a half-complete .zip
+    # that a later run might mistake for a finished one. Mirrors data.py.
+    part = archive.with_suffix(archive.suffix + ".part")
+    try:
+        with urlopen(entry["url"], timeout=60) as resp, open(part, "wb") as out:  # noqa: S310
+            shutil.copyfileobj(resp, out)
+        digest = _sha256(part)
+        if digest != entry["sha256"]:
+            raise ValueError(
+                f"SHA256 mismatch for {label}: expected {entry['sha256']}, got {digest}."
+            )
+        os.replace(part, archive)
+    finally:
+        part.unlink(missing_ok=True)
+    with zipfile.ZipFile(archive) as zf:
+        _safe_extract_zip(zf, dest_dir)
+    archive.unlink(missing_ok=True)
+
+
+def ensure_bundle(bundle_name: str, *, registry: dict | None = None) -> Path:
+    """Download (if needed) a bundle of shared libraries and return the folder it is unpacked in.
+
+    A bundle whose ``provides`` entries are file name stems (``libpolytopesolver4`` for the
+    files ``libpolytopesolver4.so`` and ``libpolytopesolver4SSE.so``) is complete when the folder holds a file for
+    every stem. The bundle is downloaded, verified and cached like a bundle of executables
+    (:func:`ensure_binary`).
+
+    Raises
+    ------
+    FileNotFoundError
+        If the registry has no bundle of this name, or none for this platform.
+    """
+    registry = _REGISTRY if registry is None else registry
+    _maybe_autoload(registry)
+    bundle = registry.get(bundle_name)
+    if bundle is None:
+        raise FileNotFoundError(f"No bundle {bundle_name!r} in the registry.")
+    key = platform_key()
+    entry = bundle.get("platforms", {}).get(key)
+    if entry is None:
+        raise FileNotFoundError(f"No bundle {bundle_name!r} for platform {key!r}.")
+    dest_dir = _cache_dir() / f"{bundle_name}-{bundle['version']}-{key}"
+
+    def _complete() -> bool:
+        return dest_dir.is_dir() and all(
+            any(dest_dir.glob(stem + "*")) for stem in bundle.get("provides", [])
+        )
+
+    if not _complete():
+        _download_and_extract(entry, dest_dir, f"{bundle_name!r} ({key})")
+        if not _complete():
+            raise FileNotFoundError(
+                f"The extracted bundle at {dest_dir} lacks files for {bundle.get('provides')}."
+            )
+    return dest_dir
+
+
 def ensure_binary(executable: str, *, registry: dict | None = None) -> Path:
     """Download (if needed) and return the path to a bundled ``executable``.
 
@@ -238,27 +304,7 @@ def ensure_binary(executable: str, *, registry: dict | None = None) -> Path:
         _make_executable(cached)
         return cached
 
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    archive = dest_dir / "_download.zip"
-    # Download into a sibling .part file and rename on success — an interrupted
-    # download leaves the partial behind .part, never as a half-complete .zip
-    # that a later run might mistake for a finished one. Mirrors data.py.
-    part = archive.with_suffix(archive.suffix + ".part")
-    try:
-        with urlopen(entry["url"], timeout=60) as resp, open(part, "wb") as out:  # noqa: S310
-            shutil.copyfileobj(resp, out)
-        digest = _sha256(part)
-        if digest != entry["sha256"]:
-            raise ValueError(
-                f"SHA256 mismatch for {executable!r} ({key}): "
-                f"expected {entry['sha256']}, got {digest}."
-            )
-        os.replace(part, archive)
-    finally:
-        part.unlink(missing_ok=True)
-    with zipfile.ZipFile(archive) as zf:
-        _safe_extract_zip(zf, dest_dir)
-    archive.unlink(missing_ok=True)
+    _download_and_extract(entry, dest_dir, f"{executable!r} ({key})")
     exe = _find_exe()
     if exe is None:
         raise FileNotFoundError(

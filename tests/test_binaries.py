@@ -313,3 +313,47 @@ def test_a_cached_bundle_is_repaired_rather_than_trusted(tmp_path, monkeypatch):
 
     assert again == fetched, "expected the cached copy, not a fresh download"
     assert again.stat().st_mode & stat.S_IXUSR
+
+
+# --------------------------------------------------------------------------- #
+# Bundles of shared libraries (ensure_bundle)
+# --------------------------------------------------------------------------- #
+def _registry(url, sha):
+    key = binaries.platform_key()
+    return {
+        "polytopesolver": {
+            "version": "t1",
+            "provides": ["libpolytopesolver4"],
+            "platforms": {key: {"url": url, "sha256": sha}},
+        }
+    }
+
+
+def test_ensure_bundle_downloads_verifies_and_caches(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    archive = tmp_path / "b.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("libpolytopesolver4.so", b"x")
+        zf.writestr("libpolytopesolver4SSE.so", b"x")
+    reg = _registry(archive.as_uri(), binaries._sha256(archive))
+    folder = binaries.ensure_bundle("polytopesolver", registry=reg)
+    assert (folder / "libpolytopesolver4.so").is_file()
+    archive.unlink()  # the second call needs no download
+    assert binaries.ensure_bundle("polytopesolver", registry=reg) == folder
+
+
+def test_ensure_bundle_rejects_a_wrong_checksum(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    archive = tmp_path / "b.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("libpolytopesolver4.so", b"x")
+    with pytest.raises(ValueError, match="SHA256 mismatch"):
+        binaries.ensure_bundle("polytopesolver", registry=_registry(archive.as_uri(), "0" * 64))
+
+
+def test_ensure_bundle_unknown_bundle_or_platform(monkeypatch):
+    with pytest.raises(FileNotFoundError, match="No bundle"):
+        binaries.ensure_bundle("polytopesolver", registry={})
+    reg = {"polytopesolver": {"version": "t1", "provides": [], "platforms": {"plan9-mips": {"url": "u", "sha256": "s"}}}}
+    with pytest.raises(FileNotFoundError, match="platform"):
+        binaries.ensure_bundle("polytopesolver", registry=reg)
