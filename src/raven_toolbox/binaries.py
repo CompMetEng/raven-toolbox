@@ -18,6 +18,7 @@ import hashlib
 import os
 import platform
 import shutil
+import uuid
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -196,19 +197,24 @@ def _make_executable(path: Path) -> None:
     path.chmod(mode | ((mode & 0o444) >> 2))
 
 
-def _download_and_extract(entry: dict, dest_dir: Path, label: str) -> None:
-    """Download the ZIP of a registry ``entry`` into ``dest_dir``, verify it and extract it.
+def _download_and_extract(entry: dict, dest_dir: Path, label: str, is_complete=None) -> None:
+    """Download the ZIP of a registry ``entry``, verify it and extract it into ``dest_dir``.
 
-    The archive is deleted after extraction. ``label`` names the bundle in the error
-    message of a checksum mismatch.
+    The archive is downloaded and extracted into a temporary folder next to ``dest_dir``, which is renamed to
+    ``dest_dir`` when everything succeeded: an interrupted run leaves no partial ``dest_dir``, and processes that
+    start with an empty cache at the same time do not share a file. ``is_complete`` (optional) tells whether
+    ``dest_dir`` is already complete; a ``dest_dir`` that is not complete (left by an older version) is replaced.
+    ``label`` names the bundle in the error message of a checksum mismatch.
     """
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    archive = dest_dir / "_download.zip"
-    # Download into a sibling .part file and rename on success: an interrupted
-    # download leaves the partial behind .part, never as a half-complete .zip
-    # that a later run might mistake for a finished one. Mirrors data.py.
-    part = archive.with_suffix(archive.suffix + ".part")
+    dest_dir.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest_dir.parent / f"{dest_dir.name}.tmp{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    tmp.mkdir()
     try:
+        archive = tmp / "_download.zip"
+        # Download into a sibling .part file and rename on success: an interrupted
+        # download leaves the partial behind .part, never as a half-complete .zip
+        # that a later run might mistake for a finished one. Mirrors data.py.
+        part = archive.with_suffix(archive.suffix + ".part")
         with urlopen(entry["url"], timeout=60) as resp, open(part, "wb") as out:  # noqa: S310
             shutil.copyfileobj(resp, out)
         digest = _sha256(part)
@@ -217,11 +223,23 @@ def _download_and_extract(entry: dict, dest_dir: Path, label: str) -> None:
                 f"SHA256 mismatch for {label}: expected {entry['sha256']}, got {digest}."
             )
         os.replace(part, archive)
+        with zipfile.ZipFile(archive) as zf:
+            _safe_extract_zip(zf, tmp)
+        archive.unlink(missing_ok=True)
+        try:
+            os.replace(tmp, dest_dir)
+        except OSError:
+            # dest_dir exists: another process finished first, or an older partial extraction is there
+            if is_complete is not None and is_complete():
+                return
+            shutil.rmtree(dest_dir, ignore_errors=True)
+            try:
+                os.replace(tmp, dest_dir)
+            except OSError:
+                if is_complete is None or not is_complete():
+                    raise
     finally:
-        part.unlink(missing_ok=True)
-    with zipfile.ZipFile(archive) as zf:
-        _safe_extract_zip(zf, dest_dir)
-    archive.unlink(missing_ok=True)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def ensure_bundle(bundle_name: str, *, registry: dict | None = None) -> Path:
@@ -254,7 +272,7 @@ def ensure_bundle(bundle_name: str, *, registry: dict | None = None) -> Path:
         )
 
     if not _complete():
-        _download_and_extract(entry, dest_dir, f"{bundle_name!r} ({key})")
+        _download_and_extract(entry, dest_dir, f"{bundle_name!r} ({key})", _complete)
         if not _complete():
             raise FileNotFoundError(
                 f"The extracted bundle at {dest_dir} lacks files for {bundle.get('provides')}."
@@ -304,7 +322,7 @@ def ensure_binary(executable: str, *, registry: dict | None = None) -> Path:
         _make_executable(cached)
         return cached
 
-    _download_and_extract(entry, dest_dir, f"{executable!r} ({key})")
+    _download_and_extract(entry, dest_dir, f"{executable!r} ({key})", lambda: _find_exe() is not None)
     exe = _find_exe()
     if exe is None:
         raise FileNotFoundError(

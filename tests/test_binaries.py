@@ -357,3 +357,28 @@ def test_ensure_bundle_unknown_bundle_or_platform(monkeypatch):
     reg = {"polytopesolver": {"version": "t1", "provides": [], "platforms": {"plan9-mips": {"url": "u", "sha256": "s"}}}}
     with pytest.raises(FileNotFoundError, match="platform"):
         binaries.ensure_bundle("polytopesolver", registry=reg)
+
+
+def test_ensure_bundle_leaves_no_partial_folder_after_a_failure(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    archive = tmp_path / "b.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("libpolytopesolver4.so", b"x")
+    with pytest.raises(ValueError, match="SHA256 mismatch"):
+        binaries.ensure_bundle("polytopesolver", registry=_registry(archive.as_uri(), "0" * 64))
+    # neither the final folder nor a temporary one is left, so a later run downloads again
+    assert list((tmp_path / "cache" / "raven_toolbox" / "binaries").iterdir()) == []
+
+
+def test_ensure_bundle_replaces_an_incomplete_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    archive = tmp_path / "b.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("libpolytopesolver4.so", b"x")
+    reg = _registry(archive.as_uri(), binaries._sha256(archive))
+    key = binaries.platform_key()
+    stale = tmp_path / "cache" / "raven_toolbox" / "binaries" / f"polytopesolver-t1-{key}"
+    stale.mkdir(parents=True)
+    (stale / "other.txt").write_text("left over")  # no solver file: not complete
+    folder = binaries.ensure_bundle("polytopesolver", registry=reg)
+    assert folder == stale and (folder / "libpolytopesolver4.so").is_file()
