@@ -13,11 +13,11 @@ from typing import Any
 
 import numpy as np
 import scipy.sparse as sp
-import scipy.sparse.linalg as spla
 
 from raven_toolbox.analysis._polytope.barrier import TwoSidedBarrier
 from raven_toolbox.analysis._polytope.centres import analytic_center, lewis_center
 from raven_toolbox.analysis._polytope.linsolver import LinearSolver
+from raven_toolbox.analysis._polytope.ordering import reorder_permutation
 
 __all__ = [
     "Polytope",
@@ -115,51 +115,6 @@ def gmscale(a, scltol: float = 0.9):
     cscale[cscale == 0] = 1
     cscale = 2.0 ** _next_pow2_exponent(cscale)
     return cscale, rscale
-
-
-def _etree_postorder(h: sp.csc_matrix) -> np.ndarray:
-    """Post-order of the elimination tree of a symmetric matrix (the permutation ``Q`` of MATLAB's ``etree``)."""
-    n = h.shape[0]
-    parent = np.full(n, -1)
-    ancestor = np.full(n, -1)
-    indptr, indices = h.indptr, h.indices
-    for j in range(n):
-        for i in indices[indptr[j]:indptr[j + 1]]:
-            while i != -1 and i < j:
-                nxt = ancestor[i]
-                ancestor[i] = j
-                if nxt == -1:
-                    parent[i] = j
-                i = nxt
-    children: list[list[int]] = [[] for _ in range(n)]
-    roots = []
-    for v in range(n):
-        if parent[v] == -1:
-            roots.append(v)
-        else:
-            children[parent[v]].append(v)
-    order = []
-    for root in roots:
-        stack = [(root, 0)]
-        while stack:
-            v, k = stack.pop()
-            if k < len(children[v]):
-                stack.append((v, k + 1))
-                stack.append((children[v][k], 0))
-            else:
-                order.append(v)
-    return np.array(order, dtype=int)
-
-
-def _chol_cost(h: sp.csc_matrix, perm: np.ndarray) -> float:
-    """Sum of the squared column counts of the Cholesky factor of ``H[perm, perm]``."""
-    hp = sp.csc_matrix(h[perm][:, perm])
-    try:
-        lu = spla.splu(hp, permc_spec="NATURAL", diag_pivot_thresh=0.0, options={"SymmetricMode": True})
-    except RuntimeError:
-        return np.inf
-    counts = np.diff(lu.L.tocsc().indptr)
-    return float(np.sum(counts.astype(float) ** 2))
 
 
 class Polytope:
@@ -455,28 +410,12 @@ class Polytope:
         return a.T @ solver.solve(b)
 
     def _reorder(self) -> None:
-        """Order the rows of ``A`` so that the Cholesky factor of ``A A'`` has little fill.
-
-        The candidates are minimum-degree, column-approximate-minimum-degree and reverse
-        Cuthill-McKee orders; the cheapest by the sum of the squared column counts of the factor is
-        followed by a post-order of its elimination tree.
-        """
+        """Order the rows of ``A`` so that the Cholesky factor of ``A A' + I`` has little fill (see ``ordering``)."""
         m = self.A.shape[0]
         if m <= 1:
             return
         h = sp.csc_matrix(self.A @ self.A.T + sp.identity(m))
-        candidates = [np.arange(m)]
-        for spec in ("MMD_AT_PLUS_A", "COLAMD"):
-            try:
-                lu = spla.splu(h, permc_spec=spec, diag_pivot_thresh=0.0, options={"SymmetricMode": True})
-                candidates.append(np.asarray(lu.perm_c, dtype=int))
-            except RuntimeError:
-                pass
-        candidates.append(np.asarray(sp.csgraph.reverse_cuthill_mckee(h, symmetric_mode=True), dtype=int))
-        costs = [_chol_cost(h, c) for c in candidates]
-        p = candidates[int(np.argmin(costs))]
-        q = _etree_postorder(sp.csc_matrix(h[p][:, p]))
-        p = p[q]
+        p, self.order_method = reorder_permutation(h)
         self.A = sp.csr_matrix(self.A[p])
         self.b = self.b[p]
 

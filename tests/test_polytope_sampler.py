@@ -16,10 +16,10 @@ from raven_toolbox.analysis._polytope import solver as ps
 from raven_toolbox.analysis._polytope.barrier import TwoSidedBarrier, WeightedTwoSidedBarrier
 from raven_toolbox.analysis._polytope.diagnostics import effective_sample_size, rhat
 from raven_toolbox.analysis._polytope.options import default_options
+from raven_toolbox.analysis._polytope.ordering import etree_postorder
 from raven_toolbox.analysis._polytope.polytope import (
     Polytope,
     PolytopeInfeasible,
-    _etree_postorder,
     gmscale,
 )
 from raven_toolbox.analysis._polytope.sampler import SamplingWarning, sample
@@ -169,12 +169,12 @@ def test_etree_postorder_is_a_permutation_and_children_precede_parents():
     # the pattern of a path plus a star: elimination tree is a chain
     n = 8
     h = sp.diags([np.ones(n - 1), 2 * np.ones(n), np.ones(n - 1)], [-1, 0, 1], format="csc")
-    q = _etree_postorder(h)
+    q = etree_postorder(h)
     assert sorted(q.tolist()) == list(range(n))
     assert q.tolist() == list(range(n))
     star = sp.csc_matrix(np.eye(5) + np.diag(np.ones(4), 1) * 0)
     star = sp.csc_matrix(sp.bmat([[sp.identity(4), np.ones((4, 1))], [np.ones((1, 4)), sp.identity(1)]]))
-    q = _etree_postorder(star)
+    q = etree_postorder(star)
     assert q.tolist()[-1] == 4  # the root comes last
 
 
