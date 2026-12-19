@@ -18,6 +18,7 @@ from raven_toolbox.analysis._polytope.barrier import TwoSidedBarrier
 from raven_toolbox.analysis._polytope.centres import analytic_center, lewis_center
 from raven_toolbox.analysis._polytope.linsolver import LinearSolver
 from raven_toolbox.analysis._polytope.ordering import reorder_permutation
+from raven_toolbox.analysis._polytope.solver import load_library
 
 __all__ = [
     "Polytope",
@@ -412,10 +413,11 @@ class Polytope:
     def _reorder(self) -> None:
         """Order the rows of ``A`` so that the Cholesky factor of ``A A' + I`` has little fill (see ``ordering``)."""
         m = self.A.shape[0]
+        self.order_method = "none"
         if m <= 1:
             return
         h = sp.csc_matrix(self.A @ self.A.T + sp.identity(m))
-        p, self.order_method = reorder_permutation(h)
+        p, self.order_method = reorder_permutation(h, load_library(0, self.sampler_opts.solver_build))
         self.A = sp.csr_matrix(self.A[p])
         self.b = self.b[p]
 

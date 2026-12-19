@@ -58,12 +58,6 @@ dev = [
 excel = [
     "openpyxl>=3.1",
 ]
-# row orderings of the CRHMC sampler as in the MATLAB package: SuiteSparse AMD and METIS nested dissection
-# (pymetis has no Windows wheels; the sampler then uses the AMD order alone)
-crhmc = [
-    "suitesparse-amd>=0.3",
-    "pymetis>=2023.1; platform_system != 'Windows'",
-]
 
 [project.scripts]
 raven-toolbox-binaries = "raven_toolbox.binaries_cli:main"

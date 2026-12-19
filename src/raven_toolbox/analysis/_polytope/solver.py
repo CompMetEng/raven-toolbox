@@ -131,6 +131,9 @@ class Library:
         d.polytope_solver_get_decompose_count.argtypes = [ctypes.c_void_p, _P_I64]
         d.polytope_solver_set_threads.argtypes = [ctypes.c_void_p, ctypes.c_int]
         d.polytope_solver_get_threads.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+        self.has_order = hasattr(d, "polytope_order")
+        if self.has_order:
+            d.polytope_order.argtypes = [_I64, _P_I64, _P_I64, ctypes.c_int, _P_I64, _P_I64, *err]
         version = d.polytope_solver_abi_version()
         if version != ABI_VERSION:
             raise SolverNotAvailable(f"{path} has interface version {version}, expected {ABI_VERSION}")
@@ -149,6 +152,51 @@ class Library:
 
     def solver(self, a, seed: int = 0) -> Solver:
         return Solver(self, a, seed)
+
+    def order(self, h, method: str, metis_options: dict[int, int] | None = None) -> np.ndarray:
+        """Fill-reducing order of the symmetric sparse matrix ``h`` (``polytope_order`` of the library).
+
+        Parameters
+        ----------
+        h : scipy.sparse matrix
+            Square matrix; only the pattern is used and it is made symmetric.
+        method : {"amd", "metis"}
+            Approximate minimum degree (SuiteSparse AMD with its default controls, as MATLAB's ``amd``) or
+            nested dissection (METIS_NodeND, the counterpart of MATLAB's ``dissect``).
+        metis_options : dict, optional
+            METIS options by index (``METIS_OPTION_*``); the others keep the METIS defaults.
+
+        Returns
+        -------
+        ndarray of int
+            The k-th pivot is vertex ``perm[k]`` (zero-based).
+
+        Raises
+        ------
+        SolverNotAvailable
+            If the library files are older than the ordering functions.
+        """
+        if not self.has_order:
+            raise SolverNotAvailable(f"{self.path} has no ordering functions (polytope_order); use a newer bundle")
+        code = {"amd": 0, "metis": 1}[method]
+        a = sp.csc_matrix(h)
+        a.sort_indices()
+        n = a.shape[0]
+        col_ptr = np.ascontiguousarray(a.indptr, dtype=np.int64)
+        row_idx = np.ascontiguousarray(a.indices, dtype=np.int64)
+        perm = np.zeros(n, dtype=np.int64)
+        opts = None
+        if metis_options:
+            arr = np.full(40, -1, dtype=np.int64)
+            for k, v in metis_options.items():
+                arr[k] = v
+            opts = arr.ctypes.data_as(_P_I64)
+        err = ctypes.create_string_buffer(512)
+        rc = self.dll.polytope_order(n, col_ptr.ctypes.data_as(_P_I64), row_idx.ctypes.data_as(_P_I64), code, opts,
+                                     perm.ctypes.data_as(_P_I64), err, 512)
+        if rc != 0:
+            raise PolytopeSolverError(rc, err.value.decode(errors="replace"))
+        return perm
 
 
 # --------------------------------------------------------------------------- #

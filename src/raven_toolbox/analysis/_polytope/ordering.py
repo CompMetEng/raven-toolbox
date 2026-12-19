@@ -2,37 +2,27 @@
 
 The MATLAB package computes a nested dissection order (``dissect``) and an approximate minimum degree order (``amd``),
 takes the one whose factor has the smaller sum of squared column counts (``symbfact``), and follows it with a post-order
-of the elimination tree. Here the approximate minimum degree order is the one of SuiteSparse AMD (the package
-``suitesparse-amd``) and the nested dissection order is the one of METIS (the package ``pymetis``). Both are optional
-(extra ``crhmc``); without them the orders of SuperLU (minimum degree on ``A + A'`` and COLAMD) and reverse Cuthill-McKee
-take their place and a :class:`OrderingWarning` says so.
+of the elimination tree. Here both orders come from the solver library (``polytope_order``): the approximate minimum
+degree order is the one of SuiteSparse AMD, the same algorithm and controls as MATLAB's ``amd``, and the nested dissection
+order is the one of METIS (MATLAB's ``dissect`` is not published, see ``METIS_OPTIONS``). The column counts of the
+factor are computed here from the elimination tree.
 """
 from __future__ import annotations
 
-import warnings
-
 import numpy as np
 import scipy.sparse as sp
-import scipy.sparse.csgraph as csgraph
-import scipy.sparse.linalg as spla
 
 __all__ = [
-    "OrderingWarning",
-    "amd_order",
+    "METIS_OPTIONS",
     "cholesky_column_counts",
     "chol_cost",
-    "dissect_order",
     "elimination_tree",
     "etree_postorder",
     "reorder_permutation",
 ]
 
-# the dense buffer that the AMD wrapper takes needs n^2 bytes
-_AMD_MAX_ROWS = 30000
-
-
-class OrderingWarning(UserWarning):
-    """A fill-reducing order of the package MATLAB uses is not available; another one is used."""
+# METIS options (index of METIS_OPTION_* -> value) of the nested dissection order
+METIS_OPTIONS: dict[int, int] = {}
 
 
 def elimination_tree(h: sp.spmatrix) -> np.ndarray:
@@ -142,83 +132,27 @@ def chol_cost(h: sp.spmatrix, perm: np.ndarray) -> float:
     return float(np.sum(cholesky_column_counts(hp).astype(float) ** 2))
 
 
-def amd_order(h: sp.spmatrix) -> np.ndarray | None:
-    """Approximate minimum degree order of SuiteSparse AMD (default controls), ``None`` if it is not available."""
-    n = h.shape[0]
-    if n > _AMD_MAX_ROWS:
-        return None
-    try:
-        from suitesparse_amd import _amd  # type: ignore[import-not-found]
-    except ImportError:
-        return None
-    pattern = np.zeros((n, n), dtype=np.uint8)
-    coo = sp.coo_matrix(h)
-    pattern[coo.row, coo.col] = 1
-    perm, _ = _amd.amd(pattern, 10.0, True, False)
-    return np.asarray(perm, dtype=np.int64)
-
-
-def dissect_order(h: sp.spmatrix) -> np.ndarray | None:
-    """Nested dissection order of METIS, ``None`` if it is not available."""
-    try:
-        import pymetis  # type: ignore[import-not-found]
-    except ImportError:
-        return None
-    h = sp.csr_matrix(h)
-    n = h.shape[0]
-    h = h - sp.diags(h.diagonal())
-    h.eliminate_zeros()
-    perm, _ = pymetis.nested_dissection(adjacency=_adjacency(h), )
-    return np.asarray(perm, dtype=np.int64) if perm is not None and len(perm) == n else None
-
-
-def _adjacency(h: sp.csr_matrix):
-    from pymetis import CSRAdjacency  # type: ignore[import-not-found]
-
-    return CSRAdjacency(adj_starts=h.indptr.astype(np.int64), adjacent=h.indices.astype(np.int64))
-
-
-def _superlu_orders(h: sp.csc_matrix) -> list[np.ndarray]:
-    orders = []
-    for spec in ("MMD_AT_PLUS_A", "COLAMD"):
-        try:
-            lu = spla.splu(h, permc_spec=spec, diag_pivot_thresh=0.0, options={"SymmetricMode": True})
-            orders.append(np.asarray(lu.perm_c, dtype=np.int64))
-        except RuntimeError:
-            pass
-    orders.append(np.asarray(csgraph.reverse_cuthill_mckee(sp.csr_matrix(h), symmetric_mode=True), dtype=np.int64))
-    return orders
-
-
-def reorder_permutation(h: sp.spmatrix) -> tuple[np.ndarray, str]:
+def reorder_permutation(h: sp.spmatrix, library) -> tuple[np.ndarray, str]:
     """Row order for ``h = A A' + I``: the cheaper of the nested dissection and the AMD order, then an etree post-order.
 
-    Returns the permutation and the name of the method that gave it (``"dissect"``, ``"amd"`` or, when a package is
-    missing, ``"fallback"``).
+    Parameters
+    ----------
+    h : scipy.sparse matrix
+        Symmetric positive definite matrix ``A A' + I``.
+    library : Library
+        Loaded solver library with the ordering functions.
+
+    Returns
+    -------
+    perm : ndarray
+        The order, after the post-order of the elimination tree.
+    method : {"dissect", "amd"}
+        Which order was cheaper. MATLAB takes the nested dissection order only if it is strictly cheaper.
     """
     h = sp.csc_matrix(h)
-    p_dissect = dissect_order(h)
-    p_amd = amd_order(h)
-    candidates: dict[str, np.ndarray] = {}
-    if p_dissect is not None:
-        candidates["dissect"] = p_dissect
-    if p_amd is not None:
-        candidates["amd"] = p_amd
-    if p_dissect is None or p_amd is None:
-        missing = " and ".join(n for n, p in (("pymetis", p_dissect), ("suitesparse-amd", p_amd)) if p is None)
-        warnings.warn(
-            f"Row ordering of the sampler: {missing} not available (install raven-toolbox[crhmc]); using the order of "
-            "the other package and of SuperLU, which can give a slower factorisation than the order of MATLAB.",
-            OrderingWarning,
-            stacklevel=3,
-        )
-        for k, p in enumerate(_superlu_orders(h)):
-            candidates[f"fallback{k}"] = p
-    costs = {name: chol_cost(h, p) for name, p in candidates.items()}
-    best = min(costs, key=lambda k: costs[k])
-    # MATLAB takes the nested dissection order only if it is strictly cheaper
-    if "dissect" in costs and "amd" in costs:
-        best = "dissect" if costs["dissect"] < costs["amd"] else "amd"
-    p = candidates[best]
+    p_dissect = library.order(h, "metis", METIS_OPTIONS)
+    p_amd = library.order(h, "amd")
+    method = "dissect" if chol_cost(h, p_dissect) < chol_cost(h, p_amd) else "amd"
+    p = p_dissect if method == "dissect" else p_amd
     q = etree_postorder(sp.csc_matrix(sp.csr_matrix(h)[p][:, p]))
-    return p[q], best if not best.startswith("fallback") else "fallback"
+    return p[q], method
