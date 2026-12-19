@@ -40,8 +40,10 @@ class TwoSidedBarrier:
         lb = np.asarray(lb, dtype=np.float64).reshape(-1)
         ub = np.asarray(ub, dtype=np.float64).reshape(-1)
         self.n = lb.size
-        assert ub.size == self.n
-        assert np.all(lb < ub)
+        if ub.size != self.n:
+            raise ValueError("the lower and upper bounds must have the same length")
+        if not np.all(lb < ub):
+            raise ValueError("every lower bound must be below its upper bound")
         self.lb = lb
         self.ub = ub
         self.upper_idx = np.flatnonzero(lb == -np.inf)

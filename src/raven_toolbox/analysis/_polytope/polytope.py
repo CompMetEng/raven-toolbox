@@ -53,7 +53,11 @@ def _next_pow2_exponent(x: np.ndarray) -> np.ndarray:
     x = np.abs(x)
     out = np.zeros(x.shape)
     nz = x > 0
-    out[nz] = np.ceil(np.log2(x[nz]))
+    # exact: x = m 2^e with 0.5 <= m < 1, and 2^(e-1) = x only for m = 0.5 (log2 rounds just above a power of two)
+    m, e = np.frexp(x[nz])
+    p = e - (m == 0.5)
+    inf = ~np.isfinite(x[nz])
+    out[nz] = np.where(inf, np.ceil(np.log2(x[nz])), p)
     return out
 
 
@@ -72,6 +76,7 @@ def gmscale(a, scltol: float = 0.9):
     the scales are powers of two.
     """
     a = abs(sp.csr_matrix(a))
+    a.eliminate_zeros()
     m, n = a.shape
     maxpass = 10
     aratio = 1e50
@@ -175,7 +180,14 @@ class Polytope:
             lb[fixed] = -np.inf
         # original variables whose bound is replaced by +-1e7
         self.clipped = np.flatnonzero((lb[:n_p] < -1e7) | (ub[:n_p] > 1e7))
-        self.barrier = TwoSidedBarrier(np.maximum(lb, -1e7), np.minimum(ub, 1e7))
+        lb_c, ub_c = np.maximum(lb, -1e7), np.minimum(ub, 1e7)
+        beyond = np.flatnonzero(lb_c >= ub_c)
+        if beyond.size:
+            raise PolytopeError(
+                f"{beyond.size} variables have a range that lies beyond the bound of 1e7 that the sampler uses "
+                "(for example a flux that has to be larger than 1e7); rescale the problem."
+            )
+        self.barrier = TwoSidedBarrier(lb_c, ub_c)
         self.barrier.extra_hessian = opts.extra_hessian
 
         # T x + y
@@ -265,10 +277,12 @@ class Polytope:
         )
         p["lb"] = np.asarray(p["lb"], dtype=float).reshape(-1) if given("lb") else np.full(n, -np.inf)
         p["ub"] = np.asarray(p["ub"], dtype=float).reshape(-1) if given("ub") else np.full(n, np.inf)
-        assert p["aineq"].shape == (len(p["bineq"]), n)
-        assert p["aeq"].shape == (len(p["beq"]), n)
-        assert p["lb"].size == n and p["ub"].size == n
-        assert np.all(p["lb"] <= p["ub"])
+        if p["aineq"].shape != (len(p["bineq"]), n) or p["aeq"].shape != (len(p["beq"]), n):
+            raise ValueError("the sizes of the constraint matrices and right-hand sides do not agree")
+        if p["lb"].size != n or p["ub"].size != n:
+            raise ValueError("the bounds must have one entry per variable")
+        if not np.all(p["lb"] <= p["ub"]):
+            raise ValueError("a lower bound is above its upper bound")
         return p
 
     def _update_t(self) -> None:

@@ -128,17 +128,20 @@ class LinearSolver:
         self.w_solve = w
 
     def diag_l(self) -> np.ndarray:
-        assert self.initialized
+        if not self.initialized:
+            raise RuntimeError("the linear solver is used before set_scale")
         return self.solver.diag_l()
 
     def logdet(self) -> np.ndarray:
-        assert self.initialized
+        if not self.initialized:
+            raise RuntimeError("the linear solver is used before set_scale")
         out = self.solver.logdet()
         return out[0] if self.k == 0 else out
 
     def leverage_score_complement(self, n_sketch: int = 0) -> np.ndarray:
         """``1 - w .* diag(A' (A diag(w) A')^-1 A)``; may be negative (the estimate is unbiased)."""
-        assert self.initialized
+        if not self.initialized:
+            raise RuntimeError("the linear solver is used before set_scale")
         return self.solver.leverage_score_complement(n_sketch)
 
     def decompose_count(self) -> np.ndarray:
@@ -146,12 +149,14 @@ class LinearSolver:
 
     def approx_solve(self, b) -> np.ndarray:
         """One application of the factor."""
-        assert self.initialized
+        if not self.initialized:
+            raise RuntimeError("the linear solver is used before set_scale")
         return self.solver.solve(b)
 
     def solve(self, b, w=None, x0=None) -> np.ndarray:
         """Solve ``A diag(w) A' y = b`` by conjugate gradients to a relative residual of 1e-12."""
-        assert self.initialized
+        if not self.initialized:
+            raise RuntimeError("the linear solver is used before set_scale")
         b = np.asarray(b, dtype=np.float64)
         if x0 is None:
             x0 = np.zeros_like(b)
@@ -162,7 +167,8 @@ class LinearSolver:
 
     def aw_at(self, b) -> np.ndarray:
         """``A diag(w) A' b`` with the weights of the last solve."""
-        assert self.initialized
+        if not self.initialized:
+            raise RuntimeError("the linear solver is used before set_scale")
         if self.k == 0:
             return self.a @ (self.w_solve * (self.at @ b))
         return (self.a @ (((self.at @ b.T).T) * self.w_solve).T).T
