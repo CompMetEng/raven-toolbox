@@ -759,10 +759,12 @@ def sample_crhmc(
         Largest number of steps of the sampler (default infinity), for runs of fixed length.
     run_parallel : bool, optional
         Run the flux variability analysis in a pool of processes (default True): one process per core that is
-        available to this process, at most 16, and only for at least 100 reactions. Every process holds a copy of the
+        available to this process, at most 16, and only for at least 100 reactions (2000 with the ``spawn`` and
+        ``forkserver`` start methods, where the processes need seconds to start). Every process holds a copy of the
         model, so use False for a very large model with little memory. With the ``spawn`` and ``forkserver`` start
         methods of multiprocessing (the default on Windows, macOS and Python 3.14) a script needs
-        ``if __name__ == "__main__":`` around the call, or False here.
+        ``if __name__ == "__main__":`` around the call, or False here; a script without it gets an error in the
+        child processes and the analysis runs in one process with a warning, as it does in a daemonic process.
     fallback : bool, optional
         If the exact treatment of thin reactions that are coupled to wider ones makes the problem numerically
         unsamplable, repeat the run with these reactions fixed (default True). The condition is the failure of the
