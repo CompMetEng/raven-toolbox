@@ -4,6 +4,7 @@ The models have known flux distributions. ``parallel_model`` has two parallel re
 R1 + R2 = IN <= 5 and R1, R2 >= 0, a triangle with legs 5 whose moments are known exactly. The draws cannot equal those of MATLAB, so correctness is statistical. The tests
 that sample need the solver files (set ``RAVEN_PYTHON_POLYTOPESOLVER``).
 """
+import math
 import warnings
 
 import numpy as np
@@ -743,3 +744,26 @@ def test_the_culprits_of_a_blocked_set_are_found_one_after_the_other():
     assert sorted(got.tolist()) == [3, 11]
     assert len(calls) < 25
     assert crhmc_module._blocked_culprits(np.arange(5), lambda part: False).size == 0
+
+
+@requires_solver
+def test_a_program_that_fails_is_solved_again_with_another_scale_and_the_timeout_is_restored(monkeypatch):
+    model = _work_copy(parallel_model())
+    fva = crhmc_module._Fva(model, False)
+    exact = fva.ranges([3])
+    scales = []
+    real = model.slim_optimize
+    state = {"n": 0}
+
+    def flaky(*a, **k):
+        coefs = model.solver.objective.expression.as_coefficients_dict()
+        scales.append(max(abs(float(c)) for c in coefs.values()))
+        state["n"] += 1
+        return math.nan if state["n"] == 1 else real(*a, **k)  # the first program stalls
+
+    monkeypatch.setattr(model, "slim_optimize", flaky)
+    before = model.solver.configuration.timeout
+    out = fva.ranges([3])
+    assert np.allclose(out, exact, atol=1e-9)
+    assert scales[:2] == [crhmc_module._OBJECTIVE_SCALE, crhmc_module._OBJECTIVE_SCALES_RETRY[0]]
+    assert model.solver.configuration.timeout == before
