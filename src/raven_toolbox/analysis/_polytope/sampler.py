@@ -711,7 +711,9 @@ def _run_workers(polytope, opts, n, seeds, start, target=None):
                             "needs `if __name__ == \"__main__\":`)"
                         ) from None
                 if err is not None:
-                    if err.startswith("PolytopeNumerical("):  # keeps the class, which starts the fallback
+                    # A worker sends its error as text, not as an exception object (which may not pickle), so the
+                    # class is recognised from the text; the class starts the fallback of sample_crhmc.
+                    if err.startswith("PolytopeNumerical("):
                         raise PolytopeNumerical(f"a sampler process failed: {err}")
                     raise RuntimeError(f"a sampler process failed: {err}")
                 results[index] = out

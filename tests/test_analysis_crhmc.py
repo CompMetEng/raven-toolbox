@@ -563,7 +563,7 @@ def test_the_pool_threshold_is_larger_where_processes_are_started(monkeypatch):
 
 
 @requires_solver
-def test_flux_ranges_are_scaled_in_reaction_order_and_never_cross(monkeypatch):
+def test_flux_ranges_are_scaled_maxima_first_and_never_cross(monkeypatch):
     model = _work_copy(parallel_model())
     fva = crhmc_module._Fva(model, False)
     seen = []
@@ -578,7 +578,7 @@ def test_flux_ranges_are_scaled_in_reaction_order_and_never_cross(monkeypatch):
     monkeypatch.setattr(model, "slim_optimize", spy)
     out = fva.ranges([1, 2])
     k = crhmc_module._OBJECTIVE_SCALE
-    expected = [("R1", 1.0), ("R1", -1.0), ("R2", 1.0), ("R2", -1.0)]  # the maximum and the minimum of one reaction
+    expected = [("R1", 1.0), ("R2", 1.0), ("R1", -1.0), ("R2", -1.0)]  # GLPK: all maxima, then all minima
     assert len(seen) == 4
     for (direction, nz), (rid, sign) in zip(seen, expected, strict=True):
         assert direction == "max"

@@ -193,8 +193,9 @@ _END_TOLERANCE = 1e-9
 def _ranges_chunk(model, fwd, rev, chunk, lbv, ubv, verify):
     """Minimal and maximal flux of the reactions ``chunk`` (indices) of ``model``, which has no other objective.
 
-    Returns ``(ranges, n_solved)``; a program that fails gives NaN. The reactions come in the order of ``chunk``,
-    for each the maximum and then the minimum (as ``getAllowedBounds``); every program maximises, with the
+    Returns ``(ranges, n_solved)``; a program that fails gives NaN. With GLPK all maxima come first and
+    then all minima in the order of ``chunk``; with Gurobi each reaction has its maximum and then its minimum
+    (as ``getAllowedBounds``). Every program maximises, with the
     coefficients ``K`` for the maximum and ``-K`` for the minimum (``K`` is ``_OBJECTIVE_SCALE``), and the value is
     divided by ``K``. A program that fails or takes longer than ``_PROGRAM_TIMEOUT`` seconds is solved again with
     the scales ``_OBJECTIVE_SCALES_RETRY``. With ``verify`` the solutions of the programs are used to close ends: if a solution has
@@ -221,26 +222,33 @@ def _ranges_programs(model, fwd, rev, chunk, lbv, ubv, verify):
     f_names = [fwd[i].name for i in chunk]
     r_names = [rev[i].name for i in chunk]
     n_solved = 0
-    for k, i in enumerate(chunk):
-        for col, sign in ((1, 1.0), (0, -1.0)):
-            if verify and known[k, col]:
-                out[k, col] = ub_c[k] if col else lb_c[k]
-                continue
-            try:
-                for scale in (_OBJECTIVE_SCALE, *_OBJECTIVE_SCALES_RETRY):
-                    objective.set_linear_coefficients({fwd[i]: sign * scale, rev[i]: -sign * scale})
-                    out[k, col] = sign * model.slim_optimize(error_value=math.nan) / scale
-                    if math.isfinite(out[k, col]):
-                        break
-                n_solved += 1
-                if verify and math.isfinite(out[k, col]):
-                    pv = solver.primal_values
-                    x = np.array([pv[a] - pv[b] for a, b in zip(f_names, r_names, strict=True)])
-                    if np.all(np.isfinite(x)):
-                        known[:, 0] |= np.isfinite(lb_c) & (x <= lb_c + _END_TOLERANCE)
-                        known[:, 1] |= np.isfinite(ub_c) & (x >= ub_c - _END_TOLERANCE)
-            finally:
-                objective.set_linear_coefficients({fwd[i]: 0.0, rev[i]: 0.0})
+    # GLPK needs less time when all maxima come first and then all minima (the next program starts near the last
+    # solution); the reaction-by-reaction order of ``getAllowedBounds`` makes it stall on some programs. Gurobi
+    # saves programs with it (the verified ends), and loses nothing.
+    if "gurobi" in type(solver).__module__:
+        sequence = [(k, col, sign) for k in range(len(chunk)) for col, sign in ((1, 1.0), (0, -1.0))]
+    else:
+        sequence = [(k, col, sign) for col, sign in ((1, 1.0), (0, -1.0)) for k in range(len(chunk))]
+    for k, col, sign in sequence:
+        i = chunk[k]
+        if verify and known[k, col]:
+            out[k, col] = ub_c[k] if col else lb_c[k]
+            continue
+        try:
+            for scale in (_OBJECTIVE_SCALE, *_OBJECTIVE_SCALES_RETRY):
+                objective.set_linear_coefficients({fwd[i]: sign * scale, rev[i]: -sign * scale})
+                out[k, col] = sign * model.slim_optimize(error_value=math.nan) / scale
+                if math.isfinite(out[k, col]):
+                    break
+            n_solved += 1
+            if verify and math.isfinite(out[k, col]):
+                pv = solver.primal_values
+                x = np.array([pv[a] - pv[b] for a, b in zip(f_names, r_names, strict=True)])
+                if np.all(np.isfinite(x)):
+                    known[:, 0] |= np.isfinite(lb_c) & (x <= lb_c + _END_TOLERANCE)
+                    known[:, 1] |= np.isfinite(ub_c) & (x >= ub_c - _END_TOLERANCE)
+        finally:
+            objective.set_linear_coefficients({fwd[i]: 0.0, rev[i]: 0.0})
     return out, n_solved
 
 
