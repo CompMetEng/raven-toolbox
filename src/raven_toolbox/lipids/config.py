@@ -18,13 +18,21 @@ SLIME_LAYER_KEYS = ("backbone_rxn", "chain_rxn", "merge_rxn", "backbone_exchange
 
 @dataclass
 class ReactionRow:
-    """A chain-specific reaction of the SLIME model and the pooled reaction it expands from."""
+    """A chain-specific reaction of the SLIME model and the pooled reaction it expands from.
+
+    ``chains`` holds the chain configurations of the widest participants (the key of the
+    expansion). ``participants`` lists the configuration of every class and pool participant,
+    as ``met=chains`` items separated by commas, and identifies the expansion exactly when
+    several expansions share the key. It is empty in tables written without it; ``slimer`` then
+    gives such rows to the expansions of their key in the order of the table.
+    """
     parent_rxn: str
     chains: str
     rxn_id: str
     name: str
     gpr: str = ""
     note: str = ""
+    participants: str = ""
 
 
 @dataclass
@@ -152,11 +160,9 @@ def write_config(config: LipidConfig, config_yml: Path) -> None:
             pools[kind][comp] = entry
     section["pools"] = pools
     document["lipids"] = section
-    # A reloaded key such as 16:0 is plain text; quote it again for YAML 1.1 readers.
-    names = (document.get("lipid_conversion") or {}).get("chain_names")
-    if names:
-        for key in list(names):
-            names[DoubleQuotedScalarString(key)] = names.pop(key)
+    # A reloaded label such as 16:0 is plain text; quote it again for YAML 1.1 readers.
+    for entry in (document.get("lipid_conversion") or {}).get("chain_names") or ():
+        entry["label"] = DoubleQuotedScalarString(entry["label"])
 
     config_yml.parent.mkdir(parents=True, exist_ok=True)
     with config_yml.open("w", encoding="utf-8", newline="\n") as fh:

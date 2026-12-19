@@ -41,6 +41,7 @@ from __future__ import annotations
 import copy
 import itertools
 import sys
+import warnings
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,6 +49,7 @@ from pathlib import Path
 import cobra
 
 from . import formula as F
+from .composition import chain_balance
 from .config import LipidConfig, ReactionRow, read_config
 from .species import (
     Chain,
@@ -59,6 +61,7 @@ from .species import (
 )
 
 FATTY_ACID_CLASS = "fatty acid"
+CHAIN_BALANCE_TOLERANCE = 0.005    # relative difference of the chains supplied and needed
 SPLIT_NOTE = "pseudo-reaction part of the SLIMEr formalism (PR #112); units in mg/gDWh"
 SBO_SPECIES, SBO_PSEUDO_MET = "SBO:0000247", "SBO:0000649"
 SBO_PSEUDO_RXN, SBO_EXCHANGE = "SBO:0000395", "SBO:0000632"
@@ -314,7 +317,12 @@ class _Builder:
         for key, sols in groups.items():
             scored = [(self.violations(parts, s), s) for s in sols]
             best = min(v for v, _ in scored)
-            same = [s for v, s in scored if v == best]
+            # the order of the equal solutions is that of the search, which follows the order of the
+            # model; sorting them by their chains makes "first" the same for every ordering
+            same = sorted((s for v, s in scored if v == best),
+                          key=lambda s: "|".join(sorted(
+                              f"{p.met.id}={chains_to_text(p.options[j].chains)}"
+                              for p, j in zip(parts, s, strict=True))))
             allowed = max(1, len(rows_by_key.get((rxn.id, key), [])))
             if len(same) > allowed:
                 if self.ambiguity == "strict":
@@ -358,14 +366,23 @@ class _Builder:
                 met_id = p.met.id
             stoich[met_id] = stoich.get(met_id, 0.0) + rxn.metabolites[p.met]
         key = self.key_of(parts, assignment)
-        return {"stoich": stoich, "key": key,
+        items = [f"{p.met.id}={chains_to_text(p.options[j].chains)}"
+                 for p, j in zip(parts, assignment, strict=True) if p.kind != "fixed"]
+        return {"stoich": stoich, "key": key, "participants": ",".join(sorted(items)),
                 "chains_text": "|".join(sorted(chains_to_text(c) for c in key))}
 
     def expand_all(self) -> tuple[list[cobra.Reaction], list[dict]]:
         by_key: dict[tuple[str, frozenset], list[ReactionRow]] = defaultdict(list)
+        unmatched: dict[tuple[str, frozenset], list[ReactionRow]] = defaultdict(list)
+        by_participants: dict[tuple[str, str], ReactionRow] = {}
         for rxn_row in self.config.reactions:
             configs = frozenset(chains_from_text(t) for t in rxn_row.chains.split("|"))
             by_key[(rxn_row.parent_rxn, configs)].append(rxn_row)
+            if rxn_row.participants:
+                text = ",".join(sorted(rxn_row.participants.split(",")))
+                by_participants.setdefault((rxn_row.parent_rxn, text), rxn_row)
+            else:
+                unmatched[(rxn_row.parent_rxn, configs)].append(rxn_row)
         exceptions: dict[str, list] = defaultdict(list)
         for exc_row in self.config.exceptions:
             exceptions[exc_row.parent_rxn].append(exc_row)
@@ -398,12 +415,24 @@ class _Builder:
             expansions = [self.expand(rxn, parts, a, by_key) for a in chosen]
             used: Counter = Counter()
             for e in expansions:
-                candidates = by_key.get((rxn.id, e["key"]), [])
-                row = candidates[used[e["key"]]] if used[e["key"]] < len(candidates) else None
-                used[e["key"]] += 1
+                # a row with participants belongs to the expansion with those participants; the
+                # other rows of the key go to the remaining expansions in the order of the table
+                row = by_participants.get((rxn.id, e["participants"]))
+                if row is None:
+                    candidates = unmatched.get((rxn.id, e["key"]), [])
+                    row = candidates[used[e["key"]]] if used[e["key"]] < len(candidates) else None
+                    used[e["key"]] += 1
                 e["row"] = row
                 e["parent"] = rxn
                 e["id"] = row.rxn_id if row else f"slr_{_number(rxn.id)}_{self.code_of_key(e)}"
+            # expansions without a row that share a chain key differ only in their participants:
+            # they are told apart by the rank of their participants, which does not depend on order
+            free = [e for e in expansions if e["row"] is None]
+            for key in {e["key"] for e in free}:
+                group = sorted((e for e in free if e["key"] == key), key=lambda e: e["participants"])
+                if len(group) > 1:
+                    for rank, e in enumerate(group, 1):
+                        e["id"] += f"_{rank}"
             new += expansions
         return parents, new
 
@@ -531,6 +560,17 @@ class _Builder:
         model, cfg, layer = self.model, self.config, self.config.slime_layer
         self.log(f"Input: {len(model.reactions)} reactions, {len(model.metabolites)} metabolites")
         self.check_ids()
+        supply, demand = chain_balance(cfg, self.condition)
+        if demand > 0:
+            difference = supply / demand - 1
+            self.log(f"  chains supplied by the chain abundances: {difference:+.2%} of those the classes need")
+            if abs(difference) > CHAIN_BALANCE_TOLERANCE:
+                warnings.warn(
+                    f"the chain abundances of {self.condition!r} supply {supply:.4g} mmol/gDW of chains "
+                    f"and the class abundances need {demand:.4g} ({difference:+.2%}); the SLIME "
+                    f"model can only grow when the two agree within a few tenths of a percent "
+                    f"(balance_chain_abundance scales the chain abundances to the classes)",
+                    stacklevel=3)
         self.read_pools()
         parents, expansions = self.expand_all()
         if self.errors:
@@ -561,8 +601,8 @@ class _Builder:
             row = e["row"]
             rxn = cobra.Reaction(e["id"], name=(row.name if row else f"{name} ({e['chains_text']})"),
                                  subsystem=subsystem, lower_bound=bounds[0], upper_bound=bounds[1])
-            rxn.annotation = annotation
-            rxn.notes = notes
+            rxn.annotation = copy.deepcopy(annotation)
+            rxn.notes = copy.deepcopy(notes)
             if row and row.note:
                 rxn.notes["note"] = row.note
             added.append((rxn, {model.metabolites.get_by_id(m): c for m, c in e["stoich"].items()},

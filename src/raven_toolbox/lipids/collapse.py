@@ -241,6 +241,13 @@ def unslimer(model: cobra.Model, profile: UnslimerProfile, *, condition="REF",
     """Convert ``model`` in place into a pooled model and return the lipid config.
 
     ``profile`` holds the conventions of the SLIME model (see ``raven_toolbox.lipids.profile``).
+
+    ``unslimer`` is meant to be run once, to derive the pooled model and the config from a SLIME
+    model. The conversion is not reproducible in every case: expanding the result again with
+    ``slimer`` gives back the SLIME model only where the chain balance and the rows of
+    ``exceptions.tsv`` decide every expansion. Where a SLIME model has reactions that the balance
+    cannot tell apart and that no exception covers, reactions with different names can collapse into
+    one pooled reaction, and ``unslimer`` stops with an error that lists them.
     """
     layer = dict(profile.slime_layer)
     excluded = list(profile.excluded_classes)
@@ -312,9 +319,18 @@ def unslimer(model: cobra.Model, profile: UnslimerProfile, *, condition="REF",
             unexpanded.append(UnexpandedRow(cls, comp, met_id))
             if not lipid_class.backbone_formula:
                 lipid_class.backbone_formula = model.metabolites.get_by_id(met_id).formula or ""
+    # A class metabolite that slimer left in place, because a skipped reaction still uses it, is
+    # the class metabolite of its compartment already.
+    species_ids = {s.met_id for s in inv.species.values()}
+    backbone_ids = set(kept_backbones.values())
+    left_pooled: dict[tuple[str, str], str] = {}
+    for m in model.metabolites:
+        if (m.name in inv.classes and m.id not in species_ids | backbone_ids | set(layer.values())
+                and any(r.id not in slime_rxn_ids | layer_rxn_ids for r in m.reactions)):
+            left_pooled.setdefault((m.name, m.compartment), m.id)
     for cls, comp in needed:
         lipid_class = inv.classes[cls]
-        kept_id = kept_backbones.get((cls, comp))
+        kept_id = kept_backbones.get((cls, comp)) or left_pooled.get((cls, comp))
         if kept_id is None:
             met = cobra.Metabolite(ids.take("s"), compartment=comp)
             model.add_metabolites([met])
@@ -524,7 +540,9 @@ def unslimer(model: cobra.Model, profile: UnslimerProfile, *, condition="REF",
             chains=_reaction_chains_from(stoich_before, inv.species),
             rxn_id=rxn_id, name=name,
             gpr="" if gpr == parent.gene_reaction_rule else gpr,
-            note="" if note == parent_note else note))
+            note="" if note == parent_note else note,
+            participants=",".join(sorted(_participants(stoich_before, inv.species, pools, pool_of,
+                                                       coa_label, fa_label)))))
     reaction_rows.sort(key=lambda r: (r.parent_rxn, r.rxn_id))
 
     config = LipidConfig(
@@ -578,19 +596,25 @@ def _find_exceptions(model, config, original, inv, pool_of, parent_of, coa_label
         stoich = original[rxn_id][0]
         if parent not in differing or not species_ids & set(stoich):
             continue
-        items = []
-        for met_id in stoich:
-            species = inv.species.get(met_id)
-            if species is not None and species.lipid_class != FATTY_ACID_CLASS:
-                items.append(f"{species.parent_met}={chains_to_text(species.chains)}")
-            elif species is not None:
-                items.append(f"{pools['fatty_acid'][species.comp]['met']}={species.chains[0]}")
-            elif met_id in pool_of:
-                items.append(f"{pool_of[met_id]}={coa_label.get(met_id) or fa_label[met_id]}")
+        items = _participants(stoich, inv.species, pools, pool_of, coa_label, fa_label)
         rows.append(ExceptionRow(parent_rxn=parent, action="map", mapping=",".join(items)))
     log(f"  {len(differing)} pooled reactions expand differently from the input and get "
         f"{len(rows)} rows in exceptions.tsv")
     return rows
+
+
+def _participants(stoich, species, pools, pool_of, coa_label, fa_label) -> list[str]:
+    """The ``met=chains`` items of the class and pool participants of a chain-specific reaction."""
+    items = []
+    for met_id in stoich:
+        member = species.get(met_id)
+        if member is not None and member.lipid_class != FATTY_ACID_CLASS:
+            items.append(f"{member.parent_met}={chains_to_text(member.chains)}")
+        elif member is not None:
+            items.append(f"{pools['fatty_acid'][member.comp]['met']}={member.chains[0]}")
+        elif met_id in pool_of:
+            items.append(f"{pool_of[met_id]}={coa_label.get(met_id) or fa_label[met_id]}")
+    return items
 
 
 def _reaction_chains_from(stoich: dict[str, float], species: dict[str, Species]) -> str:

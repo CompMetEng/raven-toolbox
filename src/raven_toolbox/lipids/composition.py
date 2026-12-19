@@ -50,6 +50,43 @@ def mean_species_mass(lipid_class, fraction: dict[str, float]) -> float:
     return F.mass(counts) + counts["R"] * mean_r
 
 
+def chain_balance(config: LipidConfig, condition: str) -> tuple[float, float]:
+    """The chains (mmol/gDW) that the chain abundances supply and that the class abundances need.
+
+    The classes with chains in the biomass need ``abundance / mean species molar mass`` species
+    per gDW, each with one chain per acyl position; the chain abundances (g/gDW) divided by the
+    molar mass of the chain supply them. The two agree when both come from one lipidomics
+    dataset; the SLIME model needs them to agree within a few tenths of a percent to grow.
+    """
+    fraction = chain_fractions(config, condition)
+    supply = sum(config.chain_abundance[chain.label][condition]
+                 / (F.mass(F.parse(chain.formula)) / 1000) for chain in config.chains)
+    demand = 0.0
+    for cls in config.classes:
+        values = config.class_abundance.get(cls.name, {})
+        if cls.biomass_met and cls.positions > 0 and condition in values:
+            demand += values[condition] / (mean_species_mass(cls, fraction) / 1000) * cls.positions
+    return supply, demand
+
+
+def balance_chain_abundance(config: LipidConfig, condition: str) -> float:
+    """Scale the chain abundances of ``condition`` so that they supply the chains the classes need.
+
+    All chains are scaled by the same factor, so the chain distribution stays as measured and
+    only the total changes. ``config`` is changed in place and the factor is returned. Use it when
+    :func:`chain_balance` shows that the two abundances of a condition disagree, for example
+    because the class and chain abundances were measured or scaled separately; the SLIME model
+    can only grow when the chains supplied and needed agree within a few tenths of a percent.
+    """
+    supply, demand = chain_balance(config, condition)
+    if supply <= 0 or demand <= 0:
+        raise CompositionError(f"no chains to balance for condition {condition!r}")
+    factor = demand / supply
+    for chain in config.chains:
+        config.chain_abundance[chain.label][condition] *= factor
+    return factor
+
+
 def set_lipid_composition(model: cobra.Model, config: LipidConfig,
                           condition: str | None = None) -> cobra.Model:
     """Write the pooling reactions and the lipid pseudoreaction of ``condition`` into ``model``."""

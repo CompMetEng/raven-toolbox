@@ -65,6 +65,12 @@ def test_build_name_round_trips():
     assert build_species_name(pc, chains) == name
 
 
+def test_strip_chain_annotation_removes_the_generated_suffix():
+    assert strip_chain_annotation("MLCL:PC acyltransferase (16:0;16:1;18:0;16:1), mitochondrial") == \
+        "MLCL:PC acyltransferase, mitochondrial"
+    assert strip_chain_annotation("transfer (16:0;18:1|18:1;16:0)") == "transfer"
+
+
 def test_strip_chain_annotation():
     assert strip_chain_annotation("TAG lipase (1-16:0, 2-16:1, 3-16:0), lipid particle") == \
         "TAG lipase, lipid particle"
@@ -123,20 +129,25 @@ def test_pooled_growth_matches_slime_model(converted):
 @needs_model
 def test_config_ids_against_pooled_model(converted):
     """Created ids are absent from the pooled model; referenced ids are present."""
+    from raven_toolbox.lipids.validate import validate_config
+
     _, _, pooled, config, _ = converted
-    mets, rxns = {m.id for m in pooled.metabolites}, {r.id for r in pooled.reactions}
-    kept = {c.name for c in config.classes if c.name_style == "metabolite"}
-    for s in config.species:
-        assert s.parent_met in mets
-        assert (s.met_id in mets) == (s.lipid_class in kept), s.met_id
-        assert not s.split_rxn_id or s.split_rxn_id not in rxns
-    for r in config.reactions:
-        assert r.parent_rxn in rxns
-        assert r.rxn_id == r.parent_rxn or r.rxn_id not in rxns
-    for c in config.classes:
-        for met_id in (c.backbone_met, c.biomass_met):
-            assert not met_id or met_id in mets
-        assert not c.transport_rxn or c.transport_rxn in rxns
+    assert validate_config(pooled, config) == []
+
+
+def test_validate_config_reports_bad_ids():
+    from raven_toolbox.lipids.validate import validate_config
+
+    model, config = _toy()
+    config.species[0].parent_met = "s_9999"
+    config.reactions[0].parent_rxn = "r_9999"
+    config.species[0].split_rxn_id = "r_0001"
+    problems = validate_config(model, config)
+    assert any("s_9999" in p for p in problems)
+    assert any("r_9999" in p for p in problems)
+    assert any("split reaction r_0001 is in the model" in p for p in problems)
+    model, config = _toy()
+    assert validate_config(model, config) == []
 
 
 @needs_model
@@ -225,6 +236,20 @@ def test_slimer_expands_by_chain_balance():
     assert model.metabolites.get_by_id("slm_0003_160_181").formula == \
         F.to_specific("C4R2", ["16:0", "18:1"])
     assert model.metabolites.get_by_id("slm_0001_181").name == "lyso A (18:1)"
+
+
+def test_expanded_reactions_do_not_share_notes_with_each_other():
+    """A note written for one expansion stays with that expansion."""
+    from raven_toolbox.lipids.expand import slimer
+
+    model, config = _toy()
+    model.reactions.get_by_id("r_0002").notes = {"note": "parent note"}
+    config.reactions[0].note = "note of the table row"
+    slimer(model, config, log=lambda *_: None)
+    notes = {r.id: r.notes.get("note") for r in model.reactions
+             if r.id.startswith("slr_") or r.id == "r_0002"}
+    assert notes["r_0002"] == "note of the table row"
+    assert sorted(v for k, v in notes.items() if k != "r_0002") == ["parent note"] * 3
 
 
 def test_slimer_refuses_existing_created_ids():
@@ -385,5 +410,153 @@ def test_profile_round_trip_keeps_other_sections(tmp_path):
     write_profile(profile, path)
     assert path.read_text(encoding="utf-8") == first
     assert first.startswith("lipids:\n  tables: lipids/\nother: 1\n")
-    assert '"16:0":' in first
+    assert 'label: "16:0"' in first
     assert read_profile(path) == profile
+
+
+@needs_model
+def test_rows_are_matched_to_expansions_by_participants_not_by_row_order(converted):
+    """The order of the rows of reactions.tsv does not change which expansion gets which row."""
+    import copy
+    import random
+
+    from raven_toolbox.lipids import slimer
+
+    _, _, pooled, config, _ = converted
+
+    def built(cfg):
+        model = pooled.copy()
+        slimer(model, cfg, log=lambda *_: None)
+        return {r.id: (r.name, r.gene_reaction_rule, r.notes.get("note", ""),
+                       tuple(sorted((m.id, round(c, 9)) for m, c in r.metabolites.items())))
+                for r in model.reactions}
+
+    reference = built(config)
+    shuffled = copy.deepcopy(config)
+    random.Random(7).shuffle(shuffled.reactions)
+    assert built(shuffled) == reference
+
+    # rows without participants are given out in the order of the table, as before
+    for row in shuffled.reactions:
+        row.participants = ""
+    assert built(shuffled) != reference
+
+
+@needs_model
+def test_unslimer_reads_the_names_that_slimer_generates(converted):
+    """An expansion without a row is named with its chains; converting it back works."""
+    import copy
+    from collections import Counter
+
+    from raven_toolbox.lipids import slimer, unslimer
+
+    _, _, pooled, config, _ = converted
+    count = Counter(r.parent_rxn for r in config.reactions)
+    without = copy.deepcopy(config)
+    dropped = [r for r in without.reactions if count[r.parent_rxn] == 1][:3]
+    without.reactions = [r for r in without.reactions if r not in dropped]
+    model = pooled.copy()
+    slimer(model, without, log=lambda *_: None)
+    assert any(r.id.startswith("slr_") for r in model.reactions)
+    unslimer(model, read_profile(CONFIG_YML), log=lambda *_: None)
+    assert len(model.reactions) == len(pooled.reactions)
+
+
+@needs_model
+def test_first_mode_without_exceptions_gives_every_expansion_a_unique_id(converted):
+    """Expansions that share a chain key are told apart by their participants, not by row order."""
+    import copy
+    import random
+
+    from raven_toolbox.lipids import slimer
+
+    _, _, pooled, config, _ = converted
+    bare = copy.deepcopy(config)
+    bare.exceptions = []
+
+    def built(cfg):
+        model = pooled.copy()
+        slimer(model, cfg, ambiguity="first", log=lambda *_: None)
+        return {r.id: tuple(sorted((m.id, round(c, 9)) for m, c in r.metabolites.items()))
+                for r in model.reactions}
+
+    reference = built(bare)
+    shuffled = copy.deepcopy(bare)
+    random.Random(3).shuffle(shuffled.reactions)
+    assert built(shuffled) == reference
+
+
+@needs_model
+def test_unslimer_reuses_the_class_metabolites_that_skipped_reactions_keep(converted):
+    """A reaction that slimer skips keeps its pooled metabolites; unslimer does not add copies."""
+    import copy
+
+    from raven_toolbox.lipids import slimer, unslimer
+    from raven_toolbox.lipids.config import ExceptionRow
+
+    _, _, pooled, config, _ = converted
+    skipped = copy.deepcopy(config)
+    parents = sorted({r.parent_rxn for r in skipped.reactions})
+    for parent in ("r_3160", "r_3372", "r_3845"):
+        assert parent in parents
+        skipped.exceptions.append(ExceptionRow(parent_rxn=parent, action="skip"))
+    model = pooled.copy()
+    slimer(model, skipped, log=lambda *_: None)
+    unslimer(model, read_profile(CONFIG_YML), log=lambda *_: None)
+    assert len(model.metabolites) == len(pooled.metabolites)
+    assert len(model.reactions) == len(pooled.reactions)
+
+    def by_name(rxn):
+        return sorted((m.name, m.compartment, round(c, 6)) for m, c in rxn.metabolites.items())
+
+    assert all(by_name(r) == by_name(model.reactions.get_by_id(r.id)) for r in pooled.reactions)
+
+
+@needs_model
+def test_slimer_warns_when_the_chain_and_class_abundances_disagree(converted):
+    """The chain abundances must supply the chains that the class abundances need."""
+    import copy
+    import warnings
+
+    from raven_toolbox.lipids import chain_balance, slimer
+
+    _, _, pooled, config, _ = converted
+    supply, demand = chain_balance(config, "REF")
+    assert abs(supply / demand - 1) < 0.005
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        slimer(pooled.copy(), config, log=lambda *_: None)
+
+    off = copy.deepcopy(config)
+    for values in off.chain_abundance.values():
+        values["REF"] *= 1.02
+    with pytest.warns(UserWarning, match="chain abundances of 'REF' supply"):
+        slimer(pooled.copy(), off, log=lambda *_: None)
+
+
+@needs_model
+def test_balance_chain_abundance_scales_the_chains_to_the_classes(converted):
+    """The chain distribution stays as it is; only the total changes, until supply equals need."""
+    import copy
+    import warnings
+
+    from raven_toolbox.lipids import balance_chain_abundance, chain_balance, slimer
+    from raven_toolbox.lipids.composition import chain_fractions
+
+    _, _, pooled, config, _ = converted
+    off = copy.deepcopy(config)
+    for values in off.chain_abundance.values():
+        values["REF"] *= 1.02
+    before = chain_fractions(off, "REF")
+    factor = balance_chain_abundance(off, "REF")
+    supply, demand = chain_balance(off, "REF")
+    assert abs(supply / demand - 1) < 1e-12
+    assert 0.97 < factor < 0.99
+    after = chain_fractions(off, "REF")
+    assert all(abs(after[k] - before[k]) < 1e-12 for k in before)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        slimer(pooled.copy(), off, log=lambda *_: None)
+    model = pooled.copy()
+    slimer(model, off, log=lambda *_: None)
+    assert model.slim_optimize() > 0.05

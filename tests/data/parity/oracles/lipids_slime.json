@@ -1,0 +1,246 @@
+{
+  "rxns": [
+    "r_0003",
+    "slr_0002_160_160",
+    "r_0002",
+    "slr_0002_181_160",
+    "slr_0002_181_181",
+    "r_9001",
+    "r_9002",
+    "r_9003",
+    "r_9004"
+  ],
+  "mets": [
+    "s_0001",
+    "s_0003",
+    "s_0005",
+    "s_0006",
+    "s_0007",
+    "s_0008",
+    "s_0009",
+    "slm_0001_160",
+    "slm_0002_160",
+    "slm_0001_181",
+    "slm_0002_181",
+    "slm_0003_160_181",
+    "slm_0003_181_160",
+    "slm_0003_160_160",
+    "slm_0003_181_181",
+    "s_9003",
+    "s_9004",
+    "s_9001",
+    "s_9002"
+  ],
+  "lb": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "ub": [
+    1000,
+    1000,
+    1000,
+    1000,
+    1000,
+    1000,
+    1000,
+    0,
+    0
+  ],
+  "metNames": [
+    "lyso A",
+    "diacyl",
+    "coenzyme A",
+    "acyl-CoA 16:0",
+    "acyl-CoA 18:1",
+    "lipid",
+    "H+",
+    "lyso A (16:0)",
+    "lyso B (16:0)",
+    "lyso A (18:1)",
+    "lyso B (18:1)",
+    "diacyl (1-16:0, 2-18:1)",
+    "diacyl (1-18:1, 2-16:0)",
+    "diacyl (1-16:0, 2-16:0)",
+    "diacyl (1-18:1, 2-18:1)",
+    "lipid backbone",
+    "lipid chain",
+    "C16:0 chain",
+    "C18:1 chain"
+  ],
+  "metFormulas": [
+    "C3R",
+    "C4R2",
+    "",
+    "C2R",
+    "C2R",
+    "",
+    "H",
+    "C18H31",
+    "C18H31",
+    "C20H33",
+    "C20H33",
+    "C36H64",
+    "C36H64",
+    "C34H62",
+    "C38H66",
+    "",
+    "",
+    "C16H32O2",
+    "C18H34O2"
+  ],
+  "rxnNames": [
+    "lipid pseudoreaction - merge",
+    "acylation (16:0;16:0)",
+    "acylation (16:0;18:1)",
+    "acylation (18:1;16:0)",
+    "acylation (18:1;18:1)",
+    "lipid backbone pseudoreaction",
+    "lipid chain pseudoreaction",
+    "lipid backbone exchange",
+    "lipid chain exchange"
+  ],
+  "stoichiometry": [
+    {
+      "rxn": "r_0003",
+      "met": "s_0008",
+      "coefficient": 1
+    },
+    {
+      "rxn": "r_0003",
+      "met": "s_9003",
+      "coefficient": -1
+    },
+    {
+      "rxn": "r_0003",
+      "met": "s_9004",
+      "coefficient": -1
+    },
+    {
+      "rxn": "slr_0002_160_160",
+      "met": "s_0005",
+      "coefficient": 1
+    },
+    {
+      "rxn": "slr_0002_160_160",
+      "met": "s_0006",
+      "coefficient": -1
+    },
+    {
+      "rxn": "slr_0002_160_160",
+      "met": "slm_0001_160",
+      "coefficient": -1
+    },
+    {
+      "rxn": "slr_0002_160_160",
+      "met": "slm_0003_160_160",
+      "coefficient": 1
+    },
+    {
+      "rxn": "r_0002",
+      "met": "s_0005",
+      "coefficient": 1
+    },
+    {
+      "rxn": "r_0002",
+      "met": "s_0007",
+      "coefficient": -1
+    },
+    {
+      "rxn": "r_0002",
+      "met": "slm_0001_160",
+      "coefficient": -1
+    },
+    {
+      "rxn": "r_0002",
+      "met": "slm_0003_160_181",
+      "coefficient": 1
+    },
+    {
+      "rxn": "slr_0002_181_160",
+      "met": "s_0005",
+      "coefficient": 1
+    },
+    {
+      "rxn": "slr_0002_181_160",
+      "met": "s_0006",
+      "coefficient": -1
+    },
+    {
+      "rxn": "slr_0002_181_160",
+      "met": "slm_0001_181",
+      "coefficient": -1
+    },
+    {
+      "rxn": "slr_0002_181_160",
+      "met": "slm_0003_181_160",
+      "coefficient": 1
+    },
+    {
+      "rxn": "slr_0002_181_181",
+      "met": "s_0005",
+      "coefficient": 1
+    },
+    {
+      "rxn": "slr_0002_181_181",
+      "met": "s_0007",
+      "coefficient": -1
+    },
+    {
+      "rxn": "slr_0002_181_181",
+      "met": "slm_0001_181",
+      "coefficient": -1
+    },
+    {
+      "rxn": "slr_0002_181_181",
+      "met": "slm_0003_181_181",
+      "coefficient": 1
+    },
+    {
+      "rxn": "r_9001",
+      "met": "s_0001",
+      "coefficient": -0.0005
+    },
+    {
+      "rxn": "r_9001",
+      "met": "s_0003",
+      "coefficient": -0.001
+    },
+    {
+      "rxn": "r_9001",
+      "met": "s_9003",
+      "coefficient": 1
+    },
+    {
+      "rxn": "r_9002",
+      "met": "s_9004",
+      "coefficient": 1
+    },
+    {
+      "rxn": "r_9002",
+      "met": "s_9001",
+      "coefficient": -0.5
+    },
+    {
+      "rxn": "r_9002",
+      "met": "s_9002",
+      "coefficient": -0.5
+    },
+    {
+      "rxn": "r_9003",
+      "met": "s_9003",
+      "coefficient": -1
+    },
+    {
+      "rxn": "r_9004",
+      "met": "s_9004",
+      "coefficient": -1
+    }
+  ]
+}

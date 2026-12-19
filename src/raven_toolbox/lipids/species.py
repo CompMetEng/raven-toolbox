@@ -103,6 +103,10 @@ def build_species_name(lipid_class: LipidClass, chains: tuple[str, ...]) -> str:
 
 
 def strip_chain_annotation(name: str) -> str:
-    """Remove chain annotations such as ``(1-16:0, 2-18:1)`` or ``(16:0)`` from a name."""
-    stripped = re.sub(r"\s*\((?:\d+-)?\d+:\d+(?:,\s*(?:\d+-)?\d+:\d+)*\)", "", name or "")
+    """Remove chain annotations from a name.
+
+    Annotations are ``(1-16:0, 2-18:1)`` and ``(16:0)``, and the ``(16:0;18:1|18:1;16:0)`` that
+    ``slimer`` appends to the name of an expansion that has no row in ``reactions.tsv``.
+    """
+    stripped = re.sub(r"\s*\((?:\d+-)?\d+:\d+(?:[,;|]\s*(?:\d+-)?\d+:\d+)*\)", "", name or "")
     return re.sub(r"\s{2,}", " ", stripped).strip()
