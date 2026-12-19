@@ -241,6 +241,13 @@ def unslimer(model: cobra.Model, profile: UnslimerProfile, *, condition="REF",
     """Convert ``model`` in place into a pooled model and return the lipid config.
 
     ``profile`` holds the conventions of the SLIME model (see ``raven_toolbox.lipids.profile``).
+
+    ``unslimer`` is meant to be run once, to derive the pooled model and the config from a SLIME
+    model. The conversion is not reproducible in every case: expanding the result again with
+    ``slimer`` gives back the SLIME model only where the chain balance and the rows of
+    ``exceptions.tsv`` decide every expansion. Where a SLIME model has reactions that the balance
+    cannot tell apart and that no exception covers, reactions with different names can collapse into
+    one pooled reaction, and ``unslimer`` stops with an error that lists them.
     """
     layer = dict(profile.slime_layer)
     excluded = list(profile.excluded_classes)
