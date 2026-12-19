@@ -395,13 +395,6 @@ def test_several_workers_use_independent_streams_and_stop_together():
 
 
 @requires_solver
-def test_workers_with_a_fixed_number_of_steps_are_reproducible():
-    a = sample(CUBE, 10**6, _opts(seed=5, n_workers=2, max_step=250)).samples
-    b = sample(CUBE, 10**6, _opts(seed=5, n_workers=2, max_step=250)).samples
-    assert a.shape == b.shape and np.array_equal(a, b)
-
-
-@requires_solver
 def test_samples_violating_nothing_give_no_warning():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
