@@ -14,10 +14,13 @@ for how the release ZIPs and the registry are produced and updated.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import platform
+import re
 import shutil
+import time
 import uuid
 import zipfile
 from dataclasses import dataclass
@@ -197,6 +200,37 @@ def _make_executable(path: Path) -> None:
     path.chmod(mode | ((mode & 0o444) >> 2))
 
 
+def _process_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # PermissionError: the process exists
+        return True
+    return True
+
+
+def _remove_stale(dest_dir: Path, max_age: float = 86400.0) -> None:
+    """Remove the ``.tmp<pid>-*`` and ``.old<pid>-*`` folders next to ``dest_dir`` that an interrupted run left.
+
+    Only folders that are older than ``max_age`` seconds and whose process has ended are removed.
+    """
+    pattern = re.compile(re.escape(dest_dir.name) + r"\.(?:tmp|old)(\d+)-[0-9a-f]+$")
+    try:
+        entries = list(dest_dir.parent.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        m = pattern.match(entry.name)
+        if m is None or _process_alive(int(m.group(1))):
+            continue
+        try:
+            if time.time() - entry.stat().st_mtime > max_age:
+                shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            continue
+
+
 def _download_and_extract(entry: dict, dest_dir: Path, label: str, is_complete=None) -> None:
     """Download the ZIP of a registry ``entry``, verify it and extract it into ``dest_dir``.
 
@@ -207,6 +241,7 @@ def _download_and_extract(entry: dict, dest_dir: Path, label: str, is_complete=N
     ``label`` names the bundle in the error message of a checksum mismatch.
     """
     dest_dir.parent.mkdir(parents=True, exist_ok=True)
+    _remove_stale(dest_dir)
     tmp = dest_dir.parent / f"{dest_dir.name}.tmp{os.getpid()}-{uuid.uuid4().hex[:8]}"
     tmp.mkdir()
     try:
@@ -232,7 +267,10 @@ def _download_and_extract(entry: dict, dest_dir: Path, label: str, is_complete=N
             # dest_dir exists: another process finished first, or an older partial extraction is there
             if is_complete is not None and is_complete():
                 return
-            shutil.rmtree(dest_dir, ignore_errors=True)
+            # The folder is moved aside, not deleted: it may be a complete folder that another process has just
+            # put there. Folders left aside are removed by ``_remove_stale`` once they are old.
+            with contextlib.suppress(OSError):
+                os.replace(dest_dir, dest_dir.parent / f"{dest_dir.name}.old{os.getpid()}-{uuid.uuid4().hex[:8]}")
             try:
                 os.replace(tmp, dest_dir)
             except OSError:

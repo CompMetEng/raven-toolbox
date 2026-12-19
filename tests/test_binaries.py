@@ -382,3 +382,39 @@ def test_ensure_bundle_replaces_an_incomplete_folder(tmp_path, monkeypatch):
     (stale / "other.txt").write_text("left over")  # no solver file: not complete
     folder = binaries.ensure_bundle("polytopesolver", registry=reg)
     assert folder == stale and (folder / "libpolytopesolver4.so").is_file()
+    # the folder that was there is moved aside, not deleted in place
+    aside = list(stale.parent.glob(f"{stale.name}.old*"))
+    assert len(aside) == 1 and (aside[0] / "other.txt").is_file()
+
+
+def test_stale_temporary_and_aside_folders_are_removed_by_pid_and_age(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    import sys
+    import time
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    archive = tmp_path / "b.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("libpolytopesolver4.so", b"x")
+    reg = _registry(archive.as_uri(), binaries._sha256(archive))
+    cache = tmp_path / "cache" / "raven_toolbox" / "binaries"
+    name = f"polytopesolver-t1-{binaries.platform_key()}"
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    day_ago = time.time() - 2 * 86400
+    made = {}
+    for label, pid, age in (
+        ("dead_old_tmp", proc.pid, day_ago),
+        ("dead_old_aside", proc.pid, day_ago),
+        ("dead_young", proc.pid, time.time()),
+        ("alive_old", os.getpid(), day_ago),
+    ):
+        kind = "old" if label.endswith("aside") else "tmp"
+        folder = cache / f"{name}.{kind}{pid}-{label.encode().hex()}"
+        folder.mkdir(parents=True)
+        os.utime(folder, (age, age))
+        made[label] = folder
+    binaries.ensure_bundle("polytopesolver", registry=reg)
+    assert not made["dead_old_tmp"].exists() and not made["dead_old_aside"].exists()
+    assert made["dead_young"].exists() and made["alive_old"].exists()
