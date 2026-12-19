@@ -25,6 +25,7 @@ of MATLAB because the random number generators differ.
 """
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import time
@@ -198,6 +199,33 @@ class _Fva:
         out = np.column_stack([fva["minimum"].to_numpy(), fva["maximum"].to_numpy()])
         return out
 
+    @contextlib.contextmanager
+    def session(self, lb, ub, idx):
+        """Bounds ``lb``, ``ub`` on the model and a function ``solve_end(j, sgn)`` that maximises (``sgn`` 1) or
+        minimises (``sgn`` -1) the flux of reaction ``j`` and returns the fluxes of the reactions ``idx``
+        (``None`` if the program fails). The programs start from the previous basis."""
+        t = time.perf_counter()
+        model = self.model
+        idx = np.asarray(idx, dtype=int)
+        fwd = [model.reactions[int(i)].forward_variable.name for i in idx]
+        rev = [model.reactions[int(i)].reverse_variable.name for i in idx]
+
+        def solve_end(j: int, sgn: int):
+            r = model.reactions[j]
+            model.objective = {r: float(sgn)}
+            model.objective_direction = "max"
+            if model.solver.optimize() != "optimal":
+                return None
+            pv = model.solver.primal_values
+            return np.array([pv[f] - pv[b] for f, b in zip(fwd, rev, strict=True)])
+
+        with model:
+            self._set_bounds(lb, ub)
+            try:
+                yield solve_end
+            finally:
+                self.time += time.perf_counter() - t
+
     def _set_bounds(self, lb, ub) -> None:
         for r, lo, hi in zip(self.model.reactions, lb, ub, strict=True):
             if r.lower_bound != lo or r.upper_bound != hi:
@@ -248,21 +276,51 @@ def _pin_at_vertex(fva: _Fva, fb: np.ndarray, idx, lb, ub):
 def _range_loss(fva: _Fva, lbf, ubf, idx, fb0, tol, any_only: bool) -> np.ndarray:
     """Range that the reactions ``idx`` lose with the bounds ``lbf``, ``ubf`` compared with ``fb0``.
 
-    The value is exact for every reaction that loses more than ``tol``. With ``any_only`` the search stops
-    after the first block of reactions in which one loses more than ``tol``.
+    The value is exact for every reaction that loses more than ``tol``; for the others it is at most ``tol``.
+
+    A flux variability analysis takes two linear programs per reaction. Here every solution is also inspected: a
+    reaction that is within a twentieth of ``tol`` of its old minimum or maximum in it has that end verified, and the
+    program for that end is skipped. The verified end of a reaction is solved after all if the loss of the other end
+    plus the slack could exceed ``tol``. The programs continue from the basis of the previous one. With ``any_only``
+    the search stops at the first reaction that loses more than ``tol`` (``rangeLoss`` of ``sampleCRHMC``).
     """
     idx = np.asarray(idx, dtype=int)
-    loss = np.zeros(idx.size)
-    block = 10 if any_only else max(idx.size, 1)
-    for first in range(0, idx.size, block):
-        part = slice(first, first + block)
-        try:
-            r = fva.ranges(idx[part], lbf, ubf)
-            loss[part] = (fb0[part, 1] - r[:, 1]) + (r[:, 0] - fb0[part, 0])
-        except (OptimizationError, ValueError):
-            loss[part] = np.inf
-        if any_only and np.any(loss[part] > tol[part]):
-            break
+    k = idx.size
+    loss = np.zeros(k)
+    slack = 0.05 * tol
+    ok_min = np.zeros(k, dtype=bool)
+    ok_max = np.zeros(k, dtype=bool)
+    with fva.session(lbf, ubf, idx) as solve_end:
+        for a in range(k):
+            loss_end = np.full(2, np.nan)  # loss at the maximum and at the minimum, NaN if verified
+            failed = False
+            for e in (1, 2):
+                if (e == 1 and ok_max[a]) or (e == 2 and ok_min[a]):
+                    continue
+                x = solve_end(int(idx[a]), 3 - 2 * e)
+                if x is None:
+                    failed = True
+                    break
+                loss_end[e - 1] = fb0[a, 1] - x[a] if e == 1 else x[a] - fb0[a, 0]
+                ok_max |= x >= fb0[:, 1] - slack
+                ok_min |= x <= fb0[:, 0] + slack
+            if failed:
+                loss[a] = np.inf
+            else:
+                unknown = np.isnan(loss_end)
+                if unknown.sum() == 1 and np.nansum(loss_end) + slack[a] > tol[a]:
+                    # the verified end could decide the sum: solve it as well
+                    e = int(np.flatnonzero(unknown)[0]) + 1
+                    x = solve_end(int(idx[a]), 3 - 2 * e)
+                    if x is None:
+                        loss_end[e - 1] = np.inf
+                    else:
+                        loss_end[e - 1] = fb0[a, 1] - x[a] if e == 1 else x[a] - fb0[a, 0]
+                loss[a] = np.nansum(loss_end)
+                if not np.isfinite(loss[a]):
+                    loss[a] = np.inf
+            if any_only and loss[a] > tol[a]:
+                break
     return loss
 
 
