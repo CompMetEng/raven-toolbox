@@ -417,6 +417,14 @@ class _Builder:
                 e["row"] = row
                 e["parent"] = rxn
                 e["id"] = row.rxn_id if row else f"slr_{_number(rxn.id)}_{self.code_of_key(e)}"
+            # expansions without a row that share a chain key differ only in their participants:
+            # they are told apart by the rank of their participants, which does not depend on order
+            free = [e for e in expansions if e["row"] is None]
+            for key in {e["key"] for e in free}:
+                group = sorted((e for e in free if e["key"] == key), key=lambda e: e["participants"])
+                if len(group) > 1:
+                    for rank, e in enumerate(group, 1):
+                        e["id"] += f"_{rank}"
             new += expansions
         return parents, new
 

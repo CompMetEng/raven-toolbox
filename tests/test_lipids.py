@@ -460,3 +460,27 @@ def test_unslimer_reads_the_names_that_slimer_generates(converted):
     assert any(r.id.startswith("slr_") for r in model.reactions)
     unslimer(model, read_profile(CONFIG_YML), log=lambda *_: None)
     assert len(model.reactions) == len(pooled.reactions)
+
+
+@needs_model
+def test_first_mode_without_exceptions_gives_every_expansion_a_unique_id(converted):
+    """Expansions that share a chain key are told apart by their participants, not by row order."""
+    import copy
+    import random
+
+    from raven_toolbox.lipids import slimer
+
+    _, _, pooled, config, _ = converted
+    bare = copy.deepcopy(config)
+    bare.exceptions = []
+
+    def built(cfg):
+        model = pooled.copy()
+        slimer(model, cfg, ambiguity="first", log=lambda *_: None)
+        return {r.id: tuple(sorted((m.id, round(c, 9)) for m, c in r.metabolites.items()))
+                for r in model.reactions}
+
+    reference = built(bare)
+    shuffled = copy.deepcopy(bare)
+    random.Random(3).shuffle(shuffled.reactions)
+    assert built(shuffled) == reference
