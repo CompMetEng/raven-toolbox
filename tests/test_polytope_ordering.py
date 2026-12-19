@@ -117,11 +117,31 @@ def test_reorder_takes_the_cheaper_order_and_a_postorder():
         h, _ = _reference(name)
         p, how = o.reorder_permutation(h, LIB)
         assert sorted(p.tolist()) == list(range(h.shape[0]))
-        cd = o.chol_cost(h, LIB.order(h, "metis", o.METIS_OPTIONS))
+        cd = o.nested_dissection_order(h, LIB)[1]
         ca = o.chol_cost(h, LIB.order(h, "amd"))
         assert how == ("dissect" if cd < ca else "amd")
         # the post-order does not change the cost of the factor
         assert o.chol_cost(h, p) == min(cd, ca) if cd != ca else True
+
+
+@requires_order
+def test_nested_dissection_takes_the_cheapest_seed_and_is_reproducible():
+    h, d = _reference("yeast")
+    p, c = o.nested_dissection_order(h, LIB)
+    assert c == o.chol_cost(h, p)
+    costs = [o.chol_cost(h, LIB.order(h, "metis", {**o.METIS_OPTIONS, o.METIS_OPTION_SEED: s})) for s in o.METIS_SEEDS]
+    assert c == min(costs)
+    assert c <= costs[0]
+    p2, c2 = o.nested_dissection_order(h, LIB)
+    assert np.array_equal(p, p2) and c == c2
+
+
+@requires_order
+def test_the_cost_rule_of_yeast_gem_takes_nested_dissection_as_matlab_does():
+    h, d = _reference("yeast")
+    assert bool(d["yeast_chose_dissect"])
+    _, how = o.reorder_permutation(h, LIB)
+    assert how == "dissect"
 
 
 def test_a_library_without_ordering_functions_is_refused(monkeypatch):

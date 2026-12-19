@@ -4,8 +4,10 @@ The MATLAB package computes a nested dissection order (``dissect``) and an appro
 takes the one whose factor has the smaller sum of squared column counts (``symbfact``), and follows it with a post-order
 of the elimination tree. Here both orders come from the solver library (``polytope_order``): the approximate minimum
 degree order is the one of SuiteSparse AMD, the same algorithm and controls as MATLAB's ``amd``, and the nested dissection
-order is the one of METIS (MATLAB's ``dissect`` is not published, see ``METIS_OPTIONS``). The column counts of the
-factor are computed here from the elimination tree.
+order is the one of METIS (MATLAB's ``dissect`` is not published, see ``METIS_OPTIONS``). The result of METIS depends
+on its random seed (the cost varies by about 10 % between seeds), so the cheapest of the orders of the fixed seeds
+``METIS_SEEDS`` is taken; the order stays reproducible. The column counts of the factor are computed here from the
+elimination tree.
 """
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ import scipy.sparse as sp
 
 __all__ = [
     "METIS_OPTIONS",
+    "METIS_SEEDS",
     "cholesky_column_counts",
     "chol_cost",
     "elimination_tree",
@@ -23,6 +26,9 @@ __all__ = [
 
 # METIS options (index of METIS_OPTION_* -> value) of the nested dissection order
 METIS_OPTIONS: dict[int, int] = {}
+# index of METIS_OPTION_SEED and the seeds of the nested dissection orders, of which the cheapest is taken
+METIS_OPTION_SEED = 8
+METIS_SEEDS: tuple[int, ...] = (1, 2, 3, 4, 5)
 
 
 def elimination_tree(h: sp.spmatrix) -> np.ndarray:
@@ -132,6 +138,17 @@ def chol_cost(h: sp.spmatrix, perm: np.ndarray) -> float:
     return float(np.sum(cholesky_column_counts(hp).astype(float) ** 2))
 
 
+def nested_dissection_order(h: sp.spmatrix, library) -> tuple[np.ndarray, float]:
+    """The cheapest METIS order of ``h`` over the seeds ``METIS_SEEDS`` and its cost (the first of equal costs)."""
+    best, best_cost = None, np.inf
+    for seed in METIS_SEEDS:
+        p = library.order(h, "metis", {**METIS_OPTIONS, METIS_OPTION_SEED: seed})
+        c = chol_cost(h, p)
+        if c < best_cost:
+            best, best_cost = p, c
+    return best, best_cost
+
+
 def reorder_permutation(h: sp.spmatrix, library) -> tuple[np.ndarray, str]:
     """Row order for ``h = A A' + I``: the cheaper of the nested dissection and the AMD order, then an etree post-order.
 
@@ -150,9 +167,9 @@ def reorder_permutation(h: sp.spmatrix, library) -> tuple[np.ndarray, str]:
         Which order was cheaper. MATLAB takes the nested dissection order only if it is strictly cheaper.
     """
     h = sp.csc_matrix(h)
-    p_dissect = library.order(h, "metis", METIS_OPTIONS)
+    p_dissect, cost_dissect = nested_dissection_order(h, library)
     p_amd = library.order(h, "amd")
-    method = "dissect" if chol_cost(h, p_dissect) < chol_cost(h, p_amd) else "amd"
+    method = "dissect" if cost_dissect < chol_cost(h, p_amd) else "amd"
     p = p_dissect if method == "dissect" else p_amd
     q = etree_postorder(sp.csc_matrix(sp.csr_matrix(h)[p][:, p]))
     return p[q], method
