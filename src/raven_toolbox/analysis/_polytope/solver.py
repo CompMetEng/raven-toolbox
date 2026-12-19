@@ -485,6 +485,16 @@ class Solver:
         w = self._in(w, self.n)
         acc = np.zeros(self.lanes)
         self._call("decompose", self.handle, _dptr(w), _dptr(acc))
+        # A lane with weights that are not finite (a point outside the domain) has no accuracy estimate and is
+        # rejected by the step. A lane with finite weights and no estimate is a failure of the factorisation.
+        failed = ~np.isfinite(acc) & np.all(np.isfinite(w), axis=0)
+        if np.any(failed):
+            from raven_toolbox.analysis._polytope.polytope import PolytopeNumerical
+
+            raise PolytopeNumerical(
+                f"The factorisation of {int(failed.sum())} of {self.lanes} lanes has no finite accuracy estimate "
+                "although the weights are finite."
+            )
         return acc
 
     def solve(self, b) -> np.ndarray:

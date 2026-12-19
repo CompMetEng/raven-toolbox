@@ -225,6 +225,36 @@ def test_the_library_file_follows_the_processor():
         assert lib.supports_avx2() and features["AVX2"] and features["FMA"]
 
 
+@requires_solver
+def test_a_missing_accuracy_estimate_for_finite_weights_is_a_numerical_failure(monkeypatch):
+    from raven_toolbox.analysis._polytope.polytope import PolytopeNumerical
+
+    lib = ps.load_library(4)
+    a = sp.csr_matrix(np.array([[1.0, 1.0, 0.0], [0.0, 1.0, 1.0]]))
+    solver = ps.Solver(lib, a, 1)
+    k = lib.lanes
+    w = np.ones((k, 3))
+    assert np.all(np.isfinite(solver.decompose(w)))
+    real = solver._call
+
+    # weights that are not finite are a rejected lane, not an error
+    bad = w.copy()
+    bad[0, 0] = np.nan
+    assert not np.all(np.isfinite(solver.decompose(bad)))
+    # finite weights without an estimate raise
+    monkeypatch.setattr(solver, "_call", lambda name, *args: (real(name, *args), _force_nan(args) if name == "decompose" else None))
+    with pytest.raises(PolytopeNumerical, match="accuracy estimate"):
+        solver.decompose(w)
+
+
+def _force_nan(args):
+    import ctypes
+
+    ptr = args[2]
+    arr = ctypes.cast(ptr, ctypes.POINTER(ctypes.c_double))
+    arr[0] = float("nan")
+
+
 # --------------------------------------------------------------------------- #
 # where the files come from (no library needed)
 # --------------------------------------------------------------------------- #

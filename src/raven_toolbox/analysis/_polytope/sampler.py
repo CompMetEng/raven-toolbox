@@ -31,7 +31,7 @@ from raven_toolbox.analysis._polytope.barrier import WeightedTwoSidedBarrier
 from raven_toolbox.analysis._polytope.diagnostics import effective_sample_size, nanmax, nanmin, rhat
 from raven_toolbox.analysis._polytope.hamiltonian import Hamiltonian, implicit_midpoint
 from raven_toolbox.analysis._polytope.options import Options, default_options
-from raven_toolbox.analysis._polytope.polytope import Polytope
+from raven_toolbox.analysis._polytope.polytope import Polytope, PolytopeNumerical
 
 __all__ = ["SampleResult", "Sampler", "SamplingWarning", "sample"]
 
@@ -711,6 +711,8 @@ def _run_workers(polytope, opts, n, seeds, start, target=None):
                             "needs `if __name__ == \"__main__\":`)"
                         ) from None
                 if err is not None:
+                    if err.startswith("PolytopeNumerical("):  # keeps the class, which starts the fallback
+                        raise PolytopeNumerical(f"a sampler process failed: {err}")
                     raise RuntimeError(f"a sampler process failed: {err}")
                 results[index] = out
     finally:
