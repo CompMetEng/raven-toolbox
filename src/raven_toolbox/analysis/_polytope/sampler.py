@@ -14,14 +14,15 @@ import multiprocessing
 import os
 import pickle
 import queue as _queue
+import re
 import signal
-import sys
 import tempfile
 import threading
 import time
 import traceback
 import warnings
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -350,7 +351,7 @@ class _MemoryStorage:
 
     def __init__(self, s: Sampler):
         self.opts = s.opts.memory_storage
-        s.chains = _ChainStore(s.opts.simd_len, s.ham.n)
+        s.chains = _ChainStore(s.opts.simd_len, s.ham.n, self.opts.memory_limit)
 
     def step(self, s: Sampler) -> None:
         if s.i % s.iter_per_record != 0:
@@ -582,15 +583,25 @@ def _worker(blob_path, seed_state, start_time, index, shared, queue, folders):
         queue.put((index, None, f"{exc!r}\n{traceback.format_exc()}"))
 
 
+def importing_main() -> bool:
+    """Whether this process is a spawned or forkserver child that is importing the main script.
+
+    ``multiprocessing`` marks such a process while it runs the script, and refuses to start processes from it.
+    A script without ``if __name__ == "__main__":`` gets here when it starts workers.
+    """
+    return bool(getattr(multiprocessing.current_process(), "_inheriting", False))
+
+
+MAIN_GUARD_MESSAGE = (
+    "the call starts new processes, which import the main script again: put it into a function and call that "
+    'under `if __name__ == "__main__":` (a Jupyter notebook or an interactive session needs no guard)'
+)
+
+
 def _check_main_guard() -> None:
     """Refuse to start workers from a script that is being imported by a worker (no ``__main__`` guard)."""
-    main = sys.modules.get("__main__")
-    if getattr(main, "__name__", "") == "__mp_main__":
-        raise RuntimeError(
-            "n_workers > 1 starts new processes, which import the main script again: put the call into a "
-            "function and call it under `if __name__ == \"__main__\":` (a Jupyter notebook or an interactive "
-            "session needs no guard)."
-        )
+    if importing_main():
+        raise RuntimeError(f"n_workers > 1: {MAIN_GUARD_MESSAGE}.")
 
 
 @contextlib.contextmanager
@@ -610,6 +621,38 @@ def _sigterm_as_exit():
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 
+# the parent waits at most this long after ``max_time`` for the workers: the larger of the seconds and the fraction
+_GRACE_MIN = 60.0
+_GRACE_FRACTION = 0.5
+
+
+def _remove_stale_blobs(max_age: float = 86400.0) -> None:
+    """Remove the polytope files of runs that were killed: ``raven-crhmc-<pid>-*.pkl`` of a process that has
+    ended, older than ``max_age`` seconds."""
+    pattern = re.compile(r"raven-crhmc-(\d+)-.*\.pkl$")
+    tmp = Path(tempfile.gettempdir())
+    try:
+        entries = list(tmp.glob("raven-crhmc-*.pkl"))
+    except OSError:
+        return
+    for entry in entries:
+        m = pattern.match(entry.name)
+        if m is None:
+            continue
+        try:
+            os.kill(int(m.group(1)), 0)
+            continue  # the process is alive
+        except ProcessLookupError:
+            pass
+        except OSError:
+            continue
+        try:
+            if time.time() - entry.stat().st_mtime > max_age:
+                entry.unlink()
+        except OSError:
+            continue
+
+
 def _run_workers(polytope, opts, n, seeds, start, target=None):
     """Run ``opts.n_workers`` samplers in processes and collect their outputs (in the order of the workers).
 
@@ -619,30 +662,44 @@ def _run_workers(polytope, opts, n, seeds, start, target=None):
     from raven_toolbox.analysis._polytope import solver
 
     ctx = multiprocessing.get_context("spawn")
-    shared = _Shared(ctx, opts.n_workers)
-    queue = ctx.Queue()
-    # The polytope is pickled once, into a file that the workers read: a process that gets it through its start-up
-    # pipe makes the parent wait in ``start()`` until the child has imported the package and read all of it, so that
-    # the workers would start one after the other.
-    fd, blob_path = tempfile.mkstemp(prefix="raven-crhmc-", suffix=".pkl")
-    with os.fdopen(fd, "wb") as fh:
-        pickle.dump((polytope, opts, n), fh, protocol=pickle.HIGHEST_PROTOCOL)
-    folders = solver.unpacked_folders()
-    procs = [
-        ctx.Process(target=_worker if target is None else target, args=(blob_path, seeds[j], start, j, shared, queue, folders), daemon=True)
-        for j in range(opts.n_workers)
-    ]
+    _remove_stale_blobs()
+    fd, blob_path = tempfile.mkstemp(prefix=f"raven-crhmc-{os.getpid()}-", suffix=".pkl")
+    procs: list = []
+    queue = None
     results: dict[int, dict] = {}
     try:
+        # The polytope is pickled once, into a file that the workers read: a process that gets it through its
+        # start-up pipe makes the parent wait in ``start()`` until the child has imported the package and read
+        # all of it, so that the workers would start one after the other.
+        with os.fdopen(fd, "wb") as fh:
+            pickle.dump((polytope, opts, n), fh, protocol=pickle.HIGHEST_PROTOCOL)
+        shared = _Shared(ctx, opts.n_workers)
+        queue = ctx.Queue()
+        folders = solver.unpacked_folders()
+        procs = [
+            ctx.Process(target=_worker if target is None else target, args=(blob_path, seeds[j], start, j, shared, queue, folders), daemon=True)
+            for j in range(opts.n_workers)
+        ]
         with _sigterm_as_exit():
             for p in procs:
                 p.start()
+            # the samplers stop at ``max_time`` of the run clock; a worker that is still there a grace period later
+            # is stalled
+            deadline = math.inf
+            if math.isfinite(opts.max_time):
+                deadline = max(start + opts.max_time, time.time()) + max(_GRACE_MIN, _GRACE_FRACTION * opts.max_time)
             while len(results) < len(procs):
                 try:
                     index, out, err = queue.get(timeout=1.0)
                 except _queue.Empty:
                     gone = [j for j, p in enumerate(procs) if j not in results and p.exitcode is not None]
                     if not gone:
+                        if time.time() > deadline:
+                            late = [j for j in range(len(procs)) if j not in results]
+                            raise RuntimeError(
+                                f"sampler processes {late} did not finish within the time limit of {opts.max_time:g} s "
+                                "plus a grace period (they are stopped)"
+                            ) from None
                         continue
                     try:  # a result that was sent just before the process ended
                         index, out, err = queue.get(timeout=1.0)
@@ -663,8 +720,13 @@ def _run_workers(polytope, opts, n, seeds, start, target=None):
         for p in procs:
             if p.pid is not None:
                 p.join(5)
-        queue.close()
-        queue.cancel_join_thread()
+        for p in procs:  # a stopped process or one that ignores SIGTERM
+            if p.is_alive():
+                p.kill()
+                p.join(1)
+        if queue is not None:
+            queue.close()
+            queue.cancel_join_thread()
         with contextlib.suppress(OSError):
             os.unlink(blob_path)
     return [results[j] for j in range(opts.n_workers)]
@@ -706,6 +768,11 @@ def sample(problem: dict, n: int, opts: Options | None = None) -> SampleResult:
     start = time.time()
     t0 = time.perf_counter()
     opts = default_options() if opts is None else opts
+    if opts.n_workers > 1 and multiprocessing.current_process().daemon:
+        warnings.warn(
+            "n_workers > 1 needs child processes, which a daemonic process (a worker of a multiprocessing pool) "
+            "cannot start: one sampler runs.", SamplingWarning, stacklevel=2)
+        opts.n_workers = 1
     if opts.n_workers > 1:
         _check_main_guard()
     if opts.seed is None:

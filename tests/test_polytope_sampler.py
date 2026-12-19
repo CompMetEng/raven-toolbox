@@ -406,12 +406,12 @@ def test_samples_violating_nothing_give_no_warning():
 # --------------------------------------------------------------------------- #
 # processes, clocks, memory
 # --------------------------------------------------------------------------- #
-def _run_stand_in(target, n_workers=2):
+def _run_stand_in(target, n_workers=2, **kw):
     import time as _time
 
     from raven_toolbox.analysis._polytope import sampler as sm
 
-    opts = _opts(n_workers=n_workers)
+    opts = _opts(n_workers=n_workers, **kw)
     seeds = np.random.SeedSequence(1).spawn(n_workers)
     return sm._run_workers(None, opts, 10, seeds, _time.time(), target)
 
@@ -469,14 +469,135 @@ def test_keyboard_interrupt_and_sigterm_of_the_parent_stop_the_workers():
         assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
 
 
-def test_workers_are_refused_while_a_worker_imports_the_main_script(monkeypatch):
-    import types
+def test_workers_are_refused_while_a_process_imports_the_main_script(monkeypatch):
+    import multiprocessing
 
     from raven_toolbox.analysis._polytope import sampler as sm
 
-    monkeypatch.setitem(sys.modules, "__main__", types.ModuleType("__mp_main__"))
+    sm._check_main_guard()  # an ordinary process
+    # multiprocessing marks a spawned or forkserver child while it runs the main script
+    monkeypatch.setattr(multiprocessing.current_process(), "_inheriting", True, raising=False)
+    assert sm.importing_main()
     with pytest.raises(RuntimeError, match="__main__"):
         sm._check_main_guard()
+
+
+def test_a_worker_that_does_not_finish_within_the_time_limit_is_stopped(monkeypatch):
+    import multiprocessing
+    import time
+
+    import polytope_worker_targets as t
+
+    from raven_toolbox.analysis._polytope import sampler as sm
+
+    monkeypatch.setattr(sm, "_GRACE_MIN", 3.0)
+    monkeypatch.setattr(sm, "_GRACE_FRACTION", 0.0)
+    t0 = time.time()
+    with pytest.raises(RuntimeError, match="did not finish"):
+        _run_stand_in(t.sleeps, max_time=2.0)
+    assert time.time() - t0 < 60
+    assert multiprocessing.active_children() == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs SIGSTOP")
+def test_a_stopped_worker_does_not_hang_the_parent(monkeypatch):
+    import multiprocessing
+    import time
+
+    import polytope_worker_targets as t
+
+    from raven_toolbox.analysis._polytope import sampler as sm
+
+    monkeypatch.setattr(sm, "_GRACE_MIN", 3.0)
+    monkeypatch.setattr(sm, "_GRACE_FRACTION", 0.0)
+    t0 = time.time()
+    with pytest.raises(RuntimeError, match="did not finish"):
+        _run_stand_in(t.stops, max_time=2.0)
+    assert time.time() - t0 < 90
+    assert multiprocessing.active_children() == []  # the stopped process was killed
+
+
+def test_the_polytope_file_is_removed_when_it_cannot_be_written(monkeypatch):
+    import glob
+    import tempfile
+
+    from raven_toolbox.analysis._polytope import sampler as sm
+
+    pattern = os.path.join(tempfile.gettempdir(), "raven-crhmc-*.pkl")
+    before = set(glob.glob(pattern))
+
+    def broken(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(sm.pickle, "dump", broken)
+    with pytest.raises(OSError, match="disk full"):
+        _run_stand_in(None)
+    assert set(glob.glob(pattern)) == before
+
+
+def test_polytope_files_of_ended_processes_are_removed_when_old(tmp_path, monkeypatch):
+    import subprocess
+    import time
+
+    from raven_toolbox.analysis._polytope import sampler as sm
+
+    monkeypatch.setattr(sm.tempfile, "gettempdir", lambda: str(tmp_path))
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    old = tmp_path / f"raven-crhmc-{proc.pid}-abc.pkl"
+    young = tmp_path / f"raven-crhmc-{proc.pid}-new.pkl"
+    alive = tmp_path / f"raven-crhmc-{os.getpid()}-abc.pkl"
+    for f in (old, young, alive):
+        f.write_bytes(b"x")
+    day_ago = time.time() - 2 * 86400
+    os.utime(old, (day_ago, day_ago))
+    os.utime(alive, (day_ago, day_ago))
+    sm._remove_stale_blobs()
+    assert not old.exists() and young.exists() and alive.exists()
+
+
+@requires_solver
+def test_the_memory_limit_caps_the_buffer_of_a_sampler(monkeypatch):
+    from raven_toolbox.analysis._polytope import sampler as sm
+
+    seen = {"cap": 0, "max_records": set(), "record": 0}
+    real = sm._ChainStore.append
+
+    def spy(self, x):
+        real(self, x)
+        seen["cap"] = max(seen["cap"], self._buf.shape[0])
+        seen["max_records"].add(self._max_records)
+        seen["record"] = self.lanes * self.n * 8
+
+    monkeypatch.setattr(sm._ChainStore, "append", spy)
+    o = _opts(max_step=3000)
+    n_records = 40
+    probe = sample(CUBE, 10**8, _opts(max_step=1))
+    record = 4 * probe.problem.n * 8
+    seen.update(cap=0, max_records=set())  # the probe run had the default limit
+    o.memory_storage.memory_limit = n_records * record
+    res = sample(CUBE, 10**8, o)
+    assert seen["max_records"] == {n_records + 2}  # the limit reaches the buffer of the sampler (it was None)
+    assert seen["cap"] <= n_records + 2  # the capacity never doubled past the limit (it would be 64)
+    assert res.terminate_reason  # the run ended
+
+
+def test_workers_of_a_daemonic_process_run_one_sampler():
+    import multiprocessing
+
+    with multiprocessing.get_context("spawn").Pool(1) as pool:
+        warned = pool.apply(_sample_in_daemon)
+    assert any("daemonic" in w for w in warned)
+
+
+def _sample_in_daemon():
+    import warnings as w
+
+    with w.catch_warnings(record=True) as caught:
+        w.simplefilter("always")
+        res = sample(CUBE, 20, _opts(n_workers=2, max_step=200))
+    assert len(res.terminate) == 1
+    return [str(c.message) for c in caught]
 
 
 @requires_solver

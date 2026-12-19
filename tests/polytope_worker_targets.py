@@ -17,3 +17,21 @@ def sleeps(blob_path, seed_state, start_time, index, shared, queue, folders):
 def fails(blob_path, seed_state, start_time, index, shared, queue, folders):
     queue.put((index, None, "ValueError('boom')"))
     time.sleep(600)
+
+
+def stops(blob_path, seed_state, start_time, index, shared, queue, folders):
+    """Worker 1 is stopped (SIGSTOP) and never answers, the others sleep."""
+    import signal
+
+    if index == 1:
+        os.kill(os.getpid(), signal.SIGSTOP)
+    time.sleep(600)
+
+
+def pool_task_exits(args):
+    """A task of the pool of the flux variability analysis whose process is killed."""
+    os._exit(9)
+
+
+def pool_task_key_error(args):
+    raise KeyError("no such reaction")
