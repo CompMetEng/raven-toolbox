@@ -3,7 +3,8 @@
 * :func:`reporter_metabolites`: Reporter Metabolites (around-metabolite gene-score test).
 * :func:`fseof`: Flux Scanning based on Enforced Objective Flux.
 * :func:`random_sampling`: flux sampling with ACHR or CHRR MCMC (default ACHR) or the
-  random-objective vertex method, selected via ``method=``.
+  random-objective vertex method, or CRHMC (compiled solver library), selected via ``method=``.
+* :func:`sample_crhmc`: constrained Riemannian Hamiltonian Monte Carlo sampling of the flux space.
 * :func:`walk_fluxes` and :class:`FluxWalker`: interactive flux-network navigation.
 * :func:`get_min_nr_fluxes`: minimum-cardinality flux distribution (big-M MILP).
 * :func:`compare_fluxes`: reactions whose flux changed between two conditions.
@@ -12,6 +13,7 @@
   between two sampled conditions.
 """
 from raven_toolbox.analysis.compare_fluxes import CompareFluxesResult, compare_fluxes
+from raven_toolbox.analysis.crhmc import CRHMCInfo, sample_crhmc
 from raven_toolbox.analysis.differential_sampling import analyze_sampling, get_flux_z
 from raven_toolbox.analysis.flux_sampling import (
     FluxSamplingResult,
@@ -38,6 +40,7 @@ from raven_toolbox.analysis.walk import (
 )
 
 __all__ = [
+    "CRHMCInfo",
     "CompareFluxesResult",
     "FSEOFResult",
     "FluxSamplingResult",
@@ -58,6 +61,7 @@ __all__ = [
     "print_flux_path",
     "random_sampling",
     "reporter_metabolites",
+    "sample_crhmc",
     "trace_flux_path",
     "walk_fluxes",
 ]

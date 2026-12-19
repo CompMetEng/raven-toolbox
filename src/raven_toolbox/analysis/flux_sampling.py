@@ -2,7 +2,8 @@
 
 Two near-uniform samplers of the flux polytope ``{v : S v = 0, lb <= v <= ub}``,
 reached through the unified :func:`~raven_toolbox.analysis.sampling.random_sampling`
-entry point (``method="achr"`` default, or ``method="chrr"``):
+entry point (``method="achr"`` default, or ``method="chrr"``; ``method="crhmc"`` is the
+sampler of :mod:`raven_toolbox.analysis.crhmc`):
 
 * **CHRR**: Coordinate Hit-and-Run with Rounding (Haraldsdóttir et al. 2017,
   Bioinformatics 33:1741). The polytope is reduced to a full-dimensional body via
@@ -38,6 +39,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from typing import Any
 
 import cobra
 import numpy as np
@@ -64,12 +66,12 @@ class FluxSamplingResult:
         Flux vectors shaped n_samples × n_reactions (one sample per row, reaction
         ids as columns; the ``cobra.sampling`` layout).
     method:
-        ``"achr"``, ``"chrr"``, or ``"random_objective"``.
+        ``"achr"``, ``"chrr"``, ``"crhmc"``, or ``"random_objective"``.
     good_reactions:
         ``random_objective`` only: reaction ids eligible as random objectives;
         ``None`` for the MCMC methods.
     n_dimensions:
-        ``chrr`` only: dimension of the full-dimensional flux polytope sampled
+        ``chrr`` and ``crhmc``: dimension of the full-dimensional flux polytope sampled
         (degrees of freedom after fixing implicitly-determined reactions).
     mve_converged:
         ``chrr`` only: whether the MVE rounding solver reached its tolerance. With
@@ -78,8 +80,12 @@ class FluxSamplingResult:
     n_warmup:
         ``achr`` only: number of FVA warmup directions.
     fixed_reactions:
-        ``chrr`` only: reactions added to the equality system as fixed (FVA width below
-        ``fixed_width_tol``).
+        ``chrr``: reactions added to the equality system as fixed (FVA width below
+        ``fixed_width_tol``). ``crhmc``: reactions fixed because their flux range is below
+        ``min_flux_width``.
+    info:
+        ``crhmc`` only: the :class:`~raven_toolbox.analysis.crhmc.CRHMCInfo` of the run (split R-hat,
+        effective sample sizes, stop reasons, seed, solver build, fallback); ``None`` for the other methods.
     """
 
     samples: pd.DataFrame
@@ -89,6 +95,7 @@ class FluxSamplingResult:
     mve_converged: bool | None = None
     n_warmup: int | None = None
     fixed_reactions: list[str] = field(default_factory=list)
+    info: Any = None
 
 
 # --------------------------------------------------------------------------- #
