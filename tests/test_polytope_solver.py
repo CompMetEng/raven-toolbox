@@ -1,0 +1,306 @@
+"""Tests for the compiled solver of the PolytopeSampler and its ctypes binding.
+
+The tests that load the library need the solver files. Set ``RAVEN_PYTHON_POLYTOPESOLVER`` to a folder with the
+bundle ZIP files or with the unpacked ``serial`` and ``openmp`` folders; without files they are skipped.
+``tests/data/polytope_library/reference.mat`` holds inputs and outputs of the MATLAB mex solver (see
+``make_reference.m`` in the toolbox-assets repository); the binding is compared with it.
+"""
+import shutil
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+import scipy.io
+import scipy.sparse as sp
+
+from raven_toolbox import binaries
+from raven_toolbox.analysis._polytope import solver as ps
+from raven_toolbox.analysis._polytope.linsolver import LinearSolver, batch_pcg
+
+DATA = Path(__file__).parent / "data" / "polytope_library" / "reference.mat"
+
+
+def _available() -> bool:
+    try:
+        ps.load_library(0)
+        ps.load_library(4)
+        return True
+    except ps.SolverNotAvailable:
+        return False
+
+
+requires_solver = pytest.mark.skipif(not _available(), reason="no solver files (set RAVEN_PYTHON_POLYTOPESOLVER)")
+
+TOL_DD = 1e-12  # lanes that ran in double-double precision
+TOL_DOUBLE = 1e-9  # double lanes with a condition number below 1e6
+ILL_LOG10COND = 6
+
+
+def _relerr(a, b):
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    scale = np.max(np.abs(b))
+    return float(np.max(np.abs(a - b)) / scale) if scale else float(np.max(np.abs(a)))
+
+
+def _lanes(a, k):
+    """MATLAB array of the mex solver (n by 1 for k = 0, k by n otherwise) as (lanes, n)."""
+    a = np.asarray(a, dtype=float)
+    return a.reshape(1, -1) if k == 0 else a.reshape(k, -1, order="F")
+
+
+@pytest.fixture(scope="module")
+def reference():
+    return scipy.io.loadmat(DATA)
+
+
+@requires_solver
+@pytest.mark.parametrize("sse", [False, True])
+@pytest.mark.parametrize("k", [0, 1, 4])
+@pytest.mark.parametrize("case", [1, 2, 3, 4])
+def test_solver_matches_the_mex_solver(reference, k, case, sse):
+    """Decompose counts, logdet, solve, leverage scores and diagonal of the factor equal the mex results.
+
+    The tolerances depend on how a lane was computed: lanes in double-double precision run the same
+    deterministic code as the mex file (1e-12); lanes in double precision are guaranteed to the accuracy
+    target only when they are ill-conditioned (10 times the target).
+    """
+    folder = ps.solver_folder("serial")
+    name = ps.library_name(k, sse=sse)
+    if not (folder / name).is_file():
+        pytest.skip(f"{name} is not in the bundle")
+    lib = ps.Library(folder / name)
+    nl = lib.lanes
+    pre = f"v{k}_c{case}_"
+    a = sp.csc_matrix(reference[pre + "A"])
+    target = float(np.ravel(reference[pre + "target"])[0])
+    s = lib.solver(a, 123)
+    s.set_accuracy_target(target)
+    prev = np.zeros(nl + 1, dtype=np.int64)
+    for rnd in (1, 2):
+        sfx = f"_{rnd}"
+        w = _lanes(reference[pre + "w" + sfx], k)
+        b = _lanes(reference[pre + "b" + sfx], k)
+        acc = s.decompose(w if k else w[0])
+        counts = s.decompose_count()
+        ref_counts = np.asarray(reference[pre + "counts" + sfx], dtype=float).ravel().astype(np.int64)
+        assert np.array_equal(counts, ref_counts)
+        is_dd = (counts[:nl] - prev[:nl]) > 0
+        prev = ref_counts
+        logcond = np.ravel(reference[pre + "log10cond" + sfx])
+        tol = [
+            TOL_DD if is_dd[i] else (TOL_DOUBLE if logcond[i] < ILL_LOG10COND else max(TOL_DOUBLE, 10 * target))
+            for i in range(nl)
+        ]
+        if rnd == 1 and target > 0:
+            # the estimate uses a random sketch: only its side of the target is compared
+            ref_acc = np.asarray(reference[pre + "acc" + sfx], dtype=float).ravel()
+            assert np.array_equal(acc >= target, ref_acc >= target)
+        got = {
+            "solve": s.solve(b if k else b[0]).reshape(nl, -1),
+            "lsc": s.leverage_score_complement(0).reshape(nl, -1),
+            "diag_l": s.diag_l().reshape(nl, -1),
+        }
+        want = {
+            "solve": _lanes(reference[pre + "x" + sfx], k),
+            "lsc": _lanes(reference[pre + "lsc" + sfx], k),
+            "diag_l": _lanes(reference[pre + "diagL" + sfx], k),
+        }
+        for q in got:
+            for i in range(nl):
+                assert _relerr(got[q][i], want[q][i]) <= tol[i], (q, i, rnd)
+        ref_logdet = np.asarray(reference[pre + "logdet" + sfx], dtype=float).ravel()
+        for i in range(nl):
+            assert abs(s.logdet()[i] - ref_logdet[i]) / max(abs(ref_logdet[i]), 1) <= tol[i]
+    s.close()
+
+
+@requires_solver
+def test_double_lanes_differ_from_double_double_when_ill_conditioned(reference):
+    """Negative control of the comparison: solving the ill-conditioned lanes of case 2 in double precision
+    only (no recomputation) gives a different answer than the double-double result."""
+    folder = ps.solver_folder("serial")
+    lib = ps.Library(folder / ps.library_name(4, sse=True))
+    pre = "v4_c2_"
+    a = sp.csc_matrix(reference[pre + "A"])
+    w = _lanes(reference[pre + "w_1"], 4)
+    b = _lanes(reference[pre + "b_1"], 4)
+    sols = []
+    for target in (0.0, 1e300):
+        s = lib.solver(a, 123)
+        s.set_accuracy_target(target)
+        s.decompose(w)
+        sols.append(s.solve(b))
+    assert _relerr(sols[1][1:], sols[0][1:]) > 1e-8
+
+
+@requires_solver
+def test_solver_matches_dense_numpy_for_a_benign_system():
+    rng = np.random.default_rng(0)
+    a = sp.random(12, 30, density=0.3, random_state=1, format="csc") + sp.hstack([sp.identity(12), sp.csc_matrix((12, 18))])
+    a = sp.csc_matrix(a)
+    for k in (0, 4):
+        s = LinearSolver(a, "doubledouble", k)
+        w = rng.uniform(0.5, 2, size=(k, 30) if k else 30)
+        s.set_scale(w)
+        b = rng.standard_normal((k, 12) if k else 12)
+        lanes = [(w, b)] if k == 0 else [(w[i], b[i]) for i in range(k)]
+        x = s.solve(b)
+        for i, (wi, bi) in enumerate(lanes):
+            m = (a.toarray() * wi) @ a.toarray().T
+            xi = x if k == 0 else x[i]
+            assert np.allclose(xi, np.linalg.solve(m, bi), rtol=1e-10, atol=1e-12)
+            lsc = s.leverage_score_complement(0)
+            lsc_i = lsc if k == 0 else lsc[i]
+            want = 1 - wi * np.einsum("ij,ij->j", a.toarray(), np.linalg.solve(m, a.toarray()))
+            assert np.allclose(lsc_i, want, atol=1e-10)
+        logdet = s.logdet()
+        assert np.isclose(logdet if k == 0 else logdet[0], np.linalg.slogdet((a.toarray() * (w if k == 0 else w[0])) @ a.toarray().T)[1])
+
+
+@requires_solver
+def test_batch_pcg_refines_a_double_solution():
+    a = sp.csc_matrix(sp.random(10, 25, density=0.4, random_state=3) + sp.hstack([sp.identity(10), sp.csc_matrix((10, 15))]))
+    s = LinearSolver(a, "double", 0)
+    w = np.logspace(-3, 3, 25)
+    s.set_scale(w)
+    b = np.arange(1.0, 11.0)
+    x, iterations, flag = batch_pcg(np.zeros(10), b, s, 1e-12, 20)
+    assert flag == 0
+    assert np.linalg.norm(s.aw_at(x) - b) <= 1e-12 * np.linalg.norm(b)
+    assert iterations <= 20
+
+
+@requires_solver
+def test_error_codes_are_raised_as_exceptions():
+    lib = ps.load_library(0)
+    s = lib.solver(sp.identity(3, format="csc"))
+    with pytest.raises(ps.PolytopeSolverError) as exc:
+        s.solve(np.ones(3))  # solve before decompose
+    assert exc.value.code == 2
+    with pytest.raises(ValueError):
+        s.decompose(np.ones(5))
+
+
+@requires_solver
+def test_openmp_threads_give_identical_results():
+    try:
+        lib = ps.load_library(4, "openmp")
+    except ps.SolverNotAvailable:
+        pytest.skip("no OpenMP build for this platform")
+    assert lib.has_openmp
+    rng = np.random.default_rng(1)
+    a = sp.csc_matrix(sp.random(20, 60, density=0.2, random_state=2) + sp.hstack([sp.identity(20), sp.csc_matrix((20, 40))]))
+    w = rng.uniform(0.5, 2, size=(4, 60))
+    out = []
+    for threads in (1, 4):
+        s = lib.solver(a, 5)
+        s.set_accuracy_target(0.0)  # every lane in double-double precision, the part that runs in threads
+        s.set_threads(threads)
+        assert s.get_threads() == threads
+        s.decompose(w)
+        out.append(s.solve(rng.standard_normal((4, 20)) * 0 + 1))
+    assert np.array_equal(out[0], out[1])
+
+
+@requires_solver
+def test_serial_build_has_no_threads():
+    lib = ps.load_library(4, "serial")
+    assert not lib.has_openmp
+    s = LinearSolver(sp.identity(4, format="csc"), "double", 4, threads=3, build="serial")
+    assert s.threads == 1
+
+
+@requires_solver
+def test_the_library_file_follows_the_processor():
+    lib = ps.load_library(4, "serial")
+    features = lib.cpu_features()
+    if ps.library_name(4, sse=True) in {Path(lib.path).name}:
+        assert not lib.supports_avx2()
+    else:
+        assert lib.supports_avx2() and features["AVX2"] and features["FMA"]
+
+
+# --------------------------------------------------------------------------- #
+# where the files come from (no library needed)
+# --------------------------------------------------------------------------- #
+def _fake_bundle(folder: Path, names=("libpolytopesolver0.so", "libpolytopesolver4.so")):
+    folder.mkdir(parents=True, exist_ok=True)
+    for n in names:
+        (folder / n).write_bytes(b"not a library")
+
+
+def test_environment_folder_with_unpacked_build(tmp_path, monkeypatch):
+    monkeypatch.setenv(ps.ENV_SOLVER_DIR, str(tmp_path))
+    monkeypatch.setattr(ps, "library_name", lambda lanes, sse=False: f"libpolytopesolver{lanes}{'SSE' if sse else ''}.so")
+    _fake_bundle(tmp_path / "serial")
+    assert ps.solver_folder("serial") == tmp_path / "serial"
+
+
+def test_environment_folder_without_files_names_the_cause(tmp_path, monkeypatch):
+    monkeypatch.setenv(ps.ENV_SOLVER_DIR, str(tmp_path))
+    with pytest.raises(ps.SolverNotAvailable, match="no folder 'serial'"):
+        ps.solver_folder("serial")
+    (tmp_path / "serial").mkdir()
+    with pytest.raises(ps.SolverNotAvailable, match="no solver files"):
+        ps.solver_folder("serial")
+    monkeypatch.setenv(ps.ENV_SOLVER_DIR, str(tmp_path / "missing"))
+    with pytest.raises(ps.SolverNotAvailable, match="is not a folder"):
+        ps.solver_folder("serial")
+
+
+def test_environment_folder_with_zip_is_unpacked(tmp_path, monkeypatch):
+    monkeypatch.setenv(ps.ENV_SOLVER_DIR, str(tmp_path))
+    monkeypatch.setattr(ps, "library_name", lambda lanes, sse=False: f"libpolytopesolver{lanes}{'SSE' if sse else ''}.so")
+    key = binaries.platform_key()
+    src = tmp_path / "src"
+    _fake_bundle(src)
+    with zipfile.ZipFile(tmp_path / f"polytopesolver-v1-{key}.zip", "w") as zf:
+        for f in src.iterdir():
+            zf.write(f, f.name)
+    shutil.rmtree(src)
+    folder = ps.solver_folder("serial")
+    assert (folder / "libpolytopesolver4.so").is_file()
+    assert ps.solver_folder("serial") == folder  # unpacked once
+    if key == "linux-x86_64":  # the serial archive is not taken for the OpenMP build
+        with pytest.raises(ps.SolverNotAvailable, match="no folder 'openmp'"):
+            ps.solver_folder("openmp")
+
+
+def test_download_is_used_without_environment_variable(monkeypatch, tmp_path):
+    monkeypatch.delenv(ps.ENV_SOLVER_DIR, raising=False)
+    called = {}
+
+    def fake_bundle(name, **kw):
+        called["name"] = name
+        return tmp_path
+
+    monkeypatch.setattr(binaries, "ensure_bundle", fake_bundle)
+    monkeypatch.delenv("RAVEN_PYTHON_AUTOFETCH", raising=False)
+    assert ps.solver_folder("serial") == tmp_path
+    assert called["name"] == "polytopesolver"
+    if binaries.platform_key() == "linux-x86_64":
+        assert ps.solver_folder("openmp") == tmp_path
+        assert called["name"] == "polytopesolver-openmp"
+
+
+def test_missing_bundle_gives_instructions(monkeypatch):
+    monkeypatch.delenv(ps.ENV_SOLVER_DIR, raising=False)
+    monkeypatch.delenv("RAVEN_PYTHON_MANIFEST", raising=False)
+    monkeypatch.setattr(binaries, "_REGISTRY", {})
+    with pytest.raises(ps.SolverNotAvailable, match=ps.ENV_SOLVER_DIR):
+        ps.solver_folder("serial")
+
+
+def test_downloads_can_be_switched_off(monkeypatch):
+    monkeypatch.delenv(ps.ENV_SOLVER_DIR, raising=False)
+    monkeypatch.setenv("RAVEN_PYTHON_AUTOFETCH", "0")
+    with pytest.raises(ps.SolverNotAvailable, match="switched off"):
+        ps.solver_folder("serial")
+
+
+def test_unknown_build_is_rejected():
+    with pytest.raises(ValueError):
+        ps.load_library(4, "gpu")
+    with pytest.raises(ValueError):
+        ps.solver_folder("gpu")
