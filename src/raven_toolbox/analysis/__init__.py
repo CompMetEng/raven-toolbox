@@ -11,31 +11,76 @@
 * :func:`get_flux_z` and :func:`analyze_sampling`: significance of flux and expression changes
   between two sampled conditions.
 """
-from raven_toolbox.analysis.compare_fluxes import CompareFluxesResult, compare_fluxes
-from raven_toolbox.analysis.differential_sampling import analyze_sampling, get_flux_z
-from raven_toolbox.analysis.flux_sampling import (
-    FluxSamplingResult,
-    max_volume_ellipsoid,
-)
-from raven_toolbox.analysis.fseof import FSEOFResult, fseof
-from raven_toolbox.analysis.min_flux_count import MinNrFluxesResult, get_min_nr_fluxes
-from raven_toolbox.analysis.reporter import ReporterResult, reporter_metabolites
-from raven_toolbox.analysis.sampling import (
-    RandomSamplingResult,
-    find_good_reactions,
-    random_sampling,
-)
-from raven_toolbox.analysis.trace_flux_path import (
-    TraceFluxPathResult,
-    print_flux_path,
-    trace_flux_path,
-)
-from raven_toolbox.analysis.walk import (
-    FluxWalker,
-    MetaboliteGroup,
-    NeighborReaction,
-    walk_fluxes,
-)
+import importlib
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from raven_toolbox.analysis.differential_sampling import analyze_sampling, get_flux_z
+    from raven_toolbox.analysis.flux_comparison import CompareFluxesResult, compare_fluxes
+    from raven_toolbox.analysis.flux_path import (
+        TraceFluxPathResult,
+        print_flux_path,
+        trace_flux_path,
+    )
+    from raven_toolbox.analysis.flux_sampling import (
+        FluxSamplingResult,
+        max_volume_ellipsoid,
+    )
+    from raven_toolbox.analysis.flux_scanning import FSEOFResult, fseof
+    from raven_toolbox.analysis.min_flux_count import MinNrFluxesResult, get_min_nr_fluxes
+    from raven_toolbox.analysis.reporter import ReporterResult, reporter_metabolites
+    from raven_toolbox.analysis.sampling import (
+        RandomSamplingResult,
+        find_good_reactions,
+        random_sampling,
+    )
+    from raven_toolbox.analysis.walk import (
+        FluxWalker,
+        MetaboliteGroup,
+        NeighborReaction,
+        walk_fluxes,
+    )
+
+# The submodules are imported when a name is first used: a process that only needs a part of the package
+# (a sampler worker) does not import cobra, pandas and all the analyses.
+_LAZY = {
+    "CompareFluxesResult": "raven_toolbox.analysis.flux_comparison",
+    "FSEOFResult": "raven_toolbox.analysis.flux_scanning",
+    "FluxSamplingResult": "raven_toolbox.analysis.flux_sampling",
+    "FluxWalker": "raven_toolbox.analysis.walk",
+    "MetaboliteGroup": "raven_toolbox.analysis.walk",
+    "MinNrFluxesResult": "raven_toolbox.analysis.min_flux_count",
+    "NeighborReaction": "raven_toolbox.analysis.walk",
+    "RandomSamplingResult": "raven_toolbox.analysis.sampling",
+    "ReporterResult": "raven_toolbox.analysis.reporter",
+    "TraceFluxPathResult": "raven_toolbox.analysis.flux_path",
+    "analyze_sampling": "raven_toolbox.analysis.differential_sampling",
+    "compare_fluxes": "raven_toolbox.analysis.flux_comparison",
+    "find_good_reactions": "raven_toolbox.analysis.sampling",
+    "fseof": "raven_toolbox.analysis.flux_scanning",
+    "get_flux_z": "raven_toolbox.analysis.differential_sampling",
+    "get_min_nr_fluxes": "raven_toolbox.analysis.min_flux_count",
+    "max_volume_ellipsoid": "raven_toolbox.analysis.flux_sampling",
+    "print_flux_path": "raven_toolbox.analysis.flux_path",
+    "random_sampling": "raven_toolbox.analysis.sampling",
+    "reporter_metabolites": "raven_toolbox.analysis.reporter",
+    "trace_flux_path": "raven_toolbox.analysis.flux_path",
+    "walk_fluxes": "raven_toolbox.analysis.walk",
+}
+
+
+def __getattr__(name: str) -> Any:
+    module = _LAZY.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(module), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY))
+
 
 __all__ = [
     "CompareFluxesResult",
