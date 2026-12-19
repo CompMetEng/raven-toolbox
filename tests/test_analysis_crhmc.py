@@ -559,7 +559,7 @@ def test_the_pool_threshold_is_larger_where_processes_are_started(monkeypatch):
     assert crhmc_module._pool_threshold() == 100
     for method in ("spawn", "forkserver"):
         monkeypatch.setattr(crhmc_module.multiprocessing, "get_start_method", lambda *a, _m=method, **k: _m)
-        assert crhmc_module._pool_threshold() == 2000
+        assert crhmc_module._pool_threshold() == 700
 
 
 @requires_solver

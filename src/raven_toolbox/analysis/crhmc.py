@@ -176,7 +176,7 @@ def select_crhmc_draws(n_draws, n_samples: int) -> np.ndarray:
 # started (spawn, forkserver: the default on Windows, macOS and Python 3.14) imports the packages and the model first,
 # which takes several seconds.
 _POOL_MIN_REACTIONS = 100
-_POOL_MIN_REACTIONS_STARTED = 2000
+_POOL_MIN_REACTIONS_STARTED = 700
 # processes of the pool at most: every process holds a copy of the model
 _POOL_MAX_PROCESSES = 16
 # factor of the objective of the flux variability programs: the solver stops early when the gain of a step is tiny,
@@ -275,7 +275,7 @@ class _Fva:
     """Flux variability analysis of a model without objective, with bounds that can be replaced.
 
     The linear programs of a list of reactions run in a pool of processes (as ``getAllowedBounds`` uses ``parfor``)
-    when ``run_parallel`` is true, there are at least 100 reactions (2000 where the processes are started and not
+    when ``run_parallel`` is true, there are at least 100 reactions (700 where the processes are started and not
     forked) and the process has more than one core; the pool
     has one process per core available to the process (at most 16), not the number of cores of the machine, and
     reaction ``k`` of the list goes to process ``k`` modulo the number of processes. Otherwise, and when the pool
@@ -766,7 +766,7 @@ def sample_crhmc(
         Largest number of steps of the sampler (default infinity), for runs of fixed length.
     run_parallel : bool, optional
         Run the flux variability analysis in a pool of processes (default True): one process per core that is
-        available to this process, at most 16, and only for at least 100 reactions (2000 with the ``spawn`` and
+        available to this process, at most 16, and only for at least 100 reactions (700 with the ``spawn`` and
         ``forkserver`` start methods, where the processes need seconds to start). Every process holds a copy of the
         model, so use False for a very large model with little memory. With the ``spawn`` and ``forkserver`` start
         methods of multiprocessing (the default on Windows, macOS and Python 3.14) a script needs
