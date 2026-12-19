@@ -17,6 +17,7 @@
 
 ### Breaking changes
 
+* The modules `raven_toolbox.analysis.fseof`, `raven_toolbox.analysis.compare_fluxes` and `raven_toolbox.analysis.trace_flux_path` are renamed `flux_scanning`, `flux_comparison` and `flux_path`, so that no module of `raven_toolbox.analysis` has the name of a function in it (`from raven_toolbox.analysis import fseof` gave the function, `import raven_toolbox.analysis.fseof` the module). The names `analysis.fseof`, `analysis.compare_fluxes` and `analysis.trace_flux_path` stay the functions; imports of the old module paths (`from raven_toolbox.analysis.fseof import FSEOFResult`) stop working and are replaced by `from raven_toolbox.analysis import FSEOFResult` or the new module path. The names of `raven_toolbox.analysis` are loaded when first used, so that importing the package takes 0.08 s instead of 2 s and does not import cobra.
 * `annotation.load_delta_g` and `annotation.save_delta_g` are the new names of `load_delta_g_csv` and `save_delta_g_csv`, after RAVEN's `loadDeltaG` and `saveDeltaG`, and the old names are removed. The files are tab-delimited by default, with the header `id`, `deltaG`; a file with the extension `.csv` is comma-delimited, and `sep` sets any other delimiter.
 
 ### Model I/O
