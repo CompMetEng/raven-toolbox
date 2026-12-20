@@ -66,6 +66,26 @@ def test_converters_strip_to_registry_shapes():
     }
 
 
+def test_binary_registry_keeps_the_provides_list_of_a_platform():
+    m = {
+        "manifest_version": 1,
+        "binaries": {
+            "b": {
+                "version": "v1",
+                "provides": ["x", "y"],
+                "platforms": {
+                    "linux-x86_64": {"url": "https://e/b.zip", "sha256": "c" * 64},
+                    "macos-arm64": {"url": "https://e/a.zip", "sha256": "d" * 64, "bytes": 3, "provides": ["x"]},
+                },
+            }
+        },
+    }
+    reg = manifest.to_binary_registry(m)["b"]
+    assert reg["provides"] == ["x", "y"]
+    assert reg["platforms"]["linux-x86_64"] == {"url": "https://e/b.zip", "sha256": "c" * 64}
+    assert reg["platforms"]["macos-arm64"] == {"url": "https://e/a.zip", "sha256": "d" * 64, "provides": ["x"]}
+
+
 def test_load_manifest_rejects_unknown_version(tmp_path):
     p = _write_manifest(tmp_path, {"manifest_version": 999})
     with pytest.raises(ValueError, match="manifest_version"):
@@ -123,3 +143,25 @@ def test_repo_manifests_are_valid(name):
     # Both must convert cleanly to the runtime registry shapes.
     manifest.to_data_registry(m)
     manifest.to_binary_registry(m)
+
+
+def test_repo_manifest_lists_the_solver_library_bundles():
+    reg = manifest.to_binary_registry(manifest.load_manifest(REPO_ROOT / "data" / "manifest.json"))
+    for name, platforms in (
+        ("polytopesolver", {"linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"}),
+        ("polytopesolver-openmp", {"linux-x86_64"}),
+    ):
+        bundle = reg[name]
+        assert bundle["version"] == "v1"
+        assert bundle["provides"] == ["libpolytopesolver0", "libpolytopesolver1", "libpolytopesolver4"]
+        assert set(bundle["platforms"]) == platforms
+        for key, entry in bundle["platforms"].items():
+            assert entry["url"] == (
+                f"https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesolver-v1/{name}-v1-{key}.zip"
+            )
+            assert len(entry["sha256"]) == 64
+
+
+def test_baked_binary_registry_matches_the_repo_manifest():
+    expected = manifest.to_binary_registry(manifest.load_manifest(REPO_ROOT / "data" / "manifest.json"))
+    assert binaries._REGISTRY == expected

@@ -2,8 +2,9 @@
 
 * :func:`reporter_metabolites`: Reporter Metabolites (around-metabolite gene-score test).
 * :func:`fseof`: Flux Scanning based on Enforced Objective Flux.
-* :func:`random_sampling`: flux sampling with ACHR or CHRR MCMC (default ACHR) or the
-  random-objective vertex method, selected via ``method=``.
+* :func:`random_sampling`: flux sampling with CRHMC (default; compiled solver library, ACHR if it
+  is not available), ACHR or CHRR MCMC, or the random-objective vertex method, selected via ``method=``.
+* :func:`sample_crhmc`: constrained Riemannian Hamiltonian Monte Carlo sampling of the flux space.
 * :func:`walk_fluxes` and :class:`FluxWalker`: interactive flux-network navigation.
 * :func:`get_min_nr_fluxes`: minimum-cardinality flux distribution (big-M MILP).
 * :func:`compare_fluxes`: reactions whose flux changed between two conditions.
@@ -15,6 +16,7 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from raven_toolbox.analysis.crhmc import CRHMCInfo, sample_crhmc
     from raven_toolbox.analysis.differential_sampling import analyze_sampling, get_flux_z
     from raven_toolbox.analysis.flux_comparison import CompareFluxesResult, compare_fluxes
     from raven_toolbox.analysis.flux_path import (
@@ -44,6 +46,7 @@ if TYPE_CHECKING:
 # The submodules are imported when a name is first used: a process that only needs a part of the package
 # (a sampler worker) does not import cobra, pandas and all the analyses.
 _LAZY = {
+    "CRHMCInfo": "raven_toolbox.analysis.crhmc",
     "CompareFluxesResult": "raven_toolbox.analysis.flux_comparison",
     "FSEOFResult": "raven_toolbox.analysis.flux_scanning",
     "FluxSamplingResult": "raven_toolbox.analysis.flux_sampling",
@@ -64,6 +67,7 @@ _LAZY = {
     "print_flux_path": "raven_toolbox.analysis.flux_path",
     "random_sampling": "raven_toolbox.analysis.sampling",
     "reporter_metabolites": "raven_toolbox.analysis.reporter",
+    "sample_crhmc": "raven_toolbox.analysis.crhmc",
     "trace_flux_path": "raven_toolbox.analysis.flux_path",
     "walk_fluxes": "raven_toolbox.analysis.walk",
 }
@@ -83,6 +87,7 @@ def __dir__() -> list[str]:
 
 
 __all__ = [
+    "CRHMCInfo",
     "CompareFluxesResult",
     "FSEOFResult",
     "FluxSamplingResult",
@@ -103,6 +108,7 @@ __all__ = [
     "print_flux_path",
     "random_sampling",
     "reporter_metabolites",
+    "sample_crhmc",
     "trace_flux_path",
     "walk_fluxes",
 ]
