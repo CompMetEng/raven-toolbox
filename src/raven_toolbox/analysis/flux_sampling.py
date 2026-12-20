@@ -2,8 +2,8 @@
 
 Two near-uniform samplers of the flux polytope ``{v : S v = 0, lb <= v <= ub}``,
 reached through the unified :func:`~raven_toolbox.analysis.sampling.random_sampling`
-entry point (``method="achr"`` default, or ``method="chrr"``; ``method="crhmc"`` is the
-sampler of :mod:`raven_toolbox.analysis.crhmc`):
+entry point (``method="achr"`` or ``method="chrr"``; the default ``method="crhmc"`` is the
+sampler of :mod:`raven_toolbox.analysis.crhmc`, with ACHR if its solver library is not available):
 
 * **CHRR**: Coordinate Hit-and-Run with Rounding (Haraldsdóttir et al. 2017,
   Bioinformatics 33:1741). The polytope is reduced to a full-dimensional body via

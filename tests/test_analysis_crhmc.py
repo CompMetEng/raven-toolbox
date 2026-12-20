@@ -767,3 +767,53 @@ def test_a_program_that_fails_is_solved_again_with_another_scale_and_the_timeout
     assert np.allclose(out, exact, atol=1e-9)
     assert scales[:2] == [crhmc_module._OBJECTIVE_SCALE, crhmc_module._OBJECTIVE_SCALES_RETRY[0]]
     assert model.solver.configuration.timeout == before
+
+
+# --------------------------------------------------------------------------- #
+# the default method of random_sampling
+# --------------------------------------------------------------------------- #
+@requires_solver
+def test_random_sampling_without_a_method_runs_crhmc():
+    m = parallel_model()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        default = random_sampling(m, 100, seed=4, min_flux_width=0)
+        explicit = random_sampling(m, 100, method="crhmc", seed=4, min_flux_width=0)
+    assert default.method == "crhmc" and isinstance(default.info, CRHMCInfo)
+    np.testing.assert_array_equal(default.samples.to_numpy(), explicit.samples.to_numpy())
+
+
+@requires_solver
+def test_random_sampling_default_warns_about_thinning_like_crhmc():
+    with pytest.warns(UserWarning, match="thinning"):
+        res = random_sampling(parallel_model(), 50, seed=4, thinning=5, min_flux_width=0)
+    assert res.method == "crhmc"
+
+
+def _without_solver(monkeypatch, tmp_path):
+    monkeypatch.setenv(ps.ENV_SOLVER_DIR, str(tmp_path))
+    monkeypatch.setenv("RAVEN_PYTHON_AUTOFETCH", "0")
+    monkeypatch.setattr(ps, "_libraries", {})
+
+
+def test_random_sampling_default_falls_back_to_achr_without_the_library(monkeypatch, tmp_path):
+    _without_solver(monkeypatch, tmp_path)
+    m = parallel_model()
+    with pytest.warns(SamplingWarning, match="'crhmc' is not available.*'achr'") as record:
+        res = random_sampling(m, 20, seed=3, thinning=5)
+    assert len([w for w in record if "not available" in str(w.message)]) == 1
+    assert res.method == "achr" and res.info is None
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        achr = random_sampling(m, 20, method="achr", seed=3, thinning=5)
+    np.testing.assert_array_equal(res.samples.to_numpy(), achr.samples.to_numpy())
+
+
+def test_random_sampling_explicit_methods_do_not_fall_back(monkeypatch, tmp_path):
+    _without_solver(monkeypatch, tmp_path)
+    with pytest.raises(SamplingError):
+        random_sampling(parallel_model(), 10, method="crhmc", seed=1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res = random_sampling(parallel_model(), 10, method="achr", seed=1, thinning=5)
+    assert res.method == "achr"

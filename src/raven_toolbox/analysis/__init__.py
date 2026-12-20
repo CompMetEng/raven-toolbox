@@ -2,8 +2,8 @@
 
 * :func:`reporter_metabolites`: Reporter Metabolites (around-metabolite gene-score test).
 * :func:`fseof`: Flux Scanning based on Enforced Objective Flux.
-* :func:`random_sampling`: flux sampling with ACHR or CHRR MCMC (default ACHR) or the
-  random-objective vertex method, or CRHMC (compiled solver library), selected via ``method=``.
+* :func:`random_sampling`: flux sampling with CRHMC (default; compiled solver library, ACHR if it
+  is not available), ACHR or CHRR MCMC, or the random-objective vertex method, selected via ``method=``.
 * :func:`sample_crhmc`: constrained Riemannian Hamiltonian Monte Carlo sampling of the flux space.
 * :func:`walk_fluxes` and :class:`FluxWalker`: interactive flux-network navigation.
 * :func:`get_min_nr_fluxes`: minimum-cardinality flux distribution (big-M MILP).

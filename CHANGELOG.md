@@ -30,6 +30,7 @@
 
 ### Breaking changes
 
+* `random_sampling` uses the method `"crhmc"` if no `method` is given (was: `"achr"`). If the solver library cannot be provided (no library for the platform, no network, downloads switched off with `RAVEN_PYTHON_AUTOFETCH` and no cached files, or files that cannot be loaded), it warns (`SamplingWarning`) with the reason and runs `"achr"`; an explicit `method="crhmc"` raises `SamplingError` then, and an explicit `method="achr"` gives no warning. `thinning` and `warmup` are not used by `"crhmc"`, so a call that sets them without a method now warns that they are ignored (when `"achr"` runs as the fallback they are used as before); add `method="achr"` to keep the former behaviour. As in RAVEN's `randomSampling`.
 * `annotation.load_delta_g` and `annotation.save_delta_g` are the new names of `load_delta_g_csv` and `save_delta_g_csv`, after RAVEN's `loadDeltaG` and `saveDeltaG`, and the old names are removed. The files are tab-delimited by default, with the header `id`, `deltaG`; a file with the extension `.csv` is comma-delimited, and `sep` sets any other delimiter.
 
 ### Model I/O

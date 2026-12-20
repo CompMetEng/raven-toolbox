@@ -3,12 +3,15 @@
 :func:`random_sampling` is the entry point for every sampling method and, like
 RAVEN's ``randomSampling``, dispatches on ``method``:
 
-* ``"achr"`` (default) and ``"chrr"`` draw a (near-)uniform Markov-chain sample
+* ``"crhmc"`` (default) is Constrained Riemannian Hamiltonian Monte Carlo, see below. Without
+  a ``method``, :func:`random_sampling` runs ``"achr"`` with a warning if the solver library of
+  ``"crhmc"`` cannot be provided.
+* ``"achr"`` and ``"chrr"`` draw a (near-)uniform Markov-chain sample
   of the polytope interior; they are implemented in
   :mod:`raven_toolbox.analysis.flux_sampling`.
-* ``"crhmc"`` is Constrained Riemannian Hamiltonian Monte Carlo, the sampler of the PolytopeSampler package
-  and of RAVEN's ``sampleCRHMC``, implemented in :mod:`raven_toolbox.analysis.crhmc`. It needs a compiled solver
-  library (see :func:`~raven_toolbox.analysis.crhmc.sample_crhmc`).
+* ``"crhmc"``: the sampler of the PolytopeSampler package and of RAVEN's ``sampleCRHMC``,
+  implemented in :mod:`raven_toolbox.analysis.crhmc`. It needs a compiled solver library (see
+  :func:`~raven_toolbox.analysis.crhmc.sample_crhmc`).
 * ``"random_objective"`` is the random-objective method of Bordel et al. (2010,
   PLoS Comput Biol, doi:10.1371/journal.pcbi.1000859), implemented here: each
   sample maximises a small random linear combination of reactions, so every
@@ -46,6 +49,8 @@ from cobra.flux_analysis import flux_variability_analysis, pfba
 from cobra.util import ProcessPool
 from optlang.symbolics import add
 
+from raven_toolbox.analysis._polytope.sampler import SamplingWarning
+from raven_toolbox.analysis._polytope.solver import SolverNotAvailable, load_library
 from raven_toolbox.analysis.crhmc import sample_crhmc
 from raven_toolbox.analysis.flux_sampling import (
     FluxSamplingResult,
@@ -64,7 +69,7 @@ def random_sampling(
     model: cobra.Model,
     n_samples: int = 1000,
     *,
-    method: str = "achr",
+    method: str | None = None,
     seed: int | None = None,
     thinning: int | None = None,
     warmup: int | None = None,
@@ -84,12 +89,12 @@ def random_sampling(
 
     Dispatches on ``method``:
 
-    * ``"achr"`` (default): Artificially Centered Hit-and-Run; near-uniform MCMC
+    * ``"achr"``: Artificially Centered Hit-and-Run; near-uniform MCMC
       sampling of the polytope interior (wraps :class:`cobra.sampling.ACHRSampler`).
     * ``"chrr"``: Coordinate Hit-and-Run with Rounding; near-uniform MCMC with
       maximum-volume-ellipsoid rounding, for better mixing on thin or ill-conditioned
       polytopes such as enzyme-constrained models.
-    * ``"crhmc"``: Constrained Riemannian Hamiltonian Monte Carlo (Kook et al. 2022), the
+    * ``"crhmc"`` (default): Constrained Riemannian Hamiltonian Monte Carlo (Kook et al. 2022), the
       algorithm of the PolytopeSampler package and of RAVEN's ``sampleCRHMC``. It adapts its steps
       to the shape of the polytope, works with the sparse stoichiometric matrix and stops when the
       estimated effective sample size reaches ``n_samples``, so the returned samples are close to
@@ -98,8 +103,8 @@ def random_sampling(
       (2010): each sample maximises a small random objective, returning a polytope
       vertex.
 
-    The ``"achr"``, ``"chrr"`` and ``"crhmc"`` methods draw the (near-)uniform interior distribution;
-    ``"random_objective"`` draws diverse vertices. The samples are conditioned on the
+    The ``"achr"``, ``"chrr"`` and ``"crhmc"`` methods draw the (near-)uniform interior
+    distribution; ``"random_objective"`` draws diverse vertices. The samples are conditioned on the
     constraints set on the model before the call (for example a biomass lower bound, measured
     fluxes, enzyme-usage bounds).
 
@@ -110,13 +115,20 @@ def random_sampling(
     n_samples:
         Number of flux vectors to return.
     method:
-        ``"achr"`` (default), ``"chrr"``, ``"crhmc"``, or ``"random_objective"``.
+        ``"crhmc"`` (default, was: ``"achr"``), ``"achr"``, ``"chrr"``, or ``"random_objective"``.
+        If no method is given and the solver library of ``"crhmc"`` cannot be provided (no library
+        for the platform, no network, downloads switched off with ``RAVEN_PYTHON_AUTOFETCH`` and
+        no cached files, or files that cannot be loaded), a
+        :class:`~raven_toolbox.analysis.crhmc.SamplingWarning` names the reason and ``"achr"``
+        runs. An explicit ``"crhmc"`` raises :class:`~raven_toolbox.analysis.crhmc.SamplingError`
+        then, and an explicit ``"achr"`` gives no warning.
     seed:
         Seed for reproducible chains and draws.
     thinning:
         ``achr`` and ``chrr``: Markov-chain steps between recorded samples (default 100).
         ``crhmc`` chooses its own thinning from the effective sample size and ignores this
-        argument (with a warning if it is given).
+        argument (with a warning if it is given, also when ``crhmc`` is the default method; add
+        ``method="achr"`` to keep the former behaviour of a call that sets it).
         On genome-scale models (>2000 reactions) consecutive samples remain strongly
         correlated at the default, and independent chains can disagree. Options for
         genome-scale analyses are increasing thinning substantially (≥1000), increasing
@@ -163,7 +175,21 @@ def random_sampling(
     """
     if n_samples <= 0:
         raise ValueError("n_samples must be positive.")
-    chosen = method.lower()
+    if method is None:
+        chosen = "crhmc"
+        reason = _crhmc_unavailable()
+        if reason is not None:
+            ignored = f" (the options {sorted(crhmc_options)} are ignored)" if crhmc_options else ""
+            warnings.warn(
+                f"random_sampling: the default method 'crhmc' is not available ({reason}); sampling with "
+                f"'achr'{ignored}. Give a method to choose one.",
+                SamplingWarning,
+                stacklevel=2,
+            )
+            chosen = "achr"
+            crhmc_options = {}
+    else:
+        chosen = method.lower()
     if crhmc_options and chosen != "crhmc":
         raise TypeError(
             f"Unexpected keyword argument(s) {sorted(crhmc_options)}; they are options of method='crhmc'."
@@ -208,6 +234,16 @@ def random_sampling(
     )
 
 
+def _crhmc_unavailable() -> str | None:
+    """The reason why the solver library of ``crhmc`` cannot be provided, or None if it can."""
+    try:
+        for lanes in (0, 4):
+            load_library(lanes)
+    except SolverNotAvailable as exc:
+        return str(exc)
+    return None
+
+
 def _random_sampling_crhmc(
     model: cobra.Model,
     n_samples: int,
@@ -224,6 +260,7 @@ def _random_sampling_crhmc(
         warnings.warn(
             f"random_sampling: {' and '.join(ignored)} {'is' if len(ignored) == 1 else 'are'} ignored by "
             "method='crhmc', which chooses its own thinning and tunes its step size during its own warm-up.",
+            SamplingWarning,
             stacklevel=3,
         )
     options = dict(options)
