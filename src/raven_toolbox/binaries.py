@@ -247,12 +247,13 @@ def _windows_process_alive(pid: int, kernel32=None) -> bool:
     import ctypes
 
     if kernel32 is None:
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        # WinDLL and get_last_error exist only in the Windows build of ctypes (a kernel32 replacement is used elsewhere)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
         kernel32.OpenProcess.restype = ctypes.c_void_p
     handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not handle:
         # a process of another user exists but cannot be opened; an invalid id (no such process) cannot be either
-        return ctypes.get_last_error() == _ERROR_ACCESS_DENIED
+        return ctypes.get_last_error() == _ERROR_ACCESS_DENIED  # type: ignore[attr-defined]
     try:
         code = ctypes.c_ulong()
         if not kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code)):
