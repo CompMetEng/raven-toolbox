@@ -226,7 +226,7 @@ def _solve_highs(model, s: MilpSettings) -> MilpResult:
         result.status, "error")
     if result.x is None:
         return MilpResult(status, None, {}, None, "highs", ignored)
-    values = {v.name: float(x) for v, x in zip(variables, result.x)}
+    values = {v.name: float(x) for v, x in zip(variables, result.x, strict=True)}
     objective = sign * float(result.fun) + offset
     gap = getattr(result, "mip_gap", None)
     return MilpResult(status, objective, values, None if gap is None else float(gap), "highs",
