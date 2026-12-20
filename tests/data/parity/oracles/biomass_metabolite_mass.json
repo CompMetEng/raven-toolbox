@@ -1,0 +1,36 @@
+{
+  "formula": {
+    "strategy": "mw",
+    "ids": [],
+    "masses": [],
+    "lipid": 0.026055889999999998
+  },
+  "given": {
+    "strategy": "mw",
+    "ids": [
+      "pc_c"
+    ],
+    "masses": 760,
+    "lipid": 0.03503155
+  },
+  "given_minus_water": {
+    "strategy": "mw_minus_water",
+    "ids": [
+      "pc_c",
+      "erg_c"
+    ],
+    "masses": [
+      760,
+      400
+    ],
+    "lipid": 0.03393895
+  },
+  "grams": {
+    "strategy": "grams",
+    "ids": [
+      "pc_c"
+    ],
+    "masses": 760,
+    "lipid": 0.07
+  }
+}
