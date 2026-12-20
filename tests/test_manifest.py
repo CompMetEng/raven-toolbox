@@ -123,3 +123,25 @@ def test_repo_manifests_are_valid(name):
     # Both must convert cleanly to the runtime registry shapes.
     manifest.to_data_registry(m)
     manifest.to_binary_registry(m)
+
+
+def test_repo_manifest_lists_the_solver_library_bundles():
+    reg = manifest.to_binary_registry(manifest.load_manifest(REPO_ROOT / "data" / "manifest.json"))
+    for name, platforms in (
+        ("polytopesolver", {"linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64"}),
+        ("polytopesolver-openmp", {"linux-x86_64"}),
+    ):
+        bundle = reg[name]
+        assert bundle["version"] == "v1"
+        assert bundle["provides"] == ["libpolytopesolver0", "libpolytopesolver1", "libpolytopesolver4"]
+        assert set(bundle["platforms"]) == platforms
+        for key, entry in bundle["platforms"].items():
+            assert entry["url"] == (
+                f"https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesolver-v1/{name}-v1-{key}.zip"
+            )
+            assert len(entry["sha256"]) == 64
+
+
+def test_baked_binary_registry_matches_the_repo_manifest():
+    expected = manifest.to_binary_registry(manifest.load_manifest(REPO_ROOT / "data" / "manifest.json"))
+    assert binaries._REGISTRY == expected

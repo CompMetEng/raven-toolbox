@@ -66,7 +66,7 @@
           "type": "array",
           "items": { "type": "string" },
           "minItems": 1,
-          "description": "Executable names this bundle provides, e.g. ['blastp', 'makeblastdb']."
+          "description": "Executable names this bundle provides, e.g. ['blastp', 'makeblastdb']; for a bundle of shared libraries (raven_toolbox.binaries.ensure_bundle) the file name stems, e.g. ['libpolytopesolver4']."
         },
         "description": { "type": "string" },
         "license": { "type": "string", "description": "Upstream tool license (e.g. DIAMOND is GPL-3.0-only — ship its license text alongside the ZIP)." },

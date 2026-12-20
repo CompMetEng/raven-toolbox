@@ -363,7 +363,7 @@ def test_a_folder_with_only_sse_files_counts_as_a_bundle(tmp_path, monkeypatch):
 
 def test_versions_of_bundles_are_compared_as_numbers():
     assert sorted(["1.10", "1.9", "1.2"], key=ps._version_key) == ["1.2", "1.9", "1.10"]
-    assert sorted(["f85505c-py10", "f85505c-py2"], key=ps._version_key) == ["f85505c-py2", "f85505c-py10"]
+    assert sorted(["v10", "v2", "v1"], key=ps._version_key) == ["v1", "v2", "v10"]
 
 
 @requires_solver

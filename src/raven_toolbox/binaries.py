@@ -88,6 +88,38 @@ _REGISTRY: dict = {
             },
         },
     },
+    "polytopesolver": {
+        "version": "v1",
+        "provides": ["libpolytopesolver0", "libpolytopesolver1", "libpolytopesolver4"],
+        "platforms": {
+            "linux-x86_64": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesolver-v1/polytopesolver-v1-linux-x86_64.zip",
+                "sha256": "380d8bd50269a54c076f29f138031532ac49fc6073a2bfbf5e96349fd2f17880",
+            },
+            "macos-arm64": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesolver-v1/polytopesolver-v1-macos-arm64.zip",
+                "sha256": "0990d0961d4cd4c55eb970c6b5c7679cb2e3d700d196080d1f76050b0279297a",
+            },
+            "macos-x86_64": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesolver-v1/polytopesolver-v1-macos-x86_64.zip",
+                "sha256": "8d6ec624306003fc3bd6899e9bae71f1befbfbf96980808a6072e8b2caddff5a",
+            },
+            "windows-x86_64": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesolver-v1/polytopesolver-v1-windows-x86_64.zip",
+                "sha256": "cec5287102de66ff5fdb49a1f9453206ce1f57a37a3444c61838e516a28be8b8",
+            },
+        },
+    },
+    "polytopesolver-openmp": {
+        "version": "v1",
+        "provides": ["libpolytopesolver0", "libpolytopesolver1", "libpolytopesolver4"],
+        "platforms": {
+            "linux-x86_64": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesolver-v1/polytopesolver-openmp-v1-linux-x86_64.zip",
+                "sha256": "06ed5d4ffeacb04cd301dbb9b8fc8bff7b5c636a80937447573048f988cc9034",
+            },
+        },
+    },
 }
 
 # Environment variable overrides per executable.
