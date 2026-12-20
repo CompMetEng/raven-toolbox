@@ -622,6 +622,24 @@ def test_the_flux_variability_time_does_not_contain_the_range_checks():
 
 
 @requires_solver
+def test_the_range_check_programs_use_the_scaled_objective(monkeypatch):
+    work = _work_copy(parallel_model())
+    fva = crhmc_module._Fva(work, False)
+    seen = []
+    original = fva._set_coefficients
+    monkeypatch.setattr(fva, "_set_coefficients", lambda c: (seen.append(dict(c)), original(c))[1])
+    with fva.session(np.array([0.0, 0, 0, 0]), np.array([5.0, 5, 5, 10]), [0, 1]) as solve_end:
+        solve_end(0, 1)
+        solve_end(1, -1)
+    assert seen[0] == {0: crhmc_module._OBJECTIVE_SCALE}
+    assert seen[2] == {1: -crhmc_module._OBJECTIVE_SCALE}
+    fb = fva.ranges()
+    idx = np.array([0, 1])
+    loss = crhmc_module._range_loss(fva, np.zeros(4), np.array([5.0, 5, 5, 10]), idx, fb[idx], np.full(2, 1e-6), False)
+    assert np.all(loss <= 1e-6)
+
+
+@requires_solver
 def test_an_error_of_the_flux_variability_stage_is_a_sampling_error_and_a_memory_error_is_not(monkeypatch):
     def broken(*a, **k):
         raise KeyError("r_0001")

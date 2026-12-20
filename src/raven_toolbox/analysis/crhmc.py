@@ -360,7 +360,8 @@ class _Fva:
     def session(self, lb, ub, idx):
         """Bounds ``lb``, ``ub`` on the model and a function ``solve_end(j, sgn)`` that maximises (``sgn`` 1) or
         minimises (``sgn`` -1) the flux of reaction ``j`` and returns the fluxes of the reactions ``idx``
-        (``None`` if the program fails). The programs start from the previous basis."""
+        (``None`` if the program fails). The programs start from the previous basis. The objective coefficient is
+        ``sgn`` times ``_OBJECTIVE_SCALE``, as in :meth:`ranges`."""
         model = self.model
         solver = model.solver
         idx = np.asarray(idx, dtype=int)
@@ -368,7 +369,7 @@ class _Fva:
         rev = [self._rev[int(i)].name for i in idx]
 
         def solve_end(j: int, sgn: int):
-            self._set_coefficients({j: float(sgn)})
+            self._set_coefficients({j: float(sgn) * _OBJECTIVE_SCALE})
             try:
                 if solver.optimize() != "optimal":
                     return None
