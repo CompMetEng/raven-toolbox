@@ -1,4 +1,4 @@
-"""Tests for compare_fluxes (analysis/compare_fluxes.py, compareFluxes port)."""
+"""Tests for compare_fluxes (analysis/flux_comparison.py, compareFluxes port)."""
 import cobra
 import numpy as np
 import pandas as pd

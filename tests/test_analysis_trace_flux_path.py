@@ -1,4 +1,4 @@
-"""Tests for the highest-flux-fraction path search (analysis/trace_flux_path.py,
+"""Tests for the highest-flux-fraction path search (analysis/flux_path.py,
 traceFluxPath port)."""
 import cobra
 import pandas as pd
