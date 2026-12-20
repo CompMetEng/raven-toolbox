@@ -23,6 +23,9 @@
 * `solve_milp(model, settings=None, backend=None)` applies the solver-neutral `MilpSettings` and returns a `MilpResult`.
 * The backend follows the optlang interface (`gurobi`, `glpk`, `highs`); `backend="highs"` solves a model on any interface with `scipy.optimize.milp`.
 * `default_backend(model)` returns the backend name of a model.
+* `run_ftinit` and `ftinit` take `backend` and solve every MILP through `solve_milp`; `backend="highs"` solves the ftINIT MILP with HiGHS on a model of any interface.
+* `FtInitResult.status` reads `feasible` for a solution that optlang reports as `suboptimal` (was: `suboptimal`).
+* The `mip_gap_abs` estimate sets the gap of the final solve on every backend that applies `mip_gap` (was: Gurobi only).
 
 ### Lipids
 * New: the `lipids` package converts a model between the pooled lipid formulation and the SLIME formulation with `slimer`, `unslimer` and `set_lipid_composition`.
