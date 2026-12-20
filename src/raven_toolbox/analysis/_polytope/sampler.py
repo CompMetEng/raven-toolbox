@@ -27,6 +27,7 @@ from typing import Any
 
 import numpy as np
 
+from raven_toolbox import binaries
 from raven_toolbox.analysis._polytope.barrier import WeightedTwoSidedBarrier
 from raven_toolbox.analysis._polytope.diagnostics import effective_sample_size, nanmax, nanmin, rhat
 from raven_toolbox.analysis._polytope.hamiltonian import Hamiltonian, implicit_midpoint
@@ -639,12 +640,7 @@ def _remove_stale_blobs(max_age: float = 86400.0) -> None:
         m = pattern.match(entry.name)
         if m is None:
             continue
-        try:
-            os.kill(int(m.group(1)), 0)
-            continue  # the process is alive
-        except ProcessLookupError:
-            pass
-        except OSError:
+        if binaries.process_alive(int(m.group(1))):
             continue
         try:
             if time.time() - entry.stat().st_mtime > max_age:

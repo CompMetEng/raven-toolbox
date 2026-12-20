@@ -433,3 +433,61 @@ def test_ensure_bundle_uses_the_provides_list_of_the_platform(tmp_path, monkeypa
     reg["polytopesolver"]["platforms"][key]["provides"] = ["libpolytopesolver4"]
     folder = binaries.ensure_bundle("polytopesolver", registry=reg)
     assert (folder / "libpolytopesolver4.so").is_file()
+
+
+def test_process_alive_tells_a_running_process_from_an_ended_one():
+    import subprocess
+    import sys
+
+    assert binaries.process_alive(os.getpid())
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    assert not binaries.process_alive(proc.pid)
+
+
+class _FakeKernel32:
+    """The three functions of the Windows API that the process test uses."""
+
+    def __init__(self, handle, exit_code=0, exit_code_ok=True):
+        self.handle, self.exit_code, self.exit_code_ok = handle, exit_code, exit_code_ok
+        self.closed = []
+        self.opened_with = None
+
+    def OpenProcess(self, access, inherit, pid):  # noqa: N802
+        self.opened_with = (access, inherit, pid)
+        return self.handle
+
+    def GetExitCodeProcess(self, handle, ref):  # noqa: N802
+        ref._obj.value = self.exit_code
+        return self.exit_code_ok
+
+    def CloseHandle(self, handle):  # noqa: N802
+        self.closed.append(handle)
+
+
+def test_windows_process_test_reads_the_exit_code_and_does_not_signal(monkeypatch):
+    import ctypes
+
+    alive = _FakeKernel32(handle=1234, exit_code=259)
+    assert binaries._windows_process_alive(42, alive)
+    assert alive.opened_with == (0x1000, False, 42)  # query rights only, no right to end the process
+    assert len(alive.closed) == 1
+    ended = _FakeKernel32(handle=1234, exit_code=0)
+    assert not binaries._windows_process_alive(42, ended)
+    assert len(ended.closed) == 1
+    unreadable = _FakeKernel32(handle=1234, exit_code_ok=False)
+    assert binaries._windows_process_alive(42, unreadable)
+    # no handle: access denied means that the process exists, an invalid id (87) that it does not
+    gone = _FakeKernel32(handle=None)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 87, raising=False)
+    assert not binaries._windows_process_alive(42, gone)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
+    assert binaries._windows_process_alive(42, gone)
+
+
+def test_process_alive_does_not_use_os_kill_on_windows(monkeypatch):
+    calls = []
+    monkeypatch.setattr(binaries, "_is_windows", lambda: True)
+    monkeypatch.setattr(binaries, "_windows_process_alive", lambda pid: calls.append(pid) or True)
+    monkeypatch.setattr(binaries.os, "kill", lambda *a: pytest.fail("os.kill ends a process on Windows"))
+    assert binaries.process_alive(7) and calls == [7]

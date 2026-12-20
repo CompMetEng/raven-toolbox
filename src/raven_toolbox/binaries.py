@@ -232,7 +232,44 @@ def _make_executable(path: Path) -> None:
     path.chmod(mode | ((mode & 0o444) >> 2))
 
 
-def _process_alive(pid: int) -> bool:
+_ERROR_ACCESS_DENIED = 5
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_STILL_ACTIVE = 259
+
+
+def _windows_process_alive(pid: int, kernel32=None) -> bool:
+    """Whether the process exists on Windows, from its exit code.
+
+    ``os.kill(pid, 0)`` cannot be used there: Windows ends the process with exit code 0 instead of only
+    testing it, and it raises ``OSError`` rather than ``ProcessLookupError`` for a process that is gone.
+    ``kernel32`` is the library of the Windows API (a replacement can be passed for tests).
+    """
+    import ctypes
+
+    if kernel32 is None:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        # a process of another user exists but cannot be opened; an invalid id (no such process) cannot be either
+        return ctypes.get_last_error() == _ERROR_ACCESS_DENIED
+    try:
+        code = ctypes.c_ulong()
+        if not kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code)):
+            return True
+        return code.value == _STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def process_alive(pid: int) -> bool:
+    """Whether a process with this id exists (a process that cannot be inspected counts as alive)."""
+    if _is_windows():
+        return _windows_process_alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -254,7 +291,7 @@ def _remove_stale(dest_dir: Path, max_age: float = 86400.0) -> None:
         return
     for entry in entries:
         m = pattern.match(entry.name)
-        if m is None or _process_alive(int(m.group(1))):
+        if m is None or process_alive(int(m.group(1))):
             continue
         try:
             if time.time() - entry.stat().st_mtime > max_age:

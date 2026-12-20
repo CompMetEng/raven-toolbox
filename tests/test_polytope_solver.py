@@ -6,6 +6,7 @@ bundle ZIP files or with the unpacked ``serial`` and ``openmp`` folders; without
 ``make_reference.m`` in the toolbox-assets repository); the binding is compared with it.
 """
 import os
+import platform
 import shutil
 import signal
 import subprocess
@@ -124,7 +125,11 @@ def test_double_lanes_differ_from_double_double_when_ill_conditioned(reference):
     """Negative control of the comparison: solving the ill-conditioned lanes of case 2 in double precision
     only (no recomputation) gives a different answer than the double-double result."""
     folder = ps.solver_folder("serial")
-    lib = ps.Library(folder / ps.library_name(4, sse=True))
+    # the SSE file has plain lanes; the Apple silicon bundle has only plain lanes, in the file without SSE
+    name = ps.library_name(4, sse=True)
+    if not (folder / name).is_file():
+        name = ps.library_name(4)
+    lib = ps.Library(folder / name)
     pre = "v4_c2_"
     a = sp.csc_matrix(reference[pre + "A"])
     w = _lanes(reference[pre + "w_1"], 4)
@@ -219,7 +224,11 @@ def test_serial_build_has_no_threads():
 def test_the_library_file_follows_the_processor():
     lib = ps.load_library(4, "serial")
     features = lib.cpu_features()
-    if ps.library_name(4, sse=True) in {Path(lib.path).name}:
+    if platform.machine().lower() in ("arm64", "aarch64"):
+        # no AVX2 or SSE files on ARM: one file with plain lanes, and the detection reports no x86 features
+        assert Path(lib.path).name == ps.library_name(4)
+        assert not lib.supports_avx2() and not any(features.values())
+    elif ps.library_name(4, sse=True) in {Path(lib.path).name}:
         assert not lib.supports_avx2()
     else:
         assert lib.supports_avx2() and features["AVX2"] and features["FMA"]
@@ -237,14 +246,33 @@ def test_a_missing_accuracy_estimate_for_finite_weights_is_a_numerical_failure(m
     assert np.all(np.isfinite(solver.decompose(w)))
     real = solver._call
 
-    # weights that are not finite are a rejected lane, not an error
+    # weights that are not finite are a rejected lane, not an error. The AVX2 lanes give NaN for such a lane; the
+    # plain lanes (SSE files, Apple silicon) clip the pivot of a NaN to the same value as one that is not positive
+    # and give a finite estimate (0 for lane 0), so only the AVX2 files are checked for the NaN.
     bad = w.copy()
     bad[0, 0] = np.nan
-    assert not np.all(np.isfinite(solver.decompose(bad)))
+    acc_bad = solver.decompose(bad)
+    assert np.all(np.isfinite(acc_bad[1:]))
+    if lib.cpu_features()["AVX2"] and "SSE" not in Path(lib.path).name:
+        assert np.isnan(acc_bad[0])
     # finite weights without an estimate raise
     monkeypatch.setattr(solver, "_call", lambda name, *args: (real(name, *args), _force_nan(args) if name == "decompose" else None))
     with pytest.raises(PolytopeNumerical, match="accuracy estimate"):
         solver.decompose(w)
+
+
+@requires_solver
+def test_plain_lanes_do_not_raise_for_weights_that_are_not_finite():
+    """The files with plain lanes (SSE on x86, the only file on Apple silicon) give a finite estimate for a lane with
+    a NaN weight; the lane is rejected by the step, not by the estimate."""
+    folder = ps.solver_folder("serial")
+    path = folder / ps.library_name(4, sse=True)
+    if not path.is_file():
+        pytest.skip("no SSE file in this bundle (the plain lanes are the main file)")
+    solver = ps.Solver(ps.Library(path), sp.csr_matrix(np.array([[1.0, 1.0, 0.0], [0.0, 1.0, 1.0]])), 1)
+    w = np.ones((4, 3))
+    w[0, 0] = np.nan
+    assert np.all(np.isfinite(solver.decompose(w)))
 
 
 def _force_nan(args):
