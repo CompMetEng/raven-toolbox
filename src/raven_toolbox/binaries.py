@@ -317,7 +317,8 @@ def ensure_bundle(bundle_name: str, *, registry: dict | None = None) -> Path:
 
     A bundle whose ``provides`` entries are file name stems (``libpolytopesolver4`` for the
     files ``libpolytopesolver4.so`` and ``libpolytopesolver4SSE.so``) is complete when the folder holds a file for
-    every stem. The bundle is downloaded, verified and cached like a bundle of executables
+    every stem; a platform entry can have its own ``provides`` list, which replaces the one of the bundle for that
+    platform. The bundle is downloaded, verified and cached like a bundle of executables
     (:func:`ensure_binary`).
 
     Raises
@@ -336,16 +337,16 @@ def ensure_bundle(bundle_name: str, *, registry: dict | None = None) -> Path:
         raise FileNotFoundError(f"No bundle {bundle_name!r} for platform {key!r}.")
     dest_dir = _cache_dir() / f"{bundle_name}-{bundle['version']}-{key}"
 
+    provides = entry.get("provides", bundle.get("provides", []))
+
     def _complete() -> bool:
-        return dest_dir.is_dir() and all(
-            any(dest_dir.glob(stem + "*")) for stem in bundle.get("provides", [])
-        )
+        return dest_dir.is_dir() and all(any(dest_dir.glob(stem + "*")) for stem in provides)
 
     if not _complete():
         _download_and_extract(entry, dest_dir, f"{bundle_name!r} ({key})", _complete)
         if not _complete():
             raise FileNotFoundError(
-                f"The extracted bundle at {dest_dir} lacks files for {bundle.get('provides')}."
+                f"The extracted bundle at {dest_dir} lacks files for {provides}."
             )
     return dest_dir
 

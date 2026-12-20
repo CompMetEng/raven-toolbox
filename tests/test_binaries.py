@@ -418,3 +418,18 @@ def test_stale_temporary_and_aside_folders_are_removed_by_pid_and_age(tmp_path, 
     binaries.ensure_bundle("polytopesolver", registry=reg)
     assert not made["dead_old_tmp"].exists() and not made["dead_old_aside"].exists()
     assert made["dead_young"].exists() and made["alive_old"].exists()
+
+
+def test_ensure_bundle_uses_the_provides_list_of_the_platform(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    archive = tmp_path / "b.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("libpolytopesolver4.so", b"x")
+    reg = _registry(archive.as_uri(), binaries._sha256(archive))
+    key = binaries.platform_key()
+    reg["polytopesolver"]["provides"] = ["libpolytopesolver4", "cpuInfo"]
+    with pytest.raises(FileNotFoundError, match="lacks files"):
+        binaries.ensure_bundle("polytopesolver", registry=reg)
+    reg["polytopesolver"]["platforms"][key]["provides"] = ["libpolytopesolver4"]
+    folder = binaries.ensure_bundle("polytopesolver", registry=reg)
+    assert (folder / "libpolytopesolver4.so").is_file()

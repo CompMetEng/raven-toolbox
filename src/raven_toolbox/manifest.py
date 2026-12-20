@@ -84,7 +84,11 @@ def to_binary_registry(manifest: dict) -> dict:
             "version": spec["version"],
             "provides": list(spec["provides"]),
             "platforms": {
-                key: {"url": f["url"], "sha256": f["sha256"]}
+                key: {
+                    "url": f["url"],
+                    "sha256": f["sha256"],
+                    **({"provides": list(f["provides"])} if "provides" in f else {}),
+                }
                 for key, f in spec["platforms"].items()
             },
         }
