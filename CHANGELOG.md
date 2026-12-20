@@ -21,6 +21,10 @@
 * `solve_milp(model, settings=None, backend=None)` applies the solver-neutral `MilpSettings` (`time_limit`, `mip_gap`, `mip_gap_abs`, `threads`, `seed`, `feasibility_tol`, `optimality_tol`, `int_feasibility_tol`, `presolve`) and returns a `MilpResult` with the status (`optimal`, `feasible`, `time_limit`, `infeasible`, `unbounded` or `error`), the objective, the value of every variable, the MIP gap and the names of the settings that the backend did not apply.
 * The backend follows the optlang interface of the model: `gurobi` for gurobi, `glpk` for glpk and glpk_exact, `highs` for scipy. `backend="highs"` solves a model on any interface with `scipy.optimize.milp` (HiGHS), which also solves models with integer variables that the scipy interface of optlang rejects. The highs backend applies `time_limit`, `mip_gap` and `presolve`, and leaves the model unchanged.
 * `default_backend(model)` returns the backend name and raises `ValueError` for an interface without a backend.
+* `run_ftinit`, `ftinit` and the step solver take `backend` (default: the backend of the model's optlang interface). Every MILP solve of ftINIT (estimate, final and the `resolve_ties` phases) runs through `solve_milp`, so `backend="highs"` solves the ftINIT MILP with HiGHS on a model of any interface.
+* ftINIT applies `seed`, `threads`, `feas_tol`, `opt_tol` and `int_feas_tol` with the gurobi backend only, `mip_gap` and `presolve` with the gurobi and highs backends, and `time_limit` with every backend.
+* `FtInitResult.status` is the status of `MilpResult`: a solution that optlang reports as `suboptimal` has the status `feasible` (was: `suboptimal`).
+* The estimate solve of `mip_gap_abs` sets the relative gap `max(mip_gap, mip_gap_abs/|objective|)` of the final solve on every backend that applies `mip_gap` (was: on Gurobi only).
 
 ### Lipids
 

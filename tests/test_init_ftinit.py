@@ -312,19 +312,21 @@ def test_resolve_ties_without_pin_fluxes_skips_the_flux_phases(monkeypatch):
 
 
 def _no_solution_in(monkeypatch, constraint_prefix):
-    """Make ``_has_solution`` report no solution while ``opt`` holds a constraint whose name
-    starts with ``constraint_prefix``, so the phase that adds it finds nothing."""
+    """Make a solve return no solution while the model holds a constraint whose name starts
+    with ``constraint_prefix``, so the phase that adds it finds nothing."""
+    import dataclasses
     import importlib
 
     ftinit_mod = importlib.import_module("raven_toolbox.init.ftinit")
-    real = ftinit_mod._has_solution
+    real = ftinit_mod.solve_milp
 
-    def has_solution(opt):
+    def solve(opt, settings, **kwargs):
+        res = real(opt, settings, **kwargs)
         if any(c.name.startswith(constraint_prefix) for c in opt.constraints):
-            return False
-        return real(opt)
+            return dataclasses.replace(res, values={}, objective=None)
+        return res
 
-    monkeypatch.setattr(ftinit_mod, "_has_solution", has_solution)
+    monkeypatch.setattr(ftinit_mod, "solve_milp", solve)
 
 
 def test_resolve_ties_warns_when_the_minimal_flux_phase_finds_nothing(monkeypatch):
@@ -435,17 +437,18 @@ def test_unproven_tie_break_warns():
         def optimize(self):
             return self.status
 
+    from raven_toolbox.utils.milp import MilpResult
+
+    def solve(**settings):
+        return MilpResult("time_limit", 0.0, {"ind_R1": 0.0}, None, "gurobi")
+
     ind = interface.Variable("ind_R1", lb=0, ub=1)
     stub = _Stub()
-    monkey = ftinit_mod._has_solution
-    ftinit_mod._has_solution = lambda opt: True
-    try:
-        with pytest.warns(UserWarning, match="tie resolution did not converge"):
-            ok = ftinit_mod._resolve_ties(stub, interface, interface.Variable("objx"),
-                                          {"R1": (ind, -1.0)}, -1.0, 1.0, str)
-    finally:
-        ftinit_mod._has_solution = monkey
-    assert ok  # the incumbent is still adopted, just no longer silently
+    with pytest.warns(UserWarning, match="tie resolution did not converge"):
+        res = ftinit_mod._resolve_ties(stub, interface, interface.Variable("objx"),
+                                       {"R1": (ind, -1.0)}, -1.0, 1.0, str, solve,
+                                       solve())
+    assert res is not None  # the incumbent is still adopted, just no longer silently
 
 
 # --------------------------------------------------------------------------- #
@@ -642,3 +645,46 @@ def test_each_scored_reaction_class_uses_its_own_big_m(monkeypatch, cap, metabol
     run_ftinit(model, {"PR": 1.0, "NI": -1.0, "NIs": -1.0, "NR": -1.0, "NRo": -1.0},
                metabolomics=metabolomics, **kw)
     assert seen == pytest.approx(expected)
+
+
+# --------------------------------------------------------------------------- #
+# backend="highs": the MILP is built on the model's own interface and solved by HiGHS.
+
+def test_highs_backend_solves_the_score_optimum_on_any_interface():
+    """The backend gives the Gurobi-or-GLPK on-set and objective of the default backend."""
+    m = _degenerate_model()
+    m.solver = "glpk"
+    with pytest.warns(UserWarning, match="with GLPK"):
+        default = run_ftinit(m, {"R1": -1.0, "R2": -1.0}, essential_rxns=["E"])
+    res = run_ftinit(m, {"R1": -1.0, "R2": -1.0}, essential_rxns=["E"], backend="highs")
+    assert res.status == "optimal"
+    assert res.objective == pytest.approx(default.objective, abs=1e-6)
+    assert len({"R1", "R2"} & set(res.kept_reactions)) == 1
+
+
+def test_highs_backend_resolves_ties_and_pins_fluxes():
+    """The tie-break phases 2a to 2d run on HiGHS and give the result of the other backends."""
+    res = run_ftinit(_degenerate_model(), {"R1": -1.0, "R2": -1.0}, essential_rxns=["E"],
+                     resolve_ties=True, backend="highs")
+    assert "R1" in res.kept_reactions and "R2" not in res.kept_reactions
+    assert res.objective == pytest.approx(-1.0, abs=1e-6)
+    res = run_ftinit(_direction_model(), {"R2": -1.0, "R3": 1.0}, essential_rxns=["E"],
+                     resolve_ties=True, backend="highs")
+    assert "R3" in res.on_reactions and "R2" not in res.kept_reactions
+    assert res.fluxes["R3"] == pytest.approx(-0.1, abs=1e-6)
+    res = run_ftinit(_two_route_model(), {"N": -1.0}, essential_rxns=["E"],
+                     resolve_ties=True, backend="highs")
+    assert (res.fluxes["R1"], res.fluxes["R2"]) == pytest.approx((0.0, -0.1), abs=1e-6)
+
+
+def test_highs_backend_applies_the_estimate_gap():
+    """With mip_gap_abs, the estimate solve and the final solve both run on HiGHS."""
+    res = run_ftinit(_degenerate_model(), {"R1": -1.0, "R2": -1.0}, essential_rxns=["E"],
+                     mip_gap_abs=0.5, time_limit=60, backend="highs")
+    assert res.status == "optimal"
+    assert res.achieved_gap is not None
+
+
+def test_unknown_backend_raises():
+    with pytest.raises(ValueError, match="unknown MILP backend"):
+        run_ftinit(_degenerate_model(), {"R1": -1.0}, essential_rxns=["E"], backend="cplex")
