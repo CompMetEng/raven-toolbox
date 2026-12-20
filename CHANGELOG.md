@@ -16,35 +16,34 @@
 * The sampler raises `PolytopeNumerical` (which starts the fallback) when the factorisation gives no finite accuracy estimate for finite weights. The presolve of the polytope orders the rows with the AMD order after every change and takes the best of five nested-dissection orders and the AMD order only for the last order, which shortens the preparation (yeast-GEM 8.4 to 3.4 s, ecYeastGEM 16.6 to 12.1 s) and can change the cost of the final factorisation by a few percent either way.
 
 ### Solvers
-
-* New: `utils.milp` solves the LP or MILP of an optlang model with the backend of its solver, as RAVEN's `optimizeProb` does for MATLAB.
-* `solve_milp(model, settings=None, backend=None)` applies the solver-neutral `MilpSettings` (`time_limit`, `mip_gap`, `mip_gap_abs`, `threads`, `seed`, `feasibility_tol`, `optimality_tol`, `int_feasibility_tol`, `presolve`) and returns a `MilpResult` with the status (`optimal`, `feasible`, `time_limit`, `infeasible`, `unbounded` or `error`), the objective, the value of every variable, the MIP gap and the names of the settings that the backend did not apply.
-* The backend follows the optlang interface of the model: `gurobi` for gurobi, `glpk` for glpk and glpk_exact, `highs` for scipy. `backend="highs"` solves a model on any interface with `scipy.optimize.milp` (HiGHS), which also solves models with integer variables that the scipy interface of optlang rejects. The highs backend applies `time_limit`, `mip_gap` and `presolve`, and leaves the model unchanged.
-* `default_backend(model)` returns the backend name and raises `ValueError` for an interface without a backend.
+* New: `utils.milp` solves the LP or MILP of an optlang model with the backend of its solver, as RAVEN's `optimizeProb`.
+* `solve_milp(model, settings=None, backend=None)` applies the solver-neutral `MilpSettings` and returns a `MilpResult`.
+* The backend follows the optlang interface (`gurobi`, `glpk`, `highs`); `backend="highs"` solves a model on any interface with `scipy.optimize.milp`.
+* `default_backend(model)` returns the backend name of a model.
 
 ### Lipids
-
-* The new `lipids` package converts a model between the pooled lipid formulation (one metabolite per lipid class, with R groups for the acyl chains) and the SLIME formulation (one metabolite per chain combination). `slimer(model, config, condition)` builds the SLIME model from a pooled model and a lipid config, `set_lipid_composition(model, config, condition)` sets the lipid composition of the pooled model from the class and chain abundances of a condition, and `unslimer(model, profile)` converts a SLIME model into a pooled model and returns the config. The config is a `lipids:` section of a `config.yml` and the TSV tables beside it (`read_config`, `write_config`); the names `unslimer` reads in the SLIME model are an `UnslimerProfile` in the `lipid_conversion:` section (`read_profile`, `write_profile`). Chain-specific reactions are found by balancing the acyl chains of each reaction; reactions that the balance leaves ambiguous are listed in `exceptions.tsv`, and `slimer` stops with an `AmbiguousExpansion` error for any other (`ambiguity="first"` takes the first). `validate_config(model, config)` lists the ids of a config that do not fit a pooled model: a created id that is already in the model, or a referenced id that is not. The coefficients of the split reactions use the atomic masses of the biomass functions. The rows of `reactions.tsv` have a `participants` column with the chain configuration of every class and pool participant, which `unslimer` writes and `slimer` uses to give each expansion its row, so that the order of the rows no longer decides which expansion gets which id, name and gene rule (tables without the column are read as before, rows going to the expansions of their key in the order of the table). `unslimer` also reads the names `(16:0;18:1)` that `slimer` gives to an expansion without a row. Expansions without a row that share a chain key get a numbered suffix ranked by their participants, so `slimer` with `ambiguity="first"` always returns a model with unique reaction ids. `unslimer` is meant to be run once: converting its result back with `slimer` reproduces the SLIME model only where the chain balance and the exceptions decide every expansion, and a SLIME model with indistinguishable reactions that no exception covers stops with an error that lists them. `unslimer` also takes a class or pool metabolite that `slimer` left in place for a skipped reaction as the metabolite of its compartment, so a partly expanded model converts without duplicates. `slimer` reports how far the chains supplied by the chain abundances are from the chains the class abundances need, and warns when they differ by more than 0.5 % (the SLIME model grows only when they agree within a few tenths of a percent); `chain_balance` returns both numbers, and `balance_chain_abundance` scales the chain abundances of a condition by one factor to the chains the classes need (the chain distribution stays as measured).
+* New: the `lipids` package converts a model between the pooled lipid formulation and the SLIME formulation with `slimer`, `unslimer` and `set_lipid_composition`.
+* The lipid config is a `lipids:` section of `config.yml` with TSV tables (`read_config`, `write_config`, `validate_config`); `unslimer` takes names from an `UnslimerProfile` (`read_profile`, `write_profile`).
+* `slimer` expands chain-specific reactions by their chain balance; `exceptions.tsv` and `ambiguity="first"` settle the ambiguous ones.
+* `chain_balance` and `balance_chain_abundance` compare and scale chain abundances to class abundances; `slimer` warns when they differ.
+* The `participants` column of `reactions.tsv` gives each expansion its row (was: the row order decided which expansion got which id, name and gene rule).
 
 ### Biomass
-
-* `BiomassComponent` has the optional fields `metabolite_name` (the name of the metabolite its pseudoreaction produces, if it is not the component name) and `scale_with` (`LinkedPseudoreaction` entries that `rescale_pseudoreaction`, and so `scale_biomass`, rescale by the same factor but that do not count in the mass fractions, such as the lipid chain next to the lipid backbone).
-* `BiomassConfig` has the optional field `metabolite_mass` (molar mass in g/mol by metabolite id). `sum_biomass`, and so `scale_biomass`, use it instead of the mass from the formula, for metabolites such as a lipid class with R groups, whose formula gives no mass.
+* `BiomassComponent` has the optional fields `metabolite_name` and `scale_with` (`LinkedPseudoreaction` entries rescaled with the component).
+* `BiomassConfig` has the optional field `metabolite_mass`, used by `sum_biomass` and `scale_biomass` instead of the mass from the formula.
 
 ### Annotation
-
-* `add_sbo_terms` also assigns SBO:0000243 (gene) to the genes. Existing gene SBO terms are kept. Pass `assign_genes=False` to leave the genes as they are.
+* `add_sbo_terms` also assigns SBO:0000243 (gene) to the genes; `assign_genes=False` turns it off.
 
 ### Breaking changes
-
 * `random_sampling` uses the method `"crhmc"` if no `method` is given (was: `"achr"`). If the solver library cannot be provided (no library for the platform, no network, downloads switched off with `RAVEN_PYTHON_AUTOFETCH` and no cached files, or files that cannot be loaded), it warns (`SamplingWarning`) with the reason and runs `"achr"`; an explicit `method="crhmc"` raises `SamplingError` then, and an explicit `method="achr"` gives no warning. `thinning` and `warmup` are not used by `"crhmc"`, so a call that sets them without a method now warns that they are ignored (when `"achr"` runs as the fallback they are used as before); add `method="achr"` to keep the former behaviour. As in RAVEN's `randomSampling`.
-* The modules `raven_toolbox.analysis.fseof`, `raven_toolbox.analysis.compare_fluxes` and `raven_toolbox.analysis.trace_flux_path` are renamed `flux_scanning`, `flux_comparison` and `flux_path`, so that no module of `raven_toolbox.analysis` has the name of a function in it (`from raven_toolbox.analysis import fseof` gave the function, `import raven_toolbox.analysis.fseof` the module). The names `analysis.fseof`, `analysis.compare_fluxes` and `analysis.trace_flux_path` stay the functions; imports of the old module paths (`from raven_toolbox.analysis.fseof import FSEOFResult`) stop working and are replaced by `from raven_toolbox.analysis import FSEOFResult` or the new module path. The names of `raven_toolbox.analysis` are loaded when first used, so that importing the package takes 0.08 s instead of 2 s and does not import cobra.
-* `annotation.load_delta_g` and `annotation.save_delta_g` are the new names of `load_delta_g_csv` and `save_delta_g_csv`, after RAVEN's `loadDeltaG` and `saveDeltaG`, and the old names are removed. The files are tab-delimited by default, with the header `id`, `deltaG`; a file with the extension `.csv` is comma-delimited, and `sep` sets any other delimiter.
+* The modules `analysis.fseof`, `analysis.compare_fluxes` and `analysis.trace_flux_path` are renamed `flux_scanning`, `flux_comparison` and `flux_path` (the names in `analysis` stay the functions).
+* The names of `raven_toolbox.analysis` are loaded when first used (was: at import).
+* `annotation.load_delta_g` and `annotation.save_delta_g` replace `load_delta_g_csv` and `save_delta_g_csv`, after RAVEN's `loadDeltaG` and `saveDeltaG`; files are tab-delimited by default (was: comma-delimited).
 
 ### Model I/O
-
-* The SBML file of `export_for_git` lists the members of each group in the order of the reactions, as RAVEN's `exportModel` does (was: in an order that changed from one Python process to the next, because cobra keeps the members of a group in a set).
-* The SBML file of `export_for_git` lists the annotations of each metabolite, reaction and gene with `ec-code` first and the other keys sorted, as RAVEN's `exportModel` does for a model whose annotations are sorted (was: in the order in which the keys were added to the annotation, so the file written from a model differed from the file written from its own YAML file read back).
+* The SBML file of `export_for_git` lists the members of each group in the order of the reactions (was: an order that changed between Python processes).
+* The SBML file of `export_for_git` lists the annotations with `ec-code` first and the other keys sorted (was: in the order they were added).
 
 ## 3.0.0b3 (2026-11-22)
 
