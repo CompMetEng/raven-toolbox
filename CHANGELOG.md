@@ -8,6 +8,8 @@
 * Warn when `random_sampling` gets `thinning` or `warmup` without a method (#220)
 * Rename the modules `analysis.fseof`, `analysis.compare_fluxes` and `analysis.trace_flux_path` to `flux_scanning`, `flux_comparison` and `flux_path` (#221)
 * Load the names of `raven_toolbox.analysis` when first used (was: at import) (#221)
+* Change the default backend of `solve_milp` and `run_ftinit` to `"highs"` for every model that is not on the gurobi interface (was: GLPK for the glpk interface, an error for other interfaces); `backend="glpk"` selects GLPK
+* Add `highspy` as a required dependency; the highs backend of `solve_milp` runs on it and applies every setting (was: `scipy.optimize.milp`, which applied three)
 * Replace `load_delta_g_csv` and `save_delta_g_csv` with `load_delta_g` and `save_delta_g` (was: comma-delimited files) (#211)
 
 ### Analysis

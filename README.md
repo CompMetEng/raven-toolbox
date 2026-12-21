@@ -55,7 +55,7 @@ cd raven-toolbox
 pip install -e ".[dev]"
 ```
 
-Genome-scale ftINIT problems need Gurobi ([ftINIT on different solvers](https://raven-docs.readthedocs.io/en/latest/parameter-tuning/studies/init-solver-benchmark.html)), and small models and the unit tests run on the open-source GLPK. [Installation](https://raven-docs.readthedocs.io/en/latest/installation/python.html) describes the solver configuration.
+Genome-scale ftINIT problems need Gurobi ([ftINIT on different solvers](https://raven-docs.readthedocs.io/en/latest/parameter-tuning/studies/init-solver-benchmark.html)), and models on any other solver are solved with the open-source HiGHS. [Installation](https://raven-docs.readthedocs.io/en/latest/installation/python.html) describes the solver configuration.
 
 ### External command-line tools
 

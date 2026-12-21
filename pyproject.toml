@@ -39,6 +39,7 @@ classifiers = [
 ]
 dependencies = [
     "cobra>=0.29",
+    "highspy>=1.8",
     "numpy>=1.21",
     "pandas>=2",
     "scipy>=1.10",

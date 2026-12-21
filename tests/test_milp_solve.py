@@ -37,7 +37,7 @@ def _lp(interface):
     return model
 
 
-BACKEND_INTERFACES = [("glpk", glpk_interface)]
+BACKEND_INTERFACES = [("highs", glpk_interface)]
 if _available("gurobi_interface"):
     from optlang import gurobi_interface
 
@@ -62,6 +62,19 @@ def test_highs_gives_the_native_solution(backend, interface):
     assert highs.objective == pytest.approx(native.objective)
     assert highs.values == pytest.approx(native.values)
     assert highs.mip_gap is not None
+
+
+def test_glpk_backend_is_used_only_when_named():
+    assert default_backend(_knapsack(glpk_interface)) == "highs"
+    result = solve_milp(_knapsack(glpk_interface), backend="glpk")
+    assert result.backend == "glpk"
+    assert result.objective == pytest.approx(8.0)
+
+
+def test_milp_is_solved_without_gurobi_by_default():
+    # a model on the default interface of cobra needs no solver choice
+    result = solve_milp(_knapsack(glpk_interface))
+    assert result.backend == "highs" and result.status == "optimal"
 
 
 @pytest.mark.parametrize("backend,interface", BACKEND_INTERFACES)
@@ -107,9 +120,9 @@ def test_infeasible_model(backend):
 
 def test_ignored_settings_are_named():
     settings = MilpSettings(time_limit=60, mip_gap=1e-4, threads=2, seed=1, feasibility_tol=1e-9)
-    highs = solve_milp(_knapsack(glpk_interface), settings, backend="highs")
-    assert highs.ignored == ("threads", "seed", "feasibility_tol")
-    glpk = solve_milp(_knapsack(glpk_interface), settings)
+    highs = solve_milp(_knapsack(glpk_interface), settings)
+    assert highs.ignored == ()
+    glpk = solve_milp(_knapsack(glpk_interface), settings, backend="glpk")
     assert glpk.ignored == ("mip_gap", "threads", "seed", "feasibility_tol")
     assert highs.status == glpk.status == "optimal"
 
@@ -124,10 +137,9 @@ def test_unknown_backend_raises():
         solve_milp(_knapsack(glpk_interface), backend="cplex")
 
 
-def test_interface_without_backend_raises_and_names_the_way_out():
+def test_interface_without_backend_is_solved_with_highs():
     class Model:
         pass
 
     Model.__module__ = "optlang.coinor_cbc_interface"
-    with pytest.raises(ValueError, match="backend='highs'"):
-        default_backend(Model())
+    assert default_backend(Model()) == "highs"

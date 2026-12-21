@@ -296,11 +296,11 @@ def run_ftinit(
         (non-zero) or off.
     backend : {"gurobi", "glpk", "highs"} or None
         The solver that solves the MILP, see :func:`raven_toolbox.utils.milp.solve_milp`. The
-        default None follows the optlang interface of ``model``. ``"highs"`` builds the MILP on
-        the interface of ``model`` and solves it with HiGHS, so a model on any interface can use
-        it. The ``gurobi`` backend applies every setting above. The ``highs`` backend applies
-        ``time_limit``, ``mip_gap`` and ``presolve``, and the ``glpk`` backend applies
-        ``time_limit`` and ``presolve``; a setting that the backend does not apply has no effect.
+        default None is ``"gurobi"`` for a model on the gurobi interface and ``"highs"`` for every
+        other model. ``"highs"`` builds the MILP on the interface of ``model`` and solves it with
+        HiGHS, so a model on any interface can use it. The ``gurobi`` and ``highs`` backends apply
+        every setting above. The ``glpk`` backend applies ``time_limit`` and ``presolve``; a
+        setting that the backend does not apply has no effect.
 
     Notes
     -----
@@ -326,8 +326,8 @@ def run_ftinit(
         warnings.warn(
             "ftINIT is solving its MILP with GLPK, which rarely solves a genome-scale "
             "ftINIT MILP within time_limit, and the seed, threads, tolerance and MIP-gap "
-            "settings are Gurobi parameters that GLPK ignores. Set "
-            "model.solver = 'gurobi' first, or pass backend='highs'.",
+            "settings are Gurobi and HiGHS parameters that GLPK ignores. Use "
+            "the default backend (HiGHS) or set model.solver = 'gurobi'.",
             stacklevel=2,
         )
     # With presolve "auto" (GLPK's default), optlang solves again from scratch after
