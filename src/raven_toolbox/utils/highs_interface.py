@@ -525,9 +525,11 @@ class Constraint(interface.Constraint):
         self.problem.update()
         current = self.coefficient_dict(names=False)
         current.update(coefficients)
-        self._expression = _sum(v * k for k, v in current.items())
-        for variable in coefficients:
-            self.problem._variables_to_constraints_mapping.setdefault(variable.name, set()).add(self.name)
+        # optlang cannot clone an expression with the terms 0 that zero coefficients would leave.
+        self._expression = _sum(v * k for k, v in current.items() if v)
+        for variable, value in coefficients.items():
+            linked = self.problem._variables_to_constraints_mapping.setdefault(variable.name, set())
+            (linked.add if value else linked.discard)(self.name)
         self.problem.problem.set_coefficients(self.name, {k.name: v for k, v in coefficients.items()})
 
     def get_linear_coefficients(self, variables):
@@ -743,13 +745,10 @@ class Model(interface.Model):
     def objective(self, value):
         super(Model, Model).objective.fset(self, value)
         value.problem = None
-        if value is None:
-            self.problem.set_objective({}, 0, "max")
-        else:
-            offset, coefficients, quadratic = parse_optimization_expression(value)
-            if quadratic:
-                raise ValueError("The HiGHS interface only supports linear objectives.")
-            self.problem.set_objective({v.name: c for v, c in coefficients.items()}, offset, value.direction)
+        offset, coefficients, quadratic = parse_optimization_expression(value)
+        if quadratic:
+            raise ValueError("The HiGHS interface only supports linear objectives.")
+        self.problem.set_objective({v.name: c for v, c in coefficients.items()}, offset, value.direction)
         value.problem = self
 
     # solving ----------------------------------------------------------------------------------------

@@ -215,3 +215,22 @@ def test_parallel_flux_variability_analysis_gives_the_serial_result():
     parallel = flux_variability_analysis(model, processes=2)  # forks after HiGHS has run
     assert not parallel.isna().any().any()
     assert (serial - parallel).abs().max().max() < 1e-6
+
+
+def test_a_model_can_be_copied_after_reactions_lose_a_metabolite():
+    model = textbook("highs")
+    for rxn in list(model.metabolites.atp_c.reactions)[:3]:
+        rxn.subtract_metabolites({model.metabolites.atp_c: rxn.get_coefficient("atp_c")})
+    optimum = model.slim_optimize()
+    assert model.copy().slim_optimize() == pytest.approx(optimum)
+
+
+def test_a_reaction_can_be_removed_after_a_metabolite_that_it_lost():
+    model = textbook("highs")
+    rxn = model.reactions.PGI
+    rxn.subtract_metabolites({model.metabolites.f6p_c: rxn.get_coefficient("f6p_c")})
+    model.remove_metabolites([model.metabolites.f6p_c])
+    model.remove_reactions([rxn])
+    glpk = model.copy()
+    glpk.solver = "glpk"
+    assert model.slim_optimize() == pytest.approx(glpk.slim_optimize())

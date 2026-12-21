@@ -45,6 +45,8 @@
 * Restore the solver settings of the model after `solve_milp` (was: the settings of the MILP stayed on the model)
 * Return no values from the glpk backend when GLPK holds no solution (was: a flux of 0 for every variable at a time limit without a solution)
 * New: `RAVEN_MILP_SETTINGS`, `integer_model`, `add_indicators` and `backend_interface` in `utils.milp`
+* Copy a model on the highs interface in which reactions lost a metabolite (was: `AssertionError` in `model.copy()`)
+* Remove a reaction from a model on the highs interface after a metabolite that it had lost (was: `KeyError` in the next solve)
 
 ### Lipids
 
