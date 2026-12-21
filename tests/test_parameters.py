@@ -1,5 +1,6 @@
 """Tests for set_variance_bounds (the var mode of setParam) and set_exchange_bounds."""
 import cobra
+import numpy as np
 import pytest
 
 from raven_toolbox.manipulation import (
@@ -158,3 +159,24 @@ def test_exchange_bounds_name_entries(exchange_model):
     unused = set_exchange_bounds(exchange_model, ["ALPHA", "No Such Name"], [-10, -5], [3, 3])
     assert exchange_model.reactions.EX_a.bounds == (-10, 3)
     assert unused == ["No Such Name"]
+
+
+def test_exchange_bounds_replace_a_forced_uptake_and_close_forced_exchanges():
+    m = cobra.Model("m")
+    for i, bounds in (("a", (-5, -5)), ("b", (-3, -2))):
+        r = cobra.Reaction(f"EX_{i}")
+        m.add_reactions([r])
+        r.add_metabolites({cobra.Metabolite(f"{i}_e", name=i, compartment="e"): -1})
+        r.bounds = bounds
+    set_exchange_bounds(m, ["a"], lb=0, ub=10, close_others=True)
+    assert m.reactions.EX_a.bounds == (0, 10)
+    assert m.reactions.EX_b.bounds == (0, 0)
+
+
+def test_variance_bounds_accept_a_numpy_integer():
+    m = cobra.Model("m")
+    r = cobra.Reaction("R")
+    m.add_reactions([r])
+    r.add_metabolites({cobra.Metabolite("a_c", compartment="c"): -1})
+    set_variance_bounds(m, "R", np.int64(5), 10)
+    assert r.bounds == pytest.approx((4.75, 5.25))

@@ -317,3 +317,15 @@ def test_dnf_from_string_uses_the_parsegrrule_grammar(rule, expected):
 def test_dnf_from_string_raises_on_a_malformed_rule(rule):
     with pytest.raises(ValueError, match="grRule"):
         gpr_to_dnf(rule)
+
+
+@pytest.mark.parametrize("bounds", [(-10, -5), (1500, 2000)])
+def test_expand_keeps_bounds_outside_the_default_range(bounds):
+    model = cobra.Model("t")
+    rxn = cobra.Reaction("R")
+    model.add_reactions([rxn])
+    rxn.add_metabolites({cobra.Metabolite("a_c", compartment="c"): -1})
+    rxn.gene_reaction_rule = "g1 or g2"
+    rxn.bounds = bounds
+    assert expand_model(model) == ["R_EXP_1", "R_EXP_2"]
+    assert [r.bounds for r in model.reactions] == [bounds, bounds]

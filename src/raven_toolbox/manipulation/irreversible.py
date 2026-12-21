@@ -48,8 +48,18 @@ def convert_to_irreversible(
     list of str
         Sorted IDs of newly added reverse reactions (the ones ending in
         ``_REV``). The forward reactions keep their original IDs.
+
+    Raises
+    ------
+    ValueError
+        If the model already has a reaction with the id of a new reverse reaction.
     """
     eligible = None if rxns is None else set(rxns)
+    taken = [r.id for r in model.reactions if r.lower_bound < 0 and f"{r.id}_REV" in model.reactions
+             and (eligible is None or r.id in eligible)]
+    if taken:
+        raise ValueError(
+            f"The model already has a reaction <id>_REV for the reversible reactions {taken}.")
 
     reverse_rxns_to_add: list[cobra.Reaction] = []
     forward_updates: list[cobra.Reaction] = []
@@ -61,14 +71,11 @@ def convert_to_irreversible(
         if eligible is not None and rxn.id not in eligible:
             continue
 
-        original_lb = rxn.lower_bound
-
         rev_rxn = cobra.Reaction(
             id=f"{rxn.id}_REV",
             name=(f"{rxn.name} (reversible)" if rxn.name else f"{rxn.id}_REV"),
         )
-        rev_rxn.lower_bound = 0.0
-        rev_rxn.upper_bound = -original_lb
+        rev_rxn.bounds = (max(0.0, -rxn.upper_bound), -rxn.lower_bound)
         rev_rxn.add_metabolites({m: -c for m, c in rxn.metabolites.items()})
         set_gene_rule(rev_rxn, rxn.gpr)
         rev_rxn.subsystem = rxn.subsystem
@@ -81,7 +88,7 @@ def convert_to_irreversible(
             negative_objective.append((rxn, rev_rxn, rxn.objective_coefficient))
 
     for rxn in forward_updates:
-        rxn.lower_bound = 0.0
+        rxn.bounds = (0.0, max(0.0, rxn.upper_bound))
 
     if reverse_rxns_to_add:
         model.add_reactions(reverse_rxns_to_add)

@@ -4,6 +4,7 @@ Every reversible reaction is split, including exchange reactions, matching
 MATLAB behavior.
 """
 import cobra
+import pytest
 
 from raven_toolbox.manipulation import convert_to_irreversible
 
@@ -258,3 +259,19 @@ def test_rxns_param_forward_only_reaction_in_list_is_not_split():
     ])
     added = convert_to_irreversible(model, rxns=["r1"])
     assert added == []
+
+
+def test_reaction_that_only_runs_backward_keeps_its_flux_range():
+    model = _build_model_with_bounds([("r1", {"A": -1.0, "B": 1.0}, -10.0, -5.0)])
+    convert_to_irreversible(model)
+    assert model.reactions.r1.bounds == (0.0, 0.0)
+    assert model.reactions.r1_REV.bounds == (5.0, 10.0)
+
+
+def test_existing_reverse_id_raises_and_leaves_the_model_unchanged():
+    model = _build_model_with_bounds([
+        ("r1", {"A": -1.0, "B": 1.0}, -10.0, 10.0), ("r1_REV", {"A": -1.0}, 0.0, 10.0)])
+    with pytest.raises(ValueError, match="r1"):
+        convert_to_irreversible(model)
+    assert model.reactions.r1.bounds == (-10.0, 10.0)
+    assert len(model.reactions) == 2

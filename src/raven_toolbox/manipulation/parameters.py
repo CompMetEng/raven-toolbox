@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Iterable, Sequence
+from numbers import Real
 
 import cobra
 from cobra import Metabolite, Reaction
@@ -40,7 +41,7 @@ def _resolve(model: cobra.Model, reactions) -> list[Reaction]:
 
 
 def _broadcast(value, n: int) -> list[float]:
-    if isinstance(value, (int, float)):
+    if isinstance(value, Real):  # int, float and the NumPy scalars
         return [float(value)] * n
     vals = [float(v) for v in value]
     if len(vals) != n:
@@ -224,7 +225,7 @@ def set_exchange_bounds(
     touched: set[Reaction] = set()
     for met, lo, hi in zip(targets, lbs, ubs, strict=True):
         for rxn in met_to_rxns[met]:
-            rxn.lower_bound, rxn.upper_bound = lo, hi
+            rxn.bounds = (lo, hi)
             touched.add(rxn)
 
     if close_others:
@@ -232,8 +233,8 @@ def set_exchange_bounds(
             if rxn in touched:
                 continue
             if direction == "backward":
-                rxn.lower_bound = 0
+                rxn.bounds = (0.0, max(rxn.upper_bound, 0.0))
             else:
-                rxn.upper_bound = 0
+                rxn.bounds = (min(rxn.lower_bound, 0.0), 0.0)
 
     return unused

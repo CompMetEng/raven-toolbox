@@ -84,6 +84,10 @@
 ### Manipulation
 
 * Mirror the bounds and the objective coefficient of duplicates written in opposite directions in `contract_model` (was: combined as stored)
+* Keep the flux range of a reaction with a negative upper bound in `convert_to_irreversible`, and raise `ValueError` when the model already has the id `<id>_REV`
+* Keep bounds outside the default range in `expand_model` (was: `ValueError` for a lower bound above 1000)
+* Set both bounds at once in `set_exchange_bounds` (was: `ValueError` for an exchange reaction with a forced flux)
+* Accept NumPy scalars in `set_variance_bounds` and `set_exchange_bounds`
 
 ## 3.0.0b3 (2026-11-22)
 
