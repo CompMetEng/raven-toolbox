@@ -205,3 +205,13 @@ def test_constraint_expression_after_removing_a_variable():
     assert model.optimize() == "optimal"
     # x + 3z <= 12 with x, z <= 10: maximise x + z -> x = 10, z = 2/3
     assert abs(model.objective.value - (10 + 2 / 3)) < 1e-6
+
+
+def test_parallel_flux_variability_analysis_gives_the_serial_result():
+    from cobra.flux_analysis import flux_variability_analysis
+
+    model = textbook("highs")
+    serial = flux_variability_analysis(model, processes=1)
+    parallel = flux_variability_analysis(model, processes=2)  # forks after HiGHS has run
+    assert not parallel.isna().any().any()
+    assert (serial - parallel).abs().max().max() < 1e-6

@@ -21,6 +21,8 @@ can be used on their own, as ``optlang.glpk_interface`` is.
 """
 from __future__ import annotations
 
+import os
+
 import numpy as np
 from optlang import interface, symbolics
 from optlang.expression_parsing import parse_optimization_expression
@@ -63,6 +65,16 @@ def _lower(value) -> float:
 def _upper(value) -> float:
     return INF if value is None else float(value)
 
+
+def _stop_highs_threads() -> None:
+    """Shut the worker threads of HiGHS down; the next solve starts them again."""
+    highspy.Highs.resetGlobalScheduler(True)
+
+
+# cobra forks worker processes for flux variability analysis; forking while HiGHS threads run can
+# deadlock the child, so the threads are stopped just before every fork
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(before=_stop_highs_threads)
 
 _CHOOSE_SIMPLEX = 0  # values of the HiGHS option simplex_strategy
 _PRIMAL_SIMPLEX = 4
@@ -132,7 +144,14 @@ class Problem:
         h.run()
         self._structure_changed = False
         status = _status_of(h.getModelStatus())
-        if status == interface.INFEASIBLE and not self._integer:
+        if only_cost_changed and status in (interface.UNDEFINED, interface.INFEASIBLE) and not self._integer:
+            # a warm start that ends without a verdict or as infeasible gets one solve from scratch
+            h.clearSolver()
+            h.setOptionValue("simplex_strategy", _CHOOSE_SIMPLEX)
+            h.setOptionValue("presolve", "choose")
+            h.run()
+            status = _status_of(h.getModelStatus())
+        if status in (interface.INFEASIBLE, interface.UNDEFINED) and not self._integer:
             # a second opinion from the interior-point method, which does not depend on the basis
             h.setOptionValue("solver", "ipm")
             try:
