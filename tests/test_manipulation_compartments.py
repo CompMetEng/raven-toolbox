@@ -411,3 +411,16 @@ def test_copy_to_compartment_keeps_the_name_of_an_empty_compartment():
     m.compartments = {"p": "peroxisome"}
     out, _, _ = copy_to_compartment(m, ["r_c"], "p")
     assert out.compartments["p"] == "peroxisome"
+
+
+@pytest.mark.parametrize("delete_original", [False, True])
+def test_copy_to_compartment_leaves_out_a_transport_into_that_compartment(delete_original):
+    """The copy of A_c <=> A_m in m would be a reaction without metabolites."""
+    m = _two_compartment_model()
+    with pytest.warns(UserWarning, match="tr_A"):
+        out, new_rxns, new_mets = copy_to_compartment(
+            m, ["r_c", "tr_A"], "m", delete_original=delete_original)
+    assert new_rxns == ["r_c_m"]
+    assert new_mets == []
+    assert "tr_A" in out.reactions
+    assert ("r_c" in out.reactions) is not delete_original

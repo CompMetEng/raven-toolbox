@@ -205,8 +205,10 @@ def copy_to_compartment(
     maps to its copy in ``target_compartment``: the metabolite with the same name there, as in RAVEN,
     or the one with the id ``"<base id>_<id_suffix>"``, which is created when neither exists;
     a metabolite that is already in ``target_compartment`` is used unchanged. A reaction whose copy
-    id is already in the model is skipped. With ``delete_original=True`` the original reactions are
-    moved; their metabolites remain in the model.
+    id is already in the model is skipped. A reaction whose metabolites all cancel in
+    ``target_compartment`` (the transport ``A[c] -> A[p]`` copied to ``p``) is not copied, and its
+    original stays in the model, with a warning. With ``delete_original=True`` the original reactions
+    are moved; their metabolites remain in the model.
 
     Parameters
     ----------
@@ -238,6 +240,7 @@ def copy_to_compartment(
     new_mets: dict[str, cobra.Metabolite] = {}
     new_reactions: dict[str, cobra.Reaction] = {}
     to_delete: list[str] = []
+    cancelled: list[str] = []
     for rid in list(reactions):
         if rid not in out.reactions:
             raise ValueError(f"reaction {rid!r} not in model")
@@ -249,10 +252,20 @@ def copy_to_compartment(
         for m, coeff in src.metabolites.items():
             target = _met_in_compartment(out, m, target_compartment, suffix, by_name, new_mets)
             new_stoich[target] = new_stoich.get(target, 0.0) + coeff
+        new_stoich = {m: c for m, c in new_stoich.items() if c != 0.0}
+        if not new_stoich and src.metabolites:
+            cancelled.append(rid)
+            continue
         new_reactions[new_id] = _copy_reaction(src, new_id, new_stoich)
         if delete_original:
             to_delete.append(src.id)
 
+    if cancelled:
+        warnings.warn(
+            f"These reactions have the same metabolites on both sides in {target_compartment!r} and "
+            f"are not copied: {cancelled}.", stacklevel=2)
+    used = {m for r in new_reactions.values() for m in r.metabolites}
+    new_mets = {mid: m for mid, m in new_mets.items() if m in used}
     out.add_metabolites(list(new_mets.values()))
     out.add_reactions(list(new_reactions.values()))  # one batch: single adds are slow at scale
     if to_delete:

@@ -118,3 +118,10 @@ def test_subsystem_names_each_target_compartment(model):
 def test_transport_ids_keep_the_number_of_digits_of_the_model(model):
     model.add_reactions([cobra.Reaction("tr_007")])
     assert [r.id for r in add_transport_reactions(model, "c", "m", ["ATP"])] == ["tr_008"]
+
+
+def test_transport_from_a_compartment_to_itself_is_skipped(model):
+    """`` <=> ATP`` would make ATP from nothing."""
+    with pytest.warns(UserWarning, match="to itself"):
+        added = add_transport_reactions(model, "c", ["c", "m"], ["ATP"])
+    assert [r.subsystem for r in added] == ["Transport between c and m"]

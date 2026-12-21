@@ -104,6 +104,10 @@
 * Sum the coefficients of metabolites with one name and compartment in `add_reactions_from_model` and `merge_models` (was: the last one)
 * Identify metabolites without a name by their id where metabolites are matched by name (was: all of them were the same metabolite)
 * Continue the transport ids of the model with the same number of digits in `add_transport_reactions`
+* Give the reverse reaction the negative of the objective coefficient in `convert_to_irreversible` (was: 0 for a positive coefficient, so a cycle of a reaction and its reverse could raise the objective without limit)
+* Skip `from_compartment` among the target compartments in `add_transport_reactions` (was: a transport from a metabolite to itself, which cobra writes as ` <=> A`)
+* Leave out reactions whose metabolites all cancel in `copy_to_compartment`, with a warning (was: a reaction without metabolites)
+* Remove metabolites that cancel up to rounding in `group_linear_reactions` (was: a coefficient of about 1e-17 stayed)
 
 ### Gap filling
 

@@ -434,3 +434,22 @@ def test_no_flux_reactions_are_found_with_infinite_bounds():
     model.objective = "sink"
     assert remove_no_flux_reactions(model, open_exchanges=False) == ["dead"]
     assert model.reactions.sink.bounds == (0, float("inf"))
+
+
+def test_group_linear_removes_a_cofactor_that_cancels_up_to_rounding():
+    """R2 is scaled by 0.7 / 0.3, which gives 0.3 Z a last digit that differs from 0.7 Z."""
+    m = cobra.Model("t")
+    m.add_metabolites([cobra.Metabolite(x, compartment="c") for x in ("A", "B", "C", "Z")])
+    add_reactions_from_equations(
+        m,
+        [
+            {"id": "IN", "equation": " --> A"},
+            {"id": "Z1", "equation": " --> Z"},
+            {"id": "R1", "equation": "A --> 0.7 B + 0.7 Z"},
+            {"id": "R2", "equation": "0.3 B + 0.3 Z --> C"},
+            {"id": "OUT", "equation": "C --> "},
+            {"id": "Z2", "equation": "Z --> "},
+        ],
+    )
+    group_linear_reactions(m, reserved=["IN", "OUT", "Z1", "Z2"])
+    assert {x.id for x in m.reactions.get_by_id("R1").metabolites} == {"A", "C"}

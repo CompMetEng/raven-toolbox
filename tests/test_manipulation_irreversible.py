@@ -183,37 +183,33 @@ def test_reverse_reaction_annotation_is_a_copy_not_an_alias():
     assert model.reactions.get_by_id("r1").annotation["ec-code"] == "1.1.1.1"
 
 
-def test_negative_objective_coefficient_moves_to_reverse_reaction():
-    """A negative objective coefficient on a split reaction is moved onto
-    the new reverse reaction (sign-flipped positive) and zeroed on the
-    forward reaction, matching MATLAB's convertToIrrev."""
+@pytest.mark.parametrize("coefficient", [-1.0, 1.0])
+def test_reverse_reaction_gets_the_opposite_objective_coefficient(coefficient):
     model = _build_model_with_bounds([
         ("r1", {"A": -1.0, "B": 1.0}, -500.0, 1000.0),
     ])
-    model.objective = {model.reactions.get_by_id("r1"): -1.0}
+    model.objective = {model.reactions.get_by_id("r1"): coefficient}
 
     convert_to_irreversible(model)
 
-    fwd = model.reactions.get_by_id("r1")
-    rev = model.reactions.get_by_id("r1_REV")
-    assert fwd.objective_coefficient == 0.0
-    assert rev.objective_coefficient == 1.0
+    assert model.reactions.get_by_id("r1").objective_coefficient == coefficient
+    assert model.reactions.get_by_id("r1_REV").objective_coefficient == -coefficient
 
 
-def test_positive_objective_coefficient_stays_on_forward_reaction():
-    """A non-negative objective coefficient is left untouched on the
-    forward reaction; the new reverse reaction gets no credit for it."""
+@pytest.mark.parametrize(("coefficient", "optimum"), [(1.0, 10.0), (-1.0, 0.0)])
+def test_split_keeps_the_optimum(coefficient, optimum):
+    """r1 and its reverse form a cycle, which must not add to the objective."""
     model = _build_model_with_bounds([
-        ("r1", {"A": -1.0, "B": 1.0}, -500.0, 1000.0),
+        ("EX_A", {"A": 1.0}, 0.0, 10.0),
+        ("r1", {"A": -1.0, "B": 1.0}, -1000.0, 1000.0),
+        ("EX_B", {"B": -1.0}, 0.0, 1000.0),
     ])
-    model.objective = {model.reactions.get_by_id("r1"): 1.0}
+    model.objective = {model.reactions.get_by_id("r1"): coefficient}
+    assert model.slim_optimize() == pytest.approx(optimum)
 
     convert_to_irreversible(model)
 
-    fwd = model.reactions.get_by_id("r1")
-    rev = model.reactions.get_by_id("r1_REV")
-    assert fwd.objective_coefficient == 1.0
-    assert rev.objective_coefficient == 0.0
+    assert model.slim_optimize() == pytest.approx(optimum)
 
 
 # --------------------------------------------------------------------------- #

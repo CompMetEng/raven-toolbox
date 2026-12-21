@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 
 import cobra
+from cobra.util.solver import linear_reaction_coefficients
 
 from raven_toolbox.utils.gpr import set_gene_rule
 
@@ -26,12 +27,9 @@ def convert_to_irreversible(
       of the original. RAVEN's ``convertToIrrev`` copies the same
       per-reaction fields (``eccodes``, ``rxnMiriams``,
       ``subSystems``, ``rxnNotes``, ...).
-    - If the objective coefficient of the original reaction is negative, it
-      is moved to the new reverse reaction (with the sign flipped to positive)
-      and set to 0 on the forward reaction, so that a reversible reaction
-      credited under the objective for reverse-direction flux keeps that credit after
-      splitting. A non-negative coefficient stays on the forward reaction, and the
-      objective coefficient of the reverse reaction is 0, as in RAVEN's ``convertToIrrev``.
+    - The forward reaction keeps the objective coefficient ``c`` of the original,
+      and the reverse reaction gets ``-c``, so that a flux distribution has the
+      same objective value before and after the split.
 
     Parameters
     ----------
@@ -63,7 +61,8 @@ def convert_to_irreversible(
 
     reverse_rxns_to_add: list[cobra.Reaction] = []
     forward_updates: list[cobra.Reaction] = []
-    negative_objective: list[tuple[cobra.Reaction, cobra.Reaction, float]] = []
+    reverse_objective: dict[cobra.Reaction, float] = {}
+    objective = linear_reaction_coefficients(model)
 
     for rxn in model.reactions:
         if rxn.lower_bound >= 0:
@@ -84,8 +83,8 @@ def convert_to_irreversible(
 
         reverse_rxns_to_add.append(rev_rxn)
         forward_updates.append(rxn)
-        if rxn.objective_coefficient < 0:
-            negative_objective.append((rxn, rev_rxn, rxn.objective_coefficient))
+        if objective.get(rxn):
+            reverse_objective[rev_rxn] = -objective[rxn]
 
     for rxn in forward_updates:
         rxn.bounds = (0.0, max(0.0, rxn.upper_bound))
@@ -93,8 +92,7 @@ def convert_to_irreversible(
     if reverse_rxns_to_add:
         model.add_reactions(reverse_rxns_to_add)
 
-    for forward, reverse, coefficient in negative_objective:
-        forward.objective_coefficient = 0.0
-        reverse.objective_coefficient = -coefficient
+    for reverse, coefficient in reverse_objective.items():
+        reverse.objective_coefficient = coefficient
 
     return sorted(r.id for r in reverse_rxns_to_add)

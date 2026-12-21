@@ -60,7 +60,8 @@ def add_transport_reactions(
     from_compartment : str
         Source compartment id.
     to_compartments : str or Iterable of str
-        Target compartment id(s).
+        Target compartment id(s). ``from_compartment`` among them is skipped with a
+        warning.
     metabolite_names : str or Iterable of str or None
         Names of metabolites to transport. Default: every metabolite in
         ``from_compartment``.
@@ -93,6 +94,10 @@ def add_transport_reactions(
     for comp in to_compartments:
         if comp not in known:
             raise ValueError(f"Compartment {comp!r} is not in the model.")
+    if from_compartment in to_compartments:
+        warnings.warn(
+            f"No transport reactions are added from {from_compartment!r} to itself.", stacklevel=2)
+        to_compartments = [comp for comp in to_compartments if comp != from_compartment]
 
     source = _index_by_name(
         (m for m in model.metabolites if m.compartment == from_compartment),

@@ -520,7 +520,12 @@ def group_linear_reactions(
         # Merge r2*ratio into r1; the shared metabolite cancels and is dropped.
         merged = {m: c * ratio for m, c in r2.metabolites.items()}
         merged[met] = -c1  # cancels exactly, without floating-point residue
+        before = r1.metabolites
         r1.add_metabolites(merged)
+        # A shared metabolite that cancels up to rounding would stay as a side product.
+        r1.subtract_metabolites({
+            m: c for m, c in r1.metabolites.items()
+            if m in before and m in merged and abs(c) <= 1e-12 * abs(before[m])})
         model.remove_reactions([r2])
         r1.bounds = (new_lb, new_ub)
         r1.objective_coefficient = new_obj
