@@ -50,6 +50,10 @@
 ### Model I/O
 
 * Write the group members and annotations of `export_for_git` in a fixed order (was: changed between processes) (#210)
+* Write a missing charge or confidence score as NaN in `write_matlab_model`, as RAVEN does (was: 0)
+* Keep metabolite notes, the gene order and genes without a reaction in `write_matlab_model` and `read_matlab_model`
+* Read whole-number charges as `int` in `read_matlab_model` (was: `float`)
+* Read reactions with both bounds above 1000 in `read_yaml_model` and `read_matlab_model` (was: `ValueError`)
 
 ## 3.0.0b3 (2026-11-22)
 

@@ -49,6 +49,7 @@ from datetime import date
 from pathlib import Path
 
 import cobra
+from cobra import Configuration
 from cobra.io.dict import model_from_dict, model_to_dict
 from ruamel.yaml import YAML
 from ruamel.yaml.constructor import RoundTripConstructor
@@ -62,6 +63,7 @@ from raven_toolbox.io.ec_data import (
     ec_data_to_yaml_sections,
 )
 from raven_toolbox.utils.gpr import set_gene_rule
+from raven_toolbox.utils.parse import eccodes_to_list
 from raven_toolbox.utils.solver import set_raven_tolerance
 
 # A dedicated instance for *writing* only (reading uses _read_yaml below).
@@ -383,6 +385,11 @@ def model_from_yaml_data(raw: dict) -> cobra.Model:
     # a float: without this the charges are lost on the way to SBML.
     _integer_charges(raw.get("metabolites"))
 
+    # cobra's model_from_dict sets the bounds in the order of the entry and checks each one
+    # against the default of the other, so a lower bound above the default upper bound
+    # (lb = ub = 2000) is accepted only when the upper bound comes first.
+    _upper_bound_first(raw.get("reactions"))
+
     # Normalise legacy reaction-side YAML keys (e.g. RAVEN MATLAB's
     # ``rxnNotes`` -> the canonical ``notes``) before any field capture so
     # the capture step sees a single key per concept.
@@ -505,6 +512,16 @@ def _integer_charges(metabolites) -> None:
             met["charge"] = int(charge)
 
 
+def _upper_bound_first(reactions) -> None:
+    """Move ``lower_bound`` to the end of an entry whose lower bound exceeds cobra's default
+    upper bound, in place."""
+    for rxn in reactions or ():
+        if not isinstance(rxn, dict) or rxn.get("lower_bound") is None:
+            continue
+        if float(rxn["lower_bound"]) > Configuration().upper_bound:
+            rxn["lower_bound"] = rxn.pop("lower_bound")
+
+
 def _default_missing_compartment(metabolites, compartments) -> None:
     """Default a metabolite's missing compartment to the first compartment.
 
@@ -566,7 +583,7 @@ def _lift_eccodes_to_annotation(reactions) -> None:
     for rxn in reactions:
         if not (isinstance(rxn, dict) and "eccodes" in rxn):
             continue
-        codes = _eccodes_to_list(rxn.pop("eccodes"))
+        codes = eccodes_to_list(rxn.pop("eccodes"))
         if not codes:
             continue
         annotation = rxn.get("annotation")
@@ -574,18 +591,6 @@ def _lift_eccodes_to_annotation(reactions) -> None:
             annotation = {}
             rxn["annotation"] = annotation
         annotation.setdefault("ec-code", codes)
-
-
-def _eccodes_to_list(value) -> list:
-    """Normalise a RAVEN ``eccodes`` value to a list of trimmed code strings.
-
-    Accepts a ``;``-joined string (RAVEN MATLAB's ``getECstring`` form) or an
-    already-split list; drops empty tokens.
-    """
-    if value is None:
-        return []
-    items = value if isinstance(value, list) else str(value).split(";")
-    return [str(s).strip() for s in items if str(s).strip()]
 
 
 def _flip_legacy_prot_direction(model: cobra.Model) -> None:

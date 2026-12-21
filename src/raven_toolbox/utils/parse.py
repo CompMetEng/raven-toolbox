@@ -56,3 +56,15 @@ def subsystem_to_str(value) -> str:
     if isinstance(value, (list, tuple)):
         return ";".join(str(s) for s in value if str(s).strip())
     return str(value)
+
+
+def eccodes_to_list(value) -> list[str]:
+    """Normalise a RAVEN ``eccodes`` value to a list of trimmed code strings.
+
+    Accepts a ``;``-joined string (RAVEN MATLAB's ``getECstring`` form) or an
+    already-split list; drops empty tokens.
+    """
+    if value is None:
+        return []
+    items = value if isinstance(value, list) else str(value).split(";")
+    return [str(s).strip() for s in items if str(s).strip()]

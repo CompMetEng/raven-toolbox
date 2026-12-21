@@ -292,3 +292,48 @@ def test_rejects_a_struct_that_is_neither(tmp_path):
     scipy.io.savemat(str(path), {"thing": {"alpha": [1.0], "beta": [2.0]}})
     with pytest.raises(ValueError, match="neither RAVEN nor COBRA"):
         read_matlab_model(path)
+
+
+def test_missing_charges_and_scores_stay_missing(model, tmp_path):
+    """RAVEN stores an unknown charge or confidence score as NaN, not as 0."""
+    model.metabolites.adp_c.charge = None
+    path = write_matlab_model(model, tmp_path / "m.mat", varname="m")
+    struct = _struct(path, "m")
+    mets = [str(x[0]) for x in struct["mets"][0, 0].ravel()]
+    assert np.isnan(struct["metCharges"][0, 0].ravel()[mets.index("adp_c")])
+    assert np.isnan(struct["rxnConfidenceScores"][0, 0].ravel()).sum() == len(model.reactions) - 1
+    back = read_matlab_model(path)
+    assert back.metabolites.adp_c.charge is None
+    assert back.metabolites.glc_e.charge == 0
+    assert isinstance(back.metabolites.atp_c.charge, int)
+    scored = [r.id for r in back.reactions if "confidence_score" in r.notes]
+    assert scored == ["R1"]
+
+
+def test_charges_are_left_out_when_none_is_known(model, tmp_path):
+    for met in model.metabolites:
+        met.charge = None
+    path = write_matlab_model(model, tmp_path / "m.mat", varname="m")
+    assert "metCharges" not in _struct(path, "m").dtype.names
+
+
+def test_gene_without_a_reaction_and_gene_order_round_trip(model, tmp_path):
+    unused = cobra.Gene("a_unused", name="UNUSED")
+    model.genes.insert(0, unused)
+    back = read_matlab_model(write_matlab_model(model, tmp_path / "m.mat"))
+    assert [g.id for g in back.genes] == [g.id for g in model.genes]
+    assert back.genes.a_unused.name == "UNUSED"
+    assert back.genes.a_unused.model is back
+    assert {r.id for r in back.genes.g1.reactions} == {"R1"}
+
+
+def test_metabolite_notes_round_trip(model, tmp_path):
+    model.metabolites.atp_c.notes = {"note": "a metabolite note"}
+    back = read_matlab_model(write_matlab_model(model, tmp_path / "m.mat"))
+    assert back.metabolites.atp_c.notes["note"] == "a metabolite note"
+
+
+def test_bounds_above_the_cobra_default_round_trip(model, tmp_path):
+    model.reactions.R1.bounds = (2000, 2000)
+    back = read_matlab_model(write_matlab_model(model, tmp_path / "m.mat"))
+    assert back.reactions.R1.bounds == (2000, 2000)
