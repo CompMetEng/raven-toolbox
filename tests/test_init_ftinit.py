@@ -18,9 +18,18 @@ import cobra
 import pytest
 from tinit_oracles import TEST_MODEL_SCORES, expr_for_rxn_score, make_test_model
 
-from raven_toolbox.init import FtInitResult, run_ftinit
+from raven_toolbox.init import FtInitResult
+from raven_toolbox.init import run_ftinit as _run_ftinit
 from raven_toolbox.init.ftinit import _EXTRACT_SEED
 from raven_toolbox.init.score import gene_scores_from_expression, score_reactions_from_genes
+
+
+def run_ftinit(model, scores, **kwargs):
+    """The tests of the GLPK path and of the tie phases solve with GLPK; the default backend (HiGHS)
+    and the highs backend have their own tests at the end of the file."""
+    kwargs.setdefault("backend", "glpk")
+    return _run_ftinit(model, scores, **kwargs)
+
 
 _LOOP = {"R4", "R6", "R9", "R10"}  # the score-optimal subnetwork (8.0)
 
@@ -688,3 +697,13 @@ def test_highs_backend_applies_the_estimate_gap():
 def test_unknown_backend_raises():
     with pytest.raises(ValueError, match="unknown MILP backend"):
         run_ftinit(_degenerate_model(), {"R1": -1.0}, essential_rxns=["E"], backend="cplex")
+
+
+def test_default_backend_is_highs_without_gurobi():
+    """A model on the glpk interface is solved with HiGHS when no backend is given."""
+    m = _degenerate_model()
+    m.solver = "glpk"
+    res = _run_ftinit(m, {"R1": -1.0, "R2": -1.0}, essential_rxns=["E"])
+    assert res.status == "optimal"
+    assert res.objective == pytest.approx(-1.0, abs=1e-6)
+    assert len({"R1", "R2"} & set(res.kept_reactions)) == 1

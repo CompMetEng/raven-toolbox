@@ -1,4 +1,7 @@
 """Tests for random-objective flux sampling (analysis/sampling.py)."""
+import multiprocessing
+import sys
+
 import cobra
 import numpy as np
 import pytest
@@ -94,6 +97,63 @@ def test_parallel_matches_serial(model):
     parallel = random_sampling(
         model, method="random_objective", n_samples=12, seed=11, n_proc=2,
     ).samples
+    assert np.allclose(serial.to_numpy(), parallel.to_numpy())
+
+
+@pytest.fixture
+def routes_model():
+    """Chain of eight steps with four equal routes each, so most objectives have many optima."""
+    m = cobra.Model("routes")
+    mets = [cobra.Metabolite(f"m{i}", compartment="c") for i in range(9)]
+    rxns = []
+
+    def rxn(rid, stoichiometry, ub):
+        r = cobra.Reaction(rid, lower_bound=0, upper_bound=ub)
+        r.add_metabolites(stoichiometry)
+        rxns.append(r)
+
+    rxn("in", {mets[0]: 1}, 10)
+    for i in range(8):
+        for route in "abcd":
+            rxn(f"s{i}{route}", {mets[i]: -1, mets[i + 1]: 1}, 7)
+        rxn(f"out{i}", {mets[i + 1]: -1}, 6)
+    m.add_reactions(rxns)
+    m.objective = "in"
+    return m
+
+
+@pytest.mark.parametrize("solver", ["highs", "glpk"])
+def test_sample_does_not_depend_on_earlier_samples(routes_model, solver):
+    from raven_toolbox.analysis.sampling import _draw_one_sample
+
+    routes_model.solver = solver
+    ids = [r.id for r in routes_model.reactions]
+    seeds = np.random.SeedSequence(5).spawn(20)
+
+    def draw(i):
+        return _draw_one_sample(
+            routes_model, list(routes_model.reactions), 2, False, 100, False, ids, seeds[i], i)
+
+    forward = [draw(i) for i in range(20)]
+    backward = [draw(i) for i in reversed(range(20))][::-1]
+    assert np.allclose(forward, backward)
+
+
+@pytest.mark.parametrize("min_flux", [False, True])
+@pytest.mark.parametrize("start_method", ["fork", "spawn"])
+@pytest.mark.parametrize("solver", ["highs", "glpk"])
+def test_parallel_matches_serial_with_alternative_optima(routes_model, solver, start_method, min_flux):
+    if start_method == "fork" and not sys.platform.startswith("linux"):
+        pytest.skip("fork is unsafe on macOS and absent on Windows")
+    routes_model.solver = solver
+    before = multiprocessing.get_start_method()
+    options = {"method": "random_objective", "n_samples": 16, "seed": 11, "min_flux": min_flux}
+    try:
+        multiprocessing.set_start_method(start_method, force=True)
+        serial = random_sampling(routes_model, n_proc=1, **options).samples
+        parallel = random_sampling(routes_model, n_proc=2, **options).samples
+    finally:
+        multiprocessing.set_start_method(before, force=True)
     assert np.allclose(serial.to_numpy(), parallel.to_numpy())
 
 

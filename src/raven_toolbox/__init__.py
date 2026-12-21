@@ -13,3 +13,47 @@ try:
     __version__ = version("raven-toolbox")
 except PackageNotFoundError:  # running from a source tree without an install
     __version__ = "0.0.0+unknown"
+
+
+def _default_solver_for_cobra() -> None:
+    """Set the default solver of cobra (Gurobi if it works, else HiGHS) once cobra is imported.
+
+    Importing raven_toolbox does not import cobra, so the solver is set when cobra is loaded: now if it
+    is loaded already, otherwise right after its import finishes. See
+    :func:`raven_toolbox.utils.solver.set_default_solver`.
+    """
+    import importlib.abc
+    import importlib.util
+    import sys
+
+    def apply() -> None:
+        from raven_toolbox.utils.solver import set_default_solver
+
+        set_default_solver()
+
+    if "cobra" in sys.modules:
+        apply()
+        return
+
+    class _CobraFinder(importlib.abc.MetaPathFinder):
+        def find_spec(self, name, path, target=None):
+            if name != "cobra":
+                return None
+            sys.meta_path.remove(self)
+            spec = importlib.util.find_spec("cobra")
+            if spec is None or spec.loader is None or not hasattr(spec.loader, "exec_module"):
+                return spec
+            loader = spec.loader
+            exec_module = loader.exec_module
+
+            def run(module):
+                exec_module(module)
+                apply()
+
+            loader.exec_module = run
+            return spec
+
+    sys.meta_path.insert(0, _CobraFinder())
+
+
+_default_solver_for_cobra()

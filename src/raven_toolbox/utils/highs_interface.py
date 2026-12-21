@@ -1,0 +1,811 @@
+"""An optlang interface to the HiGHS solver (through ``highspy``).
+
+optlang has interfaces to GLPK, Gurobi, CPLEX and others, and one to scipy's ``linprog``, but none that
+runs HiGHS directly. This module provides one, so a cobra model can be solved with HiGHS at the speed of
+a native solver: constraints are rows of the HiGHS model (a range ``lb <= row <= ub`` is one row),
+a change of a bound or a coefficient is a change of the HiGHS model, and the basis of the last solve is
+kept, so a series of solves of a changing model (flux variability, essentiality) starts from it.
+
+The interface solves linear problems and mixed-integer linear problems. Quadratic objectives and
+indicator constraints are not supported.
+
+Use it by name once :func:`raven_toolbox.utils.solver.set_default_solver` or
+:func:`register_highs_interface` has run::
+
+    cobra.Configuration().solver = "highs"
+    model.solver = "highs"
+
+The module follows the structure of optlang's other interfaces, so the classes
+:class:`Variable`, :class:`Constraint`, :class:`Objective`, :class:`Configuration` and :class:`Model`
+can be used on their own, as ``optlang.glpk_interface`` is.
+"""
+from __future__ import annotations
+
+import os
+
+import numpy as np
+from optlang import interface, symbolics
+from optlang.expression_parsing import parse_optimization_expression
+
+try:
+    import highspy
+except ImportError as error:  # pragma: no cover - highspy is a required dependency
+    raise ImportError("The HiGHS interface needs the package highspy (pip install highspy).") from error
+
+__all__ = ["Variable", "Constraint", "Objective", "Configuration", "Model", "register_highs_interface"]
+
+INF = float(highspy.kHighsInf)
+
+_STATUS_NAMES = {
+    "kOptimal": interface.OPTIMAL,
+    "kModelEmpty": interface.OPTIMAL,
+    "kInfeasible": interface.INFEASIBLE,
+    "kUnbounded": interface.UNBOUNDED,
+    "kUnboundedOrInfeasible": interface.INFEASIBLE_OR_UNBOUNDED,
+    "kTimeLimit": interface.TIME_LIMIT,
+    "kIterationLimit": interface.ITERATION_LIMIT,
+    "kInterrupt": interface.ABORTED,
+    "kSolutionLimit": interface.SUBOPTIMAL,
+    "kObjectiveBound": interface.SUBOPTIMAL,
+    "kObjectiveTarget": interface.SUBOPTIMAL,
+}
+
+
+def _status_of(model_status) -> str:
+    for name, status in _STATUS_NAMES.items():
+        if model_status == getattr(highspy.HighsModelStatus, name, None):
+            return status
+    return interface.UNDEFINED
+
+
+def _lower(value) -> float:
+    return -INF if value is None else float(value)
+
+
+def _upper(value) -> float:
+    return INF if value is None else float(value)
+
+
+def _stop_highs_threads() -> None:
+    """Shut the worker threads of HiGHS down; the next solve starts them again."""
+    highspy.Highs.resetGlobalScheduler(True)
+
+
+# cobra forks worker processes for flux variability analysis; forking while HiGHS threads run can
+# deadlock the child, so the threads are stopped just before every fork
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(before=_stop_highs_threads)
+
+_CHOOSE_SIMPLEX = 0  # values of the HiGHS option simplex_strategy
+_PRIMAL_SIMPLEX = 4
+
+
+class Problem:
+    """A ``highspy.Highs`` model with the name-to-index maps that optlang needs.
+
+    The indices of columns and rows are those of HiGHS, which renumbers them after a deletion; the
+    maps are updated to match.
+    """
+
+    def __init__(self):
+        self.highs = highspy.Highs()
+        self.highs.setOptionValue("output_flag", False)
+        self._var_names: list[str] = []
+        self._con_names: list[str] = []
+        self._var_index: dict[str, int] = {}
+        self._con_index: dict[str, int] = {}
+        self._objective: dict[str, float] = {}
+        self._offset = 0.0
+        self._direction = "max"
+        self._integer: set[str] = set()
+        self._status = None
+        self._solution = None
+        self._objective_value = None
+        self._structure_changed = True
+        self.presolve_auto = True  # presolve only a solve that starts from scratch
+        self.highs.changeObjectiveSense(highspy.ObjSense.kMaximize)
+
+    # solution handling --------------------------------------------------------------------------
+
+    def set_option(self, name, value):
+        """Set a HiGHS option; a new thread count first resets the scheduler HiGHS shares."""
+        if name == "threads":
+            highspy.Highs.resetGlobalScheduler(True)
+        if self.highs.setOptionValue(name, value) != highspy.HighsStatus.kOk:
+            raise ValueError(f"HiGHS does not accept {name} = {value}")
+
+    def forget_solves(self):
+        """Move the problem to a new HiGHS object, so that the next solve starts from scratch.
+
+        ``Highs.clearSolver`` removes the basis but not all state: some later solves still ended in
+        another optimum (yeast-GEM).
+        """
+        fresh = highspy.Highs()
+        fresh.passOptions(self.highs.getOptions())
+        fresh.passModel(self.highs.getModel())
+        self.highs = fresh
+        self._invalidate()
+
+    def mip_gap(self):
+        """Relative gap of the last solve of a MILP, else None."""
+        info = self.highs.getInfo()
+        return float(info.mip_gap) if self._integer and np.isfinite(info.mip_gap) else None
+
+    def _invalidate(self):
+        """Forget the solution after a change other than the cost vector."""
+        self._structure_changed = True
+        self._reset_solution()
+
+    def _reset_solution(self):
+        self._status = None
+        self._solution = None
+        self._objective_value = None
+
+    def optimize(self):
+        h = self.highs
+        self._reset_solution()
+        # After a change of the cost vector alone the basis is still primal feasible, and primal
+        # simplex continues from it (flux variability analysis); the dual simplex declared many of
+        # those solves infeasible and was several times slower (yeast-GEM). Any other change, and
+        # the first solve, leave the choice to HiGHS, which is faster from scratch (Human-GEM).
+        only_cost_changed = not self._structure_changed and h.getBasis().valid
+        h.setOptionValue("simplex_strategy", _PRIMAL_SIMPLEX if only_cost_changed else _CHOOSE_SIMPLEX)
+        if self.presolve_auto:
+            # a presolved solve discards the basis, so it only pays when there is none to continue from
+            h.setOptionValue("presolve", "off" if only_cost_changed else "choose")
+        h.run()
+        self._structure_changed = False
+        status = _status_of(h.getModelStatus())
+        if only_cost_changed and status in (interface.UNDEFINED, interface.INFEASIBLE) and not self._integer:
+            # a warm start that ends without a verdict or as infeasible gets one solve from scratch
+            h.clearSolver()
+            h.setOptionValue("simplex_strategy", _CHOOSE_SIMPLEX)
+            h.setOptionValue("presolve", "choose")
+            h.run()
+            status = _status_of(h.getModelStatus())
+        if status in (interface.INFEASIBLE, interface.UNDEFINED) and not self._integer:
+            # a second opinion from the interior-point method, which does not depend on the basis
+            h.setOptionValue("solver", "ipm")
+            try:
+                h.run()
+                status = _status_of(h.getModelStatus())
+            finally:
+                h.setOptionValue("solver", "choose")
+        self._status = status
+        n_col, n_row = h.getNumCol(), h.getNumRow()
+        nan_cols, nan_rows = np.full(n_col, np.nan), np.full(n_row, np.nan)
+        if n_col == 0 and n_row == 0:
+            self._solution = (np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0))
+            self._objective_value = self._offset if status == interface.OPTIMAL else float("nan")
+            return status
+        feasible = status == interface.OPTIMAL or (
+            h.getInfo().primal_solution_status == highspy.kSolutionStatusFeasible
+        )
+        if not feasible:
+            # cobra reads the values of every solve, also one without an optimum
+            self._solution = (nan_cols, nan_cols.copy(), nan_rows, nan_rows.copy())
+            self._objective_value = float("nan")
+            return status
+        solution = h.getSolution()
+
+        def column(values, size):
+            array = np.asarray(values, dtype=float)
+            return array if array.size == size else np.full(size, np.nan)  # no duals for a MILP
+
+        self._solution = (
+            column(solution.col_value, n_col),
+            column(solution.col_dual, n_col),
+            column(solution.row_value, n_row),
+            column(solution.row_dual, n_row),
+        )
+        self._objective_value = float(h.getInfo().objective_function_value)
+        return status
+
+    @property
+    def status(self):
+        if self._status is None:
+            raise RuntimeError("Problem has not been optimized yet")
+        return self._status
+
+    @property
+    def objective_value(self):
+        if self._objective_value is None:
+            return None
+        return self._objective_value
+
+    def primal(self, name):
+        return None if self._solution is None else float(self._solution[0][self._var_index[name]])
+
+    def reduced_cost(self, name):
+        return None if self._solution is None else float(self._solution[1][self._var_index[name]])
+
+    def row_value(self, name):
+        return None if self._solution is None else float(self._solution[2][self._con_index[name]])
+
+    def row_dual(self, name):
+        return None if self._solution is None else float(self._solution[3][self._con_index[name]])
+
+    # columns -------------------------------------------------------------------------------------
+
+    def add_variables(self, variables):
+        """Append the columns of optlang variables (bounds and integrality as they are set)."""
+        n = len(variables)
+        if n == 0:
+            return
+        lower = np.array([_lower(v.lb) for v in variables], dtype=float)
+        upper = np.array([_upper(v.ub) for v in variables], dtype=float)
+        start = len(self._var_names)
+        self.highs.addCols(
+            n,
+            np.zeros(n),
+            lower,
+            upper,
+            0,
+            np.zeros(n, dtype=np.int32),
+            np.zeros(0, dtype=np.int32),
+            np.zeros(0),
+        )
+        for i, variable in enumerate(variables):
+            self._var_names.append(variable.name)
+            self._var_index[variable.name] = start + i
+            if variable.type != "continuous":
+                self._set_integrality(variable.name, True)
+        self._invalidate()
+
+    def remove_variables(self, names):
+        indices = sorted(self._var_index[name] for name in names)
+        if not indices:
+            return
+        self.highs.deleteCols(len(indices), np.array(indices, dtype=np.int32))
+        removed = set(names)
+        self._var_names = [n for n in self._var_names if n not in removed]
+        for name in removed:
+            del self._var_index[name]
+            self._objective.pop(name, None)
+            self._integer.discard(name)
+        self._reindex(self._var_names, self._var_index, indices[0])
+        self._invalidate()
+
+    def set_variable_bounds(self, name, lb, ub):
+        self.highs.changeColBounds(self._var_index[name], _lower(lb), _upper(ub))
+        self._invalidate()
+
+    def _set_integrality(self, name, integer):
+        kind = highspy.HighsVarType.kInteger if integer else highspy.HighsVarType.kContinuous
+        self.highs.changeColIntegrality(self._var_index[name], kind)
+        (self._integer.add if integer else self._integer.discard)(name)
+
+    def set_variable_type(self, name, type_):
+        self._set_integrality(name, type_ != "continuous")
+        self._invalidate()
+
+    def change_var_name(self, old, new):
+        index = self._var_index.pop(old)
+        self._var_index[new] = index
+        self._var_names[index] = new
+        if old in self._objective:
+            self._objective[new] = self._objective.pop(old)
+        if old in self._integer:
+            self._integer.discard(old)
+            self._integer.add(new)
+
+    # rows ----------------------------------------------------------------------------------------
+
+    def add_rows(self, constraints, coefficient_dicts):
+        """Append rows; ``coefficient_dicts[i]`` maps variable names to the coefficients of row i."""
+        n = len(constraints)
+        if n == 0:
+            return
+        lower = np.array([_lower(c.lb) for c in constraints], dtype=float)
+        upper = np.array([_upper(c.ub) for c in constraints], dtype=float)
+        starts = np.zeros(n, dtype=np.int32)
+        indices: list[int] = []
+        values: list[float] = []
+        position = 0
+        for i, coefficients in enumerate(coefficient_dicts):
+            starts[i] = position
+            for name, coefficient in coefficients.items():
+                if coefficient != 0:
+                    indices.append(self._var_index[name])
+                    values.append(float(coefficient))
+                    position += 1
+        start = len(self._con_names)
+        self.highs.addRows(n, lower, upper, len(indices), starts, np.array(indices, dtype=np.int32), np.array(values))
+        for i, constraint in enumerate(constraints):
+            self._con_names.append(constraint.name)
+            self._con_index[constraint.name] = start + i
+        self._invalidate()
+
+    def remove_constraints(self, names):
+        indices = sorted(self._con_index[name] for name in names)
+        if not indices:
+            return
+        self.highs.deleteRows(len(indices), np.array(indices, dtype=np.int32))
+        removed = set(names)
+        self._con_names = [n for n in self._con_names if n not in removed]
+        for name in removed:
+            del self._con_index[name]
+        self._reindex(self._con_names, self._con_index, indices[0])
+        self._invalidate()
+
+    def set_constraint_bounds(self, name, lb, ub):
+        self.highs.changeRowBounds(self._con_index[name], _lower(lb), _upper(ub))
+        self._invalidate()
+
+    def set_coefficients(self, name, coefficients):
+        row = self._con_index[name]
+        for variable, coefficient in coefficients.items():
+            self.highs.changeCoeff(row, self._var_index[variable], float(coefficient))
+        self._invalidate()
+
+    def change_constraint_name(self, old, new):
+        index = self._con_index.pop(old)
+        self._con_index[new] = index
+        self._con_names[index] = new
+
+    @staticmethod
+    def _reindex(names, index, start):
+        for position in range(start, len(names)):
+            index[names[position]] = position
+
+    # objective -----------------------------------------------------------------------------------
+
+    def set_objective(self, coefficients, offset, direction):
+        """Replace the objective (cost vector, offset and direction)."""
+        h = self.highs
+        if self._objective:
+            old = [self._var_index[n] for n in self._objective if n in self._var_index]
+            if old:
+                h.changeColsCost(len(old), np.array(old, dtype=np.int32), np.zeros(len(old)))
+        self._objective = {n: float(c) for n, c in coefficients.items() if c != 0}
+        if self._objective:
+            idx = np.array([self._var_index[n] for n in self._objective], dtype=np.int32)
+            h.changeColsCost(len(idx), idx, np.array(list(self._objective.values())))
+        self.set_offset(offset)
+        self.set_direction(direction)
+        self._reset_solution()
+
+    def update_objective(self, coefficients):
+        """Set the cost of some columns, keeping the others."""
+        if not coefficients:
+            return
+        names = list(coefficients)
+        idx = np.array([self._var_index[n] for n in names], dtype=np.int32)
+        values = np.array([float(coefficients[n]) for n in names])
+        self.highs.changeColsCost(len(idx), idx, values)
+        for name, value in zip(names, values, strict=True):
+            if value != 0:
+                self._objective[name] = float(value)
+            else:
+                self._objective.pop(name, None)
+        self._reset_solution()
+
+    def set_offset(self, offset):
+        self._offset = float(offset or 0)
+        self.highs.changeObjectiveOffset(self._offset)
+
+    def set_direction(self, direction):
+        # cobra assigns the direction after a solve; keep the solution when it is the same
+        if direction == self._direction:
+            return
+        self._direction = direction
+        sense = highspy.ObjSense.kMaximize if direction == "max" else highspy.ObjSense.kMinimize
+        self.highs.changeObjectiveSense(sense)
+        self._reset_solution()
+
+
+def _sum(terms) -> object:
+    """The sum of optlang terms; optlang's ``add`` fails for a single term."""
+    terms = list(terms)
+    if not terms:
+        return symbolics.Zero
+    return terms[0] if len(terms) == 1 else symbolics.add(*terms)
+
+
+def _linear_coefficients(expression) -> dict:
+    """The coefficients of a linear optlang expression as ``{symbol: float}``."""
+    if expression.is_Add:
+        items = expression.as_coefficients_dict().items()
+        return {variable: float(coefficient) for variable, coefficient in items if variable.is_Symbol}
+    if expression.is_Atom and expression.is_Symbol:
+        return {expression: 1.0}
+    if expression.is_Mul and len(expression.args) <= 2:
+        args = expression.args
+        return {args[1]: float(args[0])}
+    if expression.is_Number:
+        return {}
+    raise ValueError("Invalid expression: " + str(expression))
+
+
+class Variable(interface.Variable):
+    """An optlang variable on a HiGHS column."""
+
+    @interface.Variable.lb.setter
+    def lb(self, value):
+        interface.Variable.lb.fset(self, value)
+        if self.problem is not None:
+            self.problem._apply_variable_bounds(self)
+
+    @interface.Variable.ub.setter
+    def ub(self, value):
+        interface.Variable.ub.fset(self, value)
+        if self.problem is not None:
+            self.problem._apply_variable_bounds(self)
+
+    def set_bounds(self, lb, ub):
+        super().set_bounds(lb, ub)
+        if self.problem is not None:
+            self.problem._apply_variable_bounds(self)
+
+    @interface.Variable.type.setter
+    def type(self, value):
+        super(Variable, Variable).type.fset(self, value)
+        if getattr(self, "problem", None) is not None:
+            self.problem._apply_variable_bounds(self)
+            if self.name in self.problem.problem._var_index:
+                self.problem.problem.set_variable_type(self.name, value)
+
+    def _get_primal(self):
+        return self.problem.problem.primal(self.name)
+
+    @property
+    def dual(self):
+        if getattr(self, "problem", None) is not None:
+            return self.problem.problem.reduced_cost(self.name)
+        return None
+
+    @interface.Variable.name.setter
+    def name(self, value):
+        old = getattr(self, "_name", None)
+        if getattr(self, "problem", None) is not None and old in self.problem.problem._var_index and old != value:
+            self.problem.problem.change_var_name(old, value)
+        super(Variable, Variable).name.fset(self, value)
+
+
+class Constraint(interface.Constraint):
+    """An optlang constraint on a HiGHS row; a range constraint is one row."""
+
+    _INDICATOR_CONSTRAINT_SUPPORT = False
+
+    def __init__(self, expression, sloppy=False, *args, **kwargs):
+        super().__init__(expression, *args, sloppy=sloppy, **kwargs)
+        if not sloppy and not self.is_Linear:
+            raise ValueError(f"The HiGHS interface only supports linear constraints. {self} is not linear.")
+
+    @property
+    def primal(self):
+        if getattr(self, "problem", None) is not None:
+            return self.problem.problem.row_value(self.name)
+        return None
+
+    @property
+    def dual(self):
+        if getattr(self, "problem", None) is not None:
+            return self.problem.problem.row_dual(self.name)
+        return None
+
+    @interface.Constraint.lb.setter
+    def lb(self, value):
+        self._check_valid_lower_bound(value)
+        self._lb = value
+        if getattr(self, "problem", None) is not None and self.name in self.problem.problem._con_index:
+            self.problem.problem.set_constraint_bounds(self.name, self._lb, self._ub)
+
+    @interface.Constraint.ub.setter
+    def ub(self, value):
+        self._check_valid_upper_bound(value)
+        self._ub = value
+        if getattr(self, "problem", None) is not None and self.name in self.problem.problem._con_index:
+            self.problem.problem.set_constraint_bounds(self.name, self._lb, self._ub)
+
+    @interface.Constraint.name.setter
+    def name(self, value):
+        old = getattr(self, "_name", None)
+        if getattr(self, "problem", None) is not None and old in self.problem.problem._con_index and old != value:
+            self.problem.problem.change_constraint_name(old, value)
+        super(Constraint, Constraint).name.fset(self, value)
+
+    def _get_expression(self):
+        # Removing a variable drops it from many long constraint expressions (water, protons); the
+        # substitution is kept back until the expression is read, which a removal loop never does.
+        removed = self.__dict__.pop("_removed_variables", None)
+        if removed:
+            self._expression = self._expression.xreplace(removed)
+        return self._expression
+
+    def coefficient_dict(self, names=True):
+        coefficients = _linear_coefficients(self.expression)
+        if names:
+            return {variable.name: coefficient for variable, coefficient in coefficients.items()}
+        return coefficients
+
+    def set_linear_coefficients(self, coefficients):
+        if self.problem is None:
+            raise Exception("Can't change coefficients if constraint is not associated with a model.")
+        self.problem.update()
+        current = self.coefficient_dict(names=False)
+        current.update(coefficients)
+        self._expression = _sum(v * k for k, v in current.items())
+        for variable in coefficients:
+            self.problem._variables_to_constraints_mapping.setdefault(variable.name, set()).add(self.name)
+        self.problem.problem.set_coefficients(self.name, {k.name: v for k, v in coefficients.items()})
+
+    def get_linear_coefficients(self, variables):
+        if self.problem is None:
+            raise Exception("Can't get coefficients from solver if constraint is not in a model")
+        self.problem.update()
+        current = self.coefficient_dict(names=False)
+        return {v: current.get(v, 0) for v in variables}
+
+
+class Objective(interface.Objective):
+    """The linear objective of a HiGHS model."""
+
+    def __init__(self, expression, sloppy=False, **kwargs):
+        super().__init__(expression, sloppy=sloppy, **kwargs)
+        if not (sloppy or self.is_Linear):
+            raise ValueError(f"The HiGHS interface only supports linear objectives. {self} is not linear.")
+
+    def _get_expression(self):
+        if self.problem is not None:
+            problem = self.problem.problem
+            terms = {
+                self.problem._variables[name]: coefficient
+                for name, coefficient in problem._objective.items()
+                if name in self.problem._variables
+            }
+            self._expression = _sum(v * k for k, v in terms.items()) + problem._offset
+        return self._expression
+
+    @property
+    def value(self):
+        if getattr(self, "problem", None) is not None:
+            return self.problem.problem.objective_value
+        return None
+
+    @interface.Objective.direction.setter
+    def direction(self, value):
+        super(Objective, self.__class__).direction.fset(self, value)
+        if getattr(self, "problem", None) is not None:
+            self.problem.problem.set_direction(value)
+
+    def coefficient_dict(self):
+        expression = self.expression
+        if expression.is_Add:
+            items = {v: c for v, c in expression.as_coefficients_dict().items() if v.is_Symbol}
+        elif expression.is_Atom and expression.is_Symbol:
+            items = {expression: 1}
+        elif expression.is_Mul and len(expression.args) <= 2 and expression.args[1].is_Symbol:
+            items = {expression.args[1]: float(expression.args[0])}
+        elif expression.is_Number:
+            items = {}
+        else:
+            raise ValueError("Invalid expression: " + str(expression))
+        return {variable.name: float(coefficient) for variable, coefficient in items.items()}
+
+    def set_linear_coefficients(self, coefficients):
+        if self.problem is None:
+            raise Exception("Can't change coefficients if objective is not associated with a model.")
+        self.problem.update()
+        self.problem.problem.update_objective({variable.name: coefficient for variable, coefficient in coefficients.items()})
+
+    def get_linear_coefficients(self, variables):
+        if self.problem is None:
+            raise Exception("Can't get coefficients from solver if objective is not in a model")
+        self.problem.update()
+        objective = self.problem.problem._objective
+        return {v: float(objective.get(v.name, 0)) for v in variables}
+
+
+class Configuration(interface.MathematicalProgrammingConfiguration):
+    """Verbosity, time limit, presolve and tolerances of HiGHS."""
+
+    def __init__(self, problem=None, verbosity=0, timeout=None, presolve="auto", tolerances=None, *args, **kwargs):
+        super().__init__(problem, *args, **kwargs)
+        self._verbosity = 0
+        self._presolve = "auto"
+        if problem is not None:
+            self.verbosity = verbosity
+            self.timeout = timeout
+            self.presolve = presolve
+            for key, value in (tolerances or {}).items():
+                setattr(self.tolerances, key, value)
+
+    def _option(self, name, value):
+        if self.problem is not None:
+            self.problem.problem.highs.setOptionValue(name, value)
+
+    def _get_option(self, name, default):
+        if self.problem is None:
+            return default
+        status, value = self.problem.problem.highs.getOptionValue(name)
+        return value
+
+    @property
+    def verbosity(self):
+        return self._verbosity
+
+    @verbosity.setter
+    def verbosity(self, value):
+        self._verbosity = value
+        self._option("output_flag", bool(value))
+        self._option("log_to_console", bool(value))
+
+    @property
+    def timeout(self):
+        limit = self._get_option("time_limit", INF)
+        return None if limit >= INF else limit
+
+    @timeout.setter
+    def timeout(self, value):
+        self._option("time_limit", INF if value is None else float(value))
+
+    @property
+    def presolve(self):
+        return self._presolve
+
+    @presolve.setter
+    def presolve(self, value):
+        if value == "auto":
+            # presolve a solve that starts from scratch, not one that continues from a basis
+            setting = "choose"
+        elif value in (True, False):
+            setting = "on" if value else "off"
+        else:
+            raise ValueError("presolve must be True, False or 'auto'")
+        self._presolve = value
+        if self.problem is not None:
+            self.problem.problem.presolve_auto = value == "auto"
+        self._option("presolve", setting)
+
+    def _tolerance_functions(self):
+        def accessor(option):
+            return (lambda: self._get_option(option, None), lambda value: self._option(option, float(value)))
+
+        return {
+            "feasibility": (
+                lambda: self._get_option("primal_feasibility_tolerance", 1e-7),
+                lambda value: (
+                    self._option("primal_feasibility_tolerance", float(value)),
+                    self._option("dual_feasibility_tolerance", float(value)),
+                ),
+            ),
+            "optimality": accessor("dual_feasibility_tolerance"),
+            "integrality": accessor("mip_feasibility_tolerance"),
+        }
+
+
+class Model(interface.Model):
+    """An optlang model that solves with HiGHS."""
+
+    def _initialize_problem(self):
+        self.problem = Problem()
+
+    def _initialize_model_from_problem(self, problem):
+        raise NotImplementedError("A HiGHS model cannot be built from a highspy problem; add variables and constraints.")
+
+    def _initialize_configuration(self):
+        self.configuration = Configuration(problem=self)
+
+    # variables --------------------------------------------------------------------------------------
+
+    def _apply_variable_bounds(self, variable):
+        # a variable that was created with problem=model and is not added yet gets its bounds when it is
+        if variable.name in self.problem._var_index:
+            self.problem.set_variable_bounds(variable.name, variable.lb, variable.ub)
+
+    def _add_variables(self, variables):
+        super()._add_variables(variables)
+        self.problem.add_variables(variables)
+
+    def _remove_variables(self, variables):
+        names = [variable.name for variable in variables]
+        for variable in variables:
+            if variable.name not in self._variables:
+                raise LookupError(f"Variable {variable.name} not in solver")
+        affected = set()
+        for variable in variables:
+            affected.update(self._variables_to_constraints_mapping.pop(variable.name, ()))
+            variable.problem = None
+            del self._variables[variable.name]
+        replacements = {variable: 0 for variable in variables}
+        for name in affected:
+            constraint = self._constraints[name]
+            constraint.__dict__.setdefault("_removed_variables", {}).update(replacements)
+        # the objective rebuilds its expression from the problem when it is read
+        self.problem.remove_variables(names)
+
+    # constraints ------------------------------------------------------------------------------------
+
+    def _add_constraints(self, constraints, sloppy=False):
+        if sloppy is False:
+            for constraint in constraints:
+                if not constraint.is_Linear:
+                    raise ValueError("The HiGHS interface only supports linear constraints.")
+                if constraint.indicator_variable is not None:
+                    raise ValueError("The HiGHS interface does not support indicator constraints.")
+        super()._add_constraints(constraints, sloppy=sloppy)
+        self.problem.add_rows(constraints, [constraint.coefficient_dict() for constraint in constraints])
+
+    def _remove_constraints(self, constraints):
+        names = [constraint.name for constraint in constraints]
+        # optlang removes a variable by editing the constraints that the mapping lists for it, so the
+        # mapping must not list a constraint that is gone
+        for constraint in constraints:
+            for variable in constraint.variables:
+                self._variables_to_constraints_mapping.get(variable.name, set()).discard(constraint.name)
+        super()._remove_constraints(constraints)
+        self.problem.remove_constraints(names)
+
+    # objective --------------------------------------------------------------------------------------
+
+    @interface.Model.objective.setter
+    def objective(self, value):
+        super(Model, Model).objective.fset(self, value)
+        value.problem = None
+        if value is None:
+            self.problem.set_objective({}, 0, "max")
+        else:
+            offset, coefficients, quadratic = parse_optimization_expression(value)
+            if quadratic:
+                raise ValueError("The HiGHS interface only supports linear objectives.")
+            self.problem.set_objective({v.name: c for v, c in coefficients.items()}, offset, value.direction)
+        value.problem = self
+
+    # solving ----------------------------------------------------------------------------------------
+
+    def _optimize(self):
+        return self.problem.optimize()
+
+    def _get_primal_values(self):
+        problem = self.problem
+        if problem._solution is None:
+            return [None] * len(problem._var_names)
+        return problem._solution[0].tolist()
+
+    def _get_reduced_costs(self):
+        problem = self.problem
+        if problem._solution is None:
+            return [None] * len(problem._var_names)
+        return problem._solution[1].tolist()
+
+    def _get_constraint_values(self):
+        problem = self.problem
+        if problem._solution is None:
+            return [None] * len(problem._con_names)
+        return problem._solution[2].tolist()
+
+    def _get_shadow_prices(self):
+        problem = self.problem
+        if problem._solution is None:
+            return [None] * len(problem._con_names)
+        return problem._solution[3].tolist()
+
+    def _get_variables_names(self):
+        self.update()
+        return list(self.problem._var_names)
+
+    def _get_constraint_names(self):
+        self.update()
+        return list(self.problem._con_names)
+
+    @property
+    def is_integer(self):
+        self.update()
+        return bool(self.problem._integer)
+
+
+def register_highs_interface() -> None:
+    """Make ``"highs"`` a solver name of cobra (``model.solver = "highs"``)."""
+    import sys
+
+    import cobra.util.solver as cobra_solver
+
+    module = sys.modules[__name__]
+    cobra_solver.solvers["highs"] = module
+    try:
+        from cobra.core import configuration
+
+        configuration.SOLVERS["highs"] = module
+    except (ImportError, AttributeError):  # pragma: no cover - older cobra
+        pass

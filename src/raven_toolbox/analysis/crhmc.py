@@ -521,11 +521,13 @@ def _fix_thin_reactions(fva: _Fva, lb0, ub0, fb, min_flux_width: float):
     Returns ``(lb, ub, fixed, thin_free)``.
     """
     w = fb[:, 1] - fb[:, 0]
-    thin = (w < min_flux_width) & (ub0 > lb0)
+    # a range that equals min_flux_width up to the rounding of an LP solution (1e-6 of it) counts as below it, so the
+    # result does not depend on which side of the threshold the last digit of a solver falls
+    thin = (w < min_flux_width * (1 + 1e-6)) & (ub0 > lb0)
     blocked_width = min(1e-9, min_flux_width)
     blocked = np.flatnonzero(thin & (w < blocked_width))
     cand = np.flatnonzero(thin & (w >= blocked_width))
-    wide = np.flatnonzero((w >= min_flux_width) & (ub0 > lb0))
+    wide = np.flatnonzero((w >= min_flux_width * (1 + 1e-6)) & (ub0 > lb0))
     wide = wide[np.argsort(w[wide], kind="stable")]  # narrowest first: the most likely to be affected
     n_quick = 25
 

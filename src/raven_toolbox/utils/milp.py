@@ -8,23 +8,22 @@ that solves it.
 The backends are:
 
 * ``"gurobi"`` for models on the gurobi interface. Every setting is applied.
-* ``"glpk"`` for models on the glpk and glpk_exact interfaces. ``time_limit`` and ``presolve`` are
-  applied.
-* ``"highs"`` for models on the scipy interface, and for a model on any interface when it is named
-  with ``backend="highs"``. The backend reads the model into arrays and solves them with
-  ``scipy.optimize.milp``, which runs HiGHS. ``time_limit``, ``mip_gap`` and ``presolve`` are
-  applied.
+* ``"highs"`` for every other model, and for any model when it is named with ``backend="highs"``.
+  HiGHS is the default solver when Gurobi is not set. A model on another interface is copied to
+  the highs interface of :mod:`raven_toolbox.utils.highs_interface`, which solves it with
+  ``highspy``. Every setting is applied.
+* ``"glpk"`` for a model when it is named with ``backend="glpk"``; the model must be on the glpk or
+  glpk_exact interface. ``time_limit`` and ``presolve`` are applied.
 
 A setting that the backend does not apply is listed in :attr:`MilpResult.ignored`.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
-import numpy as np
-from scipy import sparse
-from scipy.optimize import Bounds, LinearConstraint, milp
+from raven_toolbox.utils import highs_interface
 
 #: Result statuses. ``"time_limit"`` can come with or without a solution.
 STATUSES = ("optimal", "feasible", "time_limit", "infeasible", "unbounded", "error")
@@ -113,6 +112,7 @@ _OPTLANG_STATUS = {
     "time_limit": "time_limit",
     "infeasible": "infeasible",
     "unbounded": "unbounded",
+    "infeasible_or_unbounded": "infeasible",
 }
 
 
@@ -160,77 +160,30 @@ def _solve_glpk(model, s: MilpSettings) -> MilpResult:
     return _from_optlang(model, "glpk", ignored, has_solution, None)
 
 
-def _linear_terms(expression, index: dict[str, int]) -> tuple[list[int], list[float], float]:
-    """Column indices, coefficients and constant of a linear optlang expression."""
-    cols: list[int] = []
-    vals: list[float] = []
-    constant = 0.0
-    for key, coefficient in expression.as_coefficients_dict().items():
-        name = getattr(key, "name", None)
-        if name in index:
-            cols.append(index[name])
-            vals.append(float(coefficient))
-        elif key == 1:
-            constant += float(coefficient)
-        else:
-            raise ValueError(f"the expression has the nonlinear term {key}")
-    return cols, vals, constant
-
-
-def _bound(value: float | None, default: float) -> float:
-    return default if value is None else float(value)
+_HIGHS_OPTIONS = (
+    ("time_limit", "time_limit", float), ("mip_gap", "mip_rel_gap", float),
+    ("mip_gap_abs", "mip_abs_gap", float), ("threads", "threads", int),
+    ("seed", "random_seed", int), ("feasibility_tol", "primal_feasibility_tolerance", float),
+    ("optimality_tol", "dual_feasibility_tolerance", float),
+    ("int_feasibility_tol", "mip_feasibility_tolerance", float),
+)
 
 
 def _solve_highs(model, s: MilpSettings) -> MilpResult:
-    variables = list(model.variables)
-    index = {v.name: i for i, v in enumerate(variables)}
-    n = len(variables)
-    lower = np.array([_bound(v.lb, -np.inf) for v in variables])
-    upper = np.array([_bound(v.ub, np.inf) for v in variables])
-    integrality = np.array([0 if v.type == "continuous" else 1 for v in variables])
-
-    cols, vals, offset = _linear_terms(model.objective.expression, index)
-    cost = np.zeros(n)
-    cost[cols] = vals
-    sign = -1.0 if model.objective.direction == "max" else 1.0
-
-    rows: list[int] = []
-    columns: list[int] = []
-    data: list[float] = []
-    row_lower: list[float] = []
-    row_upper: list[float] = []
-    for i, constraint in enumerate(model.constraints):
-        c_cols, c_vals, shift = _linear_terms(constraint.expression, index)
-        rows.extend([i] * len(c_cols))
-        columns.extend(c_cols)
-        data.extend(c_vals)
-        row_lower.append(_bound(constraint.lb, -np.inf) - shift)
-        row_upper.append(_bound(constraint.ub, np.inf) - shift)
-    constraints = ()
-    if row_lower:
-        matrix = sparse.csr_matrix((data, (rows, columns)), shape=(len(row_lower), n))
-        constraints = LinearConstraint(matrix, np.array(row_lower), np.array(row_upper))
-
-    options: dict[str, object] = {"disp": False}
-    if s.time_limit is not None:
-        options["time_limit"] = float(s.time_limit)
-    if s.mip_gap is not None:
-        options["mip_rel_gap"] = float(s.mip_gap)
+    if not isinstance(model, highs_interface.Model):
+        model = highs_interface.Model.clone(model)  # a copy; the model that was passed stays as it is
+    problem = model.problem
+    for field, option, kind in _HIGHS_OPTIONS:
+        value = getattr(s, field)
+        if value is not None:
+            problem.set_option(option, kind(value))
     if s.presolve is not None:
-        options["presolve"] = bool(s.presolve)
-    ignored = tuple(k for k in s.given() if k not in ("time_limit", "mip_gap", "presolve"))
-
-    result = milp(sign * cost, integrality=integrality, bounds=Bounds(lower, upper),
-                  constraints=constraints, options=options)
-    status = {0: "optimal", 1: "time_limit", 2: "infeasible", 3: "unbounded"}.get(
-        result.status, "error")
-    if result.x is None:
-        return MilpResult(status, None, {}, None, "highs", ignored)
-    values = {v.name: float(x) for v, x in zip(variables, result.x, strict=True)}
-    objective = sign * float(result.fun) + offset
-    gap = getattr(result, "mip_gap", None)
-    return MilpResult(status, objective, values, None if gap is None else float(gap), "highs",
-                      ignored)
+        model.configuration.presolve = bool(s.presolve)
+    model.optimize()
+    value = model.objective.value
+    has_solution = value is not None and math.isfinite(value)
+    gap = problem.mip_gap() if has_solution else None
+    return _from_optlang(model, "highs", (), has_solution, gap)
 
 
 _BACKENDS: dict[str, Callable[..., MilpResult]] = {
@@ -238,30 +191,15 @@ _BACKENDS: dict[str, Callable[..., MilpResult]] = {
     "glpk": _solve_glpk,
     "highs": _solve_highs,
 }
-_DEFAULT_BACKEND = {
-    "gurobi_interface": "gurobi",
-    "glpk_interface": "glpk",
-    "glpk_exact_interface": "glpk",
-    "scipy_interface": "highs",
-}
-
-
 def default_backend(model) -> str:
-    """Name of the backend that solves ``model``, from the optlang interface it is on.
+    """Name of the backend that solves ``model``: ``"gurobi"`` for a model on the gurobi interface,
+    ``"highs"`` for every other model.
 
-    Raises
-    ------
-    ValueError
-        If the interface has no backend; pass ``backend="highs"`` to solve the model with HiGHS.
+    HiGHS is the default solver when Gurobi is not set. A model on the glpk interface is solved with
+    HiGHS too; pass ``backend="glpk"`` to solve it with GLPK.
     """
     interface = type(model).__module__.rsplit(".", 1)[-1]
-    try:
-        return _DEFAULT_BACKEND[interface]
-    except KeyError:
-        raise ValueError(
-            f"no MILP backend for the optlang interface {interface!r}; "
-            f"pass backend='highs' to solve the model with HiGHS"
-        ) from None
+    return "gurobi" if interface == "gurobi_interface" else "highs"
 
 
 def solve_milp(model, settings: MilpSettings | None = None, *,
@@ -278,8 +216,8 @@ def solve_milp(model, settings: MilpSettings | None = None, *,
     settings : MilpSettings, optional
         Solver-neutral settings; the solver defaults when omitted.
     backend : {"gurobi", "glpk", "highs"}, optional
-        The backend. The default follows the optlang interface of the model, see
-        :func:`default_backend`.
+        The backend. The default is gurobi for a model on the gurobi interface and highs for every
+        other model, see :func:`default_backend`.
 
     Returns
     -------
@@ -289,8 +227,7 @@ def solve_milp(model, settings: MilpSettings | None = None, *,
     Raises
     ------
     ValueError
-        If the backend is unknown, or the model is on an interface without a default backend and
-        no backend is given.
+        If the backend is unknown.
     """
     name = default_backend(model) if backend is None else backend
     if name not in _BACKENDS:

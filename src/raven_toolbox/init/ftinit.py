@@ -72,6 +72,7 @@ from raven_toolbox.init.merge import group_rxn_scores
 from raven_toolbox.init.model_scores import TranscrData, score_for_init
 from raven_toolbox.init.steps import get_init_steps
 from raven_toolbox.init.taskfill import fill_tasks
+from raven_toolbox.utils import highs_interface
 from raven_toolbox.utils.milp import MilpResult, MilpSettings, default_backend, solve_milp
 
 _FORCE_ON = 0.1  # min flux for a reaction to count as "on" (RAVEN forceOnLim)
@@ -296,11 +297,11 @@ def run_ftinit(
         (non-zero) or off.
     backend : {"gurobi", "glpk", "highs"} or None
         The solver that solves the MILP, see :func:`raven_toolbox.utils.milp.solve_milp`. The
-        default None follows the optlang interface of ``model``. ``"highs"`` builds the MILP on
-        the interface of ``model`` and solves it with HiGHS, so a model on any interface can use
-        it. The ``gurobi`` backend applies every setting above. The ``highs`` backend applies
-        ``time_limit``, ``mip_gap`` and ``presolve``, and the ``glpk`` backend applies
-        ``time_limit`` and ``presolve``; a setting that the backend does not apply has no effect.
+        default None is ``"gurobi"`` for a model on the gurobi interface and ``"highs"`` for every
+        other model. ``"highs"`` builds the MILP on the interface of ``model`` and solves it with
+        HiGHS, so a model on any interface can use it. The ``gurobi`` and ``highs`` backends apply
+        every setting above. The ``glpk`` backend applies ``time_limit`` and ``presolve``; a
+        setting that the backend does not apply has no effect.
 
     Notes
     -----
@@ -319,15 +320,16 @@ def run_ftinit(
     directions = dict(essential_directions or {})
     essential_force = dict(essential_force or {})
     ignore_met_names = set(ignore_mets)
-    prob = model.problem
+    solver_name = default_backend(model.problem.Model()) if backend is None else backend
+    # the HiGHS backend solves on the highs interface, so the MILP is built there
+    prob = highs_interface if solver_name == "highs" else model.problem
     opt = prob.Model()
-    solver_name = default_backend(opt) if backend is None else backend
     if solver_name == "glpk":
         warnings.warn(
             "ftINIT is solving its MILP with GLPK, which rarely solves a genome-scale "
             "ftINIT MILP within time_limit, and the seed, threads, tolerance and MIP-gap "
-            "settings are Gurobi parameters that GLPK ignores. Set "
-            "model.solver = 'gurobi' first, or pass backend='highs'.",
+            "settings are Gurobi and HiGHS parameters that GLPK ignores. Use "
+            "the default backend (HiGHS) or set model.solver = 'gurobi'.",
             stacklevel=2,
         )
     # With presolve "auto" (GLPK's default), optlang solves again from scratch after
