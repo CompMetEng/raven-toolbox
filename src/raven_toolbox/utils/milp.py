@@ -9,8 +9,9 @@ The backends are:
 
 * ``"gurobi"`` for models on the gurobi interface. Every setting is applied.
 * ``"highs"`` for every other model, and for any model when it is named with ``backend="highs"``.
-  HiGHS is the default solver when Gurobi is not set. The backend reads the model into arrays and
-  solves them with ``highspy``. Every setting is applied.
+  HiGHS is the default solver when Gurobi is not set. A model on another interface is copied to
+  the highs interface of :mod:`raven_toolbox.utils.highs_interface`, which solves it with
+  ``highspy``. Every setting is applied.
 * ``"glpk"`` for a model when it is named with ``backend="glpk"``; the model must be on the glpk or
   glpk_exact interface. ``time_limit`` and ``presolve`` are applied.
 
@@ -18,11 +19,11 @@ A setting that the backend does not apply is listed in :attr:`MilpResult.ignored
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
-import highspy
-import numpy as np
+from raven_toolbox.utils import highs_interface
 
 #: Result statuses. ``"time_limit"`` can come with or without a solution.
 STATUSES = ("optimal", "feasible", "time_limit", "infeasible", "unbounded", "error")
@@ -111,6 +112,7 @@ _OPTLANG_STATUS = {
     "time_limit": "time_limit",
     "infeasible": "infeasible",
     "unbounded": "unbounded",
+    "infeasible_or_unbounded": "infeasible",
 }
 
 
@@ -158,107 +160,30 @@ def _solve_glpk(model, s: MilpSettings) -> MilpResult:
     return _from_optlang(model, "glpk", ignored, has_solution, None)
 
 
-def _linear_terms(expression, index: dict[str, int]) -> tuple[list[int], list[float], float]:
-    """Column indices, coefficients and constant of a linear optlang expression."""
-    cols: list[int] = []
-    vals: list[float] = []
-    constant = 0.0
-    for key, coefficient in expression.as_coefficients_dict().items():
-        name = getattr(key, "name", None)
-        if name in index:
-            cols.append(index[name])
-            vals.append(float(coefficient))
-        elif key == 1:
-            constant += float(coefficient)
-        else:
-            raise ValueError(f"the expression has the nonlinear term {key}")
-    return cols, vals, constant
-
-
-def _bound(value: float | None, default: float) -> float:
-    return default if value is None else float(value)
+_HIGHS_OPTIONS = (
+    ("time_limit", "time_limit", float), ("mip_gap", "mip_rel_gap", float),
+    ("mip_gap_abs", "mip_abs_gap", float), ("threads", "threads", int),
+    ("seed", "random_seed", int), ("feasibility_tol", "primal_feasibility_tolerance", float),
+    ("optimality_tol", "dual_feasibility_tolerance", float),
+    ("int_feasibility_tol", "mip_feasibility_tolerance", float),
+)
 
 
 def _solve_highs(model, s: MilpSettings) -> MilpResult:
-    variables = list(model.variables)
-    index = {v.name: i for i, v in enumerate(variables)}
-    n = len(variables)
-    inf = highspy.kHighsInf
-    lp = highspy.HighsLp()
-    lp.num_col_ = n
-    lp.col_lower_ = np.array([_bound(v.lb, -inf) for v in variables])
-    lp.col_upper_ = np.array([_bound(v.ub, inf) for v in variables])
-    integer = np.array([v.type != "continuous" for v in variables])
-
-    cols, vals, offset = _linear_terms(model.objective.expression, index)
-    cost = np.zeros(n)
-    cost[cols] = vals
-    lp.col_cost_ = cost
-    lp.offset_ = offset
-    lp.sense_ = (highspy.ObjSense.kMaximize if model.objective.direction == "max"
-                 else highspy.ObjSense.kMinimize)
-
-    start = [0]
-    indices: list[int] = []
-    data: list[float] = []
-    row_lower: list[float] = []
-    row_upper: list[float] = []
-    for constraint in model.constraints:
-        c_cols, c_vals, shift = _linear_terms(constraint.expression, index)
-        indices.extend(c_cols)
-        data.extend(c_vals)
-        start.append(len(indices))
-        row_lower.append(_bound(constraint.lb, -inf) - shift)
-        row_upper.append(_bound(constraint.ub, inf) - shift)
-    lp.num_row_ = len(row_lower)
-    lp.row_lower_ = np.array(row_lower)
-    lp.row_upper_ = np.array(row_upper)
-    lp.a_matrix_.format_ = highspy.MatrixFormat.kRowwise
-    lp.a_matrix_.start_ = np.array(start, dtype=np.int32)
-    lp.a_matrix_.index_ = np.array(indices, dtype=np.int32)
-    lp.a_matrix_.value_ = np.array(data)
-    if integer.any():
-        lp.integrality_ = [highspy.HighsVarType.kInteger if i else highspy.HighsVarType.kContinuous
-                           for i in integer]
-
-    if s.threads is not None:
-        # HiGHS shares one thread scheduler per process; a new thread count needs a new scheduler
-        highspy.Highs.resetGlobalScheduler(True)
-    h = highspy.Highs()
-    h.setOptionValue("output_flag", False)
-    for value, name, kind in (
-        (s.time_limit, "time_limit", float), (s.mip_gap, "mip_rel_gap", float),
-        (s.mip_gap_abs, "mip_abs_gap", float), (s.threads, "threads", int),
-        (s.seed, "random_seed", int), (s.feasibility_tol, "primal_feasibility_tolerance", float),
-        (s.optimality_tol, "dual_feasibility_tolerance", float),
-        (s.int_feasibility_tol, "mip_feasibility_tolerance", float),
-    ):
-        if value is not None and h.setOptionValue(name, kind(value)) != highspy.HighsStatus.kOk:
-            raise ValueError(f"HiGHS does not accept {name} = {value}")
+    if not isinstance(model, highs_interface.Model):
+        model = highs_interface.Model.clone(model)  # a copy; the model that was passed stays as it is
+    problem = model.problem
+    for field, option, kind in _HIGHS_OPTIONS:
+        value = getattr(s, field)
+        if value is not None:
+            problem.set_option(option, kind(value))
     if s.presolve is not None:
-        h.setOptionValue("presolve", "on" if s.presolve else "off")
-    h.passModel(lp)
-    h.run()
-
-    ms = h.getModelStatus()
-    if ms == highspy.HighsModelStatus.kModelEmpty:
-        # a model without variables or rows: its objective is the constant
-        return MilpResult("optimal", offset, {}, None, "highs")
-    status = {
-        highspy.HighsModelStatus.kOptimal: "optimal",
-        highspy.HighsModelStatus.kInfeasible: "infeasible",
-        highspy.HighsModelStatus.kUnbounded: "unbounded",
-        highspy.HighsModelStatus.kUnboundedOrInfeasible: "infeasible",
-        highspy.HighsModelStatus.kTimeLimit: "time_limit",
-    }.get(ms, "error")
-    info = h.getInfo()
-    has_solution = info.primal_solution_status == highspy.SolutionStatus.kSolutionStatusFeasible
-    if not has_solution:
-        return MilpResult(status, None, {}, None, "highs")
-    x = h.getSolution().col_value
-    values = {v.name: float(x[i]) for i, v in enumerate(variables)}
-    gap = float(info.mip_gap) if integer.any() and np.isfinite(info.mip_gap) else None
-    return MilpResult(status, float(info.objective_function_value), values, gap, "highs")
+        model.configuration.presolve = bool(s.presolve)
+    model.optimize()
+    value = model.objective.value
+    has_solution = value is not None and math.isfinite(value)
+    gap = problem.mip_gap() if has_solution else None
+    return _from_optlang(model, "highs", (), has_solution, gap)
 
 
 _BACKENDS: dict[str, Callable[..., MilpResult]] = {

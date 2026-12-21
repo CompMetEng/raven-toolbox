@@ -95,6 +95,18 @@ class Problem:
 
     # solution handling --------------------------------------------------------------------------
 
+    def set_option(self, name, value):
+        """Set a HiGHS option; a new thread count first resets the scheduler HiGHS shares."""
+        if name == "threads":
+            highspy.Highs.resetGlobalScheduler(True)
+        if self.highs.setOptionValue(name, value) != highspy.HighsStatus.kOk:
+            raise ValueError(f"HiGHS does not accept {name} = {value}")
+
+    def mip_gap(self):
+        """Relative gap of the last solve of a MILP, else None."""
+        info = self.highs.getInfo()
+        return float(info.mip_gap) if self._integer and np.isfinite(info.mip_gap) else None
+
     def _invalidate(self):
         """Forget the solution after a change other than the cost vector."""
         self._structure_changed = True

@@ -72,6 +72,7 @@ from raven_toolbox.init.merge import group_rxn_scores
 from raven_toolbox.init.model_scores import TranscrData, score_for_init
 from raven_toolbox.init.steps import get_init_steps
 from raven_toolbox.init.taskfill import fill_tasks
+from raven_toolbox.utils import highs_interface
 from raven_toolbox.utils.milp import MilpResult, MilpSettings, default_backend, solve_milp
 
 _FORCE_ON = 0.1  # min flux for a reaction to count as "on" (RAVEN forceOnLim)
@@ -319,9 +320,10 @@ def run_ftinit(
     directions = dict(essential_directions or {})
     essential_force = dict(essential_force or {})
     ignore_met_names = set(ignore_mets)
-    prob = model.problem
+    solver_name = default_backend(model.problem.Model()) if backend is None else backend
+    # the HiGHS backend solves on the highs interface, so the MILP is built there
+    prob = highs_interface if solver_name == "highs" else model.problem
     opt = prob.Model()
-    solver_name = default_backend(opt) if backend is None else backend
     if solver_name == "glpk":
         warnings.warn(
             "ftINIT is solving its MILP with GLPK, which rarely solves a genome-scale "
