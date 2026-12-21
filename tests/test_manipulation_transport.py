@@ -113,3 +113,8 @@ def test_irreversible_transport_subsystem(model):
 def test_subsystem_names_each_target_compartment(model):
     added = add_transport_reactions(model, "c", ["m", "e"], ["ATP"], only_to_existing=False)
     assert [r.subsystem for r in added] == ["Transport between c and m", "Transport between c and e"]
+
+
+def test_transport_ids_keep_the_number_of_digits_of_the_model(model):
+    model.add_reactions([cobra.Reaction("tr_007")])
+    assert [r.id for r in add_transport_reactions(model, "c", "m", ["ATP"])] == ["tr_008"]

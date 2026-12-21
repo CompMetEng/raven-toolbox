@@ -110,7 +110,7 @@ def test_name_mode_creates_new_met_with_auto_id(model):
     )
     new = [m for m in model.metabolites if m.name == "AMP"]
     assert len(new) == 1
-    assert new[0].id == "m1"
+    assert new[0].id == "m_0001"
     assert new[0].compartment == "c"
 
 
@@ -321,3 +321,23 @@ def test_new_genes_are_added_in_sorted_order_whatever_the_hash_seed():
 
     orders = {genes_line(seed) for seed in ("0", "3")}
     assert orders == {"YPROBE1,YPROBE10,YPROBE2"}
+
+
+@pytest.mark.parametrize("bad", [
+    {"id": "R2", "equation": "atp_c --> new_c", "gene_reaction_rule": "gX"},
+    {"id": "R2", "equation": "atp_c new_c"},
+    {"id": "R1", "equation": "atp_c --> new_c"},
+])
+def test_a_rejected_specification_leaves_the_model_unchanged(model, bad):
+    specs = [{"id": "R1", "equation": "atp_c --> other_c"}, bad]
+    with pytest.raises(ValueError):
+        add_reactions_from_equations(model, specs, compartment="c", allow_new_genes=False)
+    assert len(model.reactions) == 0
+    assert len(model.metabolites) == 4
+
+
+def test_generated_metabolite_ids_continue_the_numbers_of_the_model(model):
+    model.add_metabolites([cobra.Metabolite("m_0041", name="Z", compartment="c")])
+    add_reactions_from_equations(model, [{"id": "R1", "equation": "ATP --> AMP + IMP"}],
+                                 mets_by="name", compartment="c")
+    assert [m.id for m in model.metabolites][-2:] == ["m_0042", "m_0043"]

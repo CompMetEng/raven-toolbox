@@ -17,8 +17,10 @@ from collections.abc import Mapping
 import cobra
 from cobra import Reaction
 
-from raven_toolbox.manipulation.add import _build_met_index, _stoichiometry
+from raven_toolbox.manipulation.add import _stoichiometry
 from raven_toolbox.utils.gpr import set_gene_rule
+from raven_toolbox.utils.ids import id_sequence
+from raven_toolbox.utils.parse import name_compartment_index
 
 __all__ = ["change_reaction_equations", "change_gene_reaction_rules"]
 
@@ -30,7 +32,7 @@ def change_reaction_equations(
     mets_by: str = "id",
     compartment: str | None = None,
     allow_new_mets: bool = True,
-    new_met_prefix: str = "m",
+    new_met_prefix: str = "m_",
 ) -> list[Reaction]:
     """Replace the stoichiometry of existing reactions.
 
@@ -59,7 +61,8 @@ def change_reaction_equations(
         raise ValueError(f"mets_by must be 'id' or 'name', got {mets_by!r}")
 
     changed: list[Reaction] = []
-    met_index = _build_met_index(model)
+    met_index = name_compartment_index(model)
+    new_ids = id_sequence((m.id for m in model.metabolites), new_met_prefix)
     for rxn_id, equation in equations.items():
         if rxn_id not in model.reactions:
             raise ValueError(f"Reaction {rxn_id!r} not found in the model.")
@@ -71,7 +74,7 @@ def change_reaction_equations(
             mets_by=mets_by,
             compartment=compartment,
             allow_new_mets=allow_new_mets,
-            new_met_prefix=new_met_prefix,
+            new_ids=new_ids,
             met_index=met_index,
         )
 

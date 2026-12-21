@@ -251,3 +251,14 @@ def test_explicit_sep_overrides_the_extension(tmp_path):
     assert path.read_text().splitlines()[0] == "id;deltaG"
     fresh = _toy_model()
     assert load_delta_g(fresh.metabolites, path, sep=";") == 1
+
+
+def test_transport_reactions_need_one_metabolite_in_two_compartments_not_two_without_names():
+    m = cobra.Model("m")
+    for rxn_id, mets in (("R1", {"a_c": -1, "b_m": 1}), ("R2", {"d_c": -1, "d_m": 1})):
+        r = cobra.Reaction(rxn_id)
+        m.add_reactions([r])
+        r.add_metabolites({cobra.Metabolite(i, compartment=i[-1]): c for i, c in mets.items()})
+    add_sbo_terms(m)
+    assert m.reactions.R1.annotation["sbo"] == "SBO:0000176"
+    assert m.reactions.R2.annotation["sbo"] == "SBO:0000655"

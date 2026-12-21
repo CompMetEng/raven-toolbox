@@ -16,7 +16,7 @@ from cobra.core.gene import GPR
 
 from raven_toolbox.utils.gpr import parse_gr_rule, rule_tokens
 from raven_toolbox.utils.ids import next_ids
-from raven_toolbox.utils.parse import eccodes_to_list, subsystem_to_str
+from raven_toolbox.utils.parse import eccodes_to_list, name_compartment_index, subsystem_to_str
 
 #: Core columns recognised in ``mets_df``. Anything else is treated as a
 #: MIRIAM annotation column (the header becomes the namespace key).
@@ -353,7 +353,7 @@ def _apply_mets(
 ) -> None:
     miriam_cols = [c for c in df.columns if c not in DEFAULT_CORE_MET_COLUMNS]
     any_charge = "charge" in df.columns and bool(df["charge"].map(_has_value).any())
-    name_index = _name_compartment_index(model)
+    name_index = name_compartment_index(model)
 
     new_rows: list[pd.Series] = []
     updates: list[tuple[cobra.Metabolite, pd.Series]] = []
@@ -569,10 +569,6 @@ def _prepare_reaction_tables(rxns_df: pd.DataFrame, coeffs_df: pd.DataFrame):
     return rxns_df, coeffs_df
 
 
-def _name_compartment_index(model: cobra.Model) -> dict[tuple[str, str], cobra.Metabolite]:
-    return {(m.name, m.compartment): m for m in model.metabolites}
-
-
 def _update_metabolite(
     met: cobra.Metabolite,
     row: pd.Series,
@@ -700,7 +696,7 @@ def _plan_reactions(
     """
     by_index = "rxnIdx" in rxns_df.columns and "rxnIdx" in coeffs_df.columns
     coeffs_by_key = _group_coeffs(coeffs_df, by_index)
-    name_index = _name_compartment_index(model)
+    name_index = name_compartment_index(model)
     by_signature = {_stoich_signature(r): r for r in model.reactions}
     default_ub = _stored_default_ub(model)
     known_genes = {g.id for g in model.genes}
@@ -763,7 +759,7 @@ def _apply_reactions(
         result.updated_reactions.append(existing.id)
 
     if plan.new:
-        name_index = _name_compartment_index(model)
+        name_index = name_compartment_index(model)
         rows = [(row, {name_index[key]: coef for key, coef in stoich.items()})
                 for row, stoich in plan.new]
         new_rxns = _build_new_reactions(model, rows, miriam_cols, id_prefix, any_score)
@@ -785,7 +781,7 @@ def _check_reaction_tables(model, mets_df, rxns_df, coeffs_df) -> None:
     metabolite that neither the model nor ``mets_df`` has, or when a reaction of one table has
     no row in the other."""
     by_index = "rxnIdx" in rxns_df.columns and "rxnIdx" in coeffs_df.columns
-    known = set(_name_compartment_index(model))
+    known = set(name_compartment_index(model))
     if mets_df is not None:
         known |= {(_text(n), _text(c)) for n, c in zip(mets_df["metNames"], mets_df["comps"],
                                                   strict=False)}

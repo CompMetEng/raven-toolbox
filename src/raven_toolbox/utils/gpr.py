@@ -13,13 +13,14 @@ but ambiguous for the isoenzyme and complex reasoning used across RAVEN and GECK
 from __future__ import annotations
 
 import ast
+import copy
 import re
 import statistics
 from collections.abc import Callable
 from dataclasses import dataclass
 
 import cobra
-from cobra.core.gene import GPR
+from cobra.core.gene import GPR, Gene
 
 #: Score-aggregation functions for combining gene scores across a GPR: isozymes
 #: (genes joined by OR) and complex subunits (joined by AND). Shared by the
@@ -240,6 +241,17 @@ def set_gene_rule(rxn: cobra.Reaction, rule: GPR | str | None) -> None:
     directly.
     """
     rxn.gpr = rule.copy() if isinstance(rule, GPR) else rule_to_gpr(rule)
+
+
+def copy_gene(gene: Gene, model: cobra.Model) -> Gene:
+    """Add a copy of ``gene`` (id, name, annotation and notes) to ``model``, also when no reaction
+    uses it."""
+    new = Gene(gene.id, name=gene.name)
+    new.annotation = copy.deepcopy(gene.annotation)
+    new.notes = copy.deepcopy(gene.notes)
+    new._model = model  # noqa: SLF001 -- cobra adds a gene only with a reaction that uses it
+    model.genes.append(new)
+    return new
 
 
 @dataclass(frozen=True)

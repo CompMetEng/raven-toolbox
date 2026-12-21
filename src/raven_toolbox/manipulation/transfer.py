@@ -16,12 +16,9 @@ from collections.abc import Iterable
 import cobra
 from cobra import Metabolite, Reaction
 
-from raven_toolbox.manipulation.add import _new_met_id
 from raven_toolbox.utils.gpr import set_gene_rule
-
-
-def _name_comp(met: Metabolite) -> str:
-    return f"{met.name}[{met.compartment}]"
+from raven_toolbox.utils.ids import id_sequence
+from raven_toolbox.utils.parse import name_compartment, name_compartment_index
 
 
 def add_reactions_from_model(
@@ -44,7 +41,7 @@ def add_reactions_from_model(
     reactions
         Reaction ID(s) in ``source_model``. Reactions already present in
         ``model`` (by ID) are skipped. A new metabolite keeps the id of the source metabolite
-        unless that id is in use, in which case it gets an automatic ID ``m<N>``.
+        unless that id is in use, in which case it gets a generated ID ``m_0001``, ``m_0002``, ...
     genes
         ``False`` (default): add reactions without GPRs. ``True``: copy each
         reaction's GPR from the source. A string: use it as the GPR for every
@@ -85,30 +82,17 @@ def add_reactions_from_model(
             )
 
     # Match metabolites by name[comp]; create only the genuinely new ones.
-    draft_by_name = {_name_comp(m): m for m in model.metabolites}
+    draft_by_name = name_compartment_index(model)
     new_mets: list[Metabolite] = []
-    pending: set[str] = set()
-    # Track ids minted within this batch so two source mets that share an id
-    # but differ in name[comp] don't collide when add_metabolites runs.
-    pending_ids: set[str] = set()
+    taken = {m.id for m in model.metabolites}  # also the ids given within this call
+    met_ids = id_sequence(taken, "m_")
     for srx in source_rxns:
         for met in srx.metabolites:
-            key = _name_comp(met)
-            if key in draft_by_name or key in pending:
+            key = name_compartment(met)
+            if key in draft_by_name:
                 continue
-            pending.add(key)
-            if met.id not in model.metabolites and met.id not in pending_ids:
-                new_id = met.id
-            else:
-                # _new_met_id only knows the model; loop past in-batch hits too.
-                new_id = _new_met_id(model, "m")
-                while new_id in pending_ids:
-                    n = int(new_id[1:]) + 1
-                    new_id = f"m{n}"
-                    while new_id in model.metabolites:
-                        n += 1
-                        new_id = f"m{n}"
-            pending_ids.add(new_id)
+            new_id = met.id if met.id not in taken else next(i for i in met_ids if i not in taken)
+            taken.add(new_id)
             new_met = Metabolite(
                 new_id,
                 name=met.name,
@@ -132,9 +116,11 @@ def add_reactions_from_model(
     model.add_reactions(added)  # one batch — per-reaction adds are super-linear at scale
 
     for srx, rxn, rule in zip(source_rxns, added, rules, strict=True):
-        rxn.add_metabolites(
-            {draft_by_name[_name_comp(met)]: coef for met, coef in srx.metabolites.items()}
-        )
+        coeffs: dict[Metabolite, float] = {}
+        for met, coef in srx.metabolites.items():  # source metabolites can share one name[comp]
+            target = draft_by_name[name_compartment(met)]
+            coeffs[target] = coeffs.get(target, 0.0) + coef
+        rxn.add_metabolites(coeffs)
         if rule:
             set_gene_rule(rxn, rule)
         rxn.annotation = copy.deepcopy(srx.annotation)

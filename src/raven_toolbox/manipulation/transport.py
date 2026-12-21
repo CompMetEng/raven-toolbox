@@ -10,14 +10,14 @@ builds a ``-1 from / +1 to`` reaction with a sequential ``tr_0001`` ID. As in RA
 """
 from __future__ import annotations
 
-import re
 import warnings
 from collections.abc import Iterable
 
 import cobra
 from cobra import Metabolite, Reaction
 
-from raven_toolbox.manipulation.add import _new_met_id
+from raven_toolbox.utils.ids import id_sequence
+from raven_toolbox.utils.parse import species_name
 
 
 def _index_by_name(mets: Iterable[Metabolite], compartment: str) -> dict[str, Metabolite]:
@@ -28,7 +28,7 @@ def _index_by_name(mets: Iterable[Metabolite], compartment: str) -> dict[str, Me
     """
     out: dict[str, list[Metabolite]] = {}
     for m in mets:
-        out.setdefault(m.name, []).append(m)
+        out.setdefault(species_name(m), []).append(m)
     chosen: dict[str, Metabolite] = {}
     for name, group in out.items():
         if len(group) > 1:
@@ -39,28 +39,6 @@ def _index_by_name(mets: Iterable[Metabolite], compartment: str) -> dict[str, Me
             )
         chosen[name] = group[0]
     return chosen
-
-
-def _transport_id_factory(model: cobra.Model, prefix: str):
-    pattern = re.compile(rf"^{re.escape(prefix)}(\d+)$")
-    used = [int(m.group(1)) for r in model.reactions if (m := pattern.match(r.id))]
-    counter = max(used) + 1 if used else 1
-    reserved: set[str] = set()  # ids already handed out but not yet in model.reactions
-
-    def next_id() -> str:
-        nonlocal counter
-        # A free id must appear within len(reactions)+len(reserved)+1 tries (only that
-        # many are occupied); the bound turns any pathological case into a clear error
-        # instead of spinning forever.
-        for _ in range(len(model.reactions) + len(reserved) + 2):
-            rid = f"{prefix}{counter:04d}"
-            counter += 1
-            if rid not in model.reactions and rid not in reserved:
-                reserved.add(rid)
-                return rid
-        raise RuntimeError(f"could not allocate a free reaction id with prefix {prefix!r}.")
-
-    return next_id
 
 
 def add_transport_reactions(
@@ -95,7 +73,8 @@ def add_transport_reactions(
         create the missing target metabolite (with name, formula, charge and
         annotation of the source) before adding the transport.
     id_prefix : str
-        Prefix for the sequential reaction IDs (``tr_0001``, ...).
+        Prefix for the sequential reaction IDs (``tr_0001``, ...). The numbers continue from the
+        highest one with this prefix, with the same number of digits.
 
     Returns
     -------
@@ -132,8 +111,10 @@ def add_transport_reactions(
     cfg = cobra.Configuration()
     bounds = (cfg.lower_bound, cfg.upper_bound) if reversible else (0.0, cfg.upper_bound)
     from_name = model.compartments.get(from_compartment) or from_compartment
-    next_id = _transport_id_factory(model, id_prefix)
+    rxn_ids = id_sequence((r.id for r in model.reactions), id_prefix)
+    met_ids = id_sequence((m.id for m in model.metabolites), "m_")
 
+    new_mets: list[Metabolite] = []
     added: list[Reaction] = []
     pending_coeffs: list[dict[Metabolite, float]] = []
     for to_comp in to_compartments:
@@ -149,17 +130,17 @@ def add_transport_reactions(
                 if only_to_existing:
                     continue
                 dst = Metabolite(
-                    _new_met_id(model, "m"),
+                    next(met_ids),
                     name=name,
                     compartment=to_comp,
                     formula=src.formula,
                     charge=src.charge,
                 )
                 dst.annotation = dict(src.annotation)
-                model.add_metabolites([dst])
+                new_mets.append(dst)
                 targets[name] = dst
 
-            rxn = Reaction(next_id())
+            rxn = Reaction(next(rxn_ids))
             rxn.name = f"{name} transport, {from_name}-{to_name}"
             rxn.bounds = bounds
             rxn.subsystem = (
@@ -170,6 +151,7 @@ def add_transport_reactions(
             added.append(rxn)
             pending_coeffs.append({src: -1, dst: 1})
 
+    model.add_metabolites(new_mets)
     model.add_reactions(added)  # one batch — per-reaction adds are super-linear at scale
     for rxn, coeffs in zip(added, pending_coeffs, strict=True):
         rxn.add_metabolites(coeffs)

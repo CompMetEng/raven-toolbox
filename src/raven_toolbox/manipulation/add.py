@@ -20,17 +20,22 @@ recognised automatically.
 """
 from __future__ import annotations
 
-import re
 import warnings
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 
 import cobra
 from cobra import Metabolite, Reaction
 from cobra.core.gene import Gene
 
-from raven_toolbox.utils.gpr import rule_to_gpr, set_gene_rule
-from raven_toolbox.utils.parse import parse_name_comp, subsystem_to_str
+from raven_toolbox.utils.gpr import copy_gene, rule_to_gpr, set_gene_rule
+from raven_toolbox.utils.ids import id_sequence
+from raven_toolbox.utils.parse import (
+    name_compartment,
+    name_compartment_index,
+    parse_name_comp,
+    subsystem_to_str,
+)
 
 # Reversibility arrows. ``<=>`` must be tried before ``=>`` (it contains it).
 _REVERSIBLE_ARROWS = ("<=>",)
@@ -82,28 +87,6 @@ def _parse_side(side: str) -> list[tuple[float, str, str | None]]:
     return terms
 
 
-def _new_met_id(model: cobra.Model, prefix: str) -> str:
-    """Next free ``<prefix><int>`` metabolite ID (``m1``, ``m2``, ... for the prefix ``m``)."""
-    pattern = re.compile(rf"^{re.escape(prefix)}(\d+)$")
-    used = [int(m.group(1)) for met in model.metabolites if (m := pattern.match(met.id))]
-    n = max(used) + 1 if used else 1
-    while f"{prefix}{n}" in model.metabolites:
-        n += 1
-    return f"{prefix}{n}"
-
-
-def _build_met_index(model: cobra.Model) -> dict[tuple[str, str | None], Metabolite]:
-    """Build a ``(name, compartment) -> metabolite`` index (the first metabolite of a key is kept).
-
-    The index makes name and ``name[comp]`` resolution O(1) per token, without scanning
-    ``model.metabolites``. Callers update it when they create metabolites, so that later tokens
-    resolve to the metabolites created earlier."""
-    index: dict[tuple[str, str | None], Metabolite] = {}
-    for met in model.metabolites:
-        index.setdefault((met.name, met.compartment), met)
-    return index
-
-
 def _try_existing(
     model: cobra.Model,
     token: str,
@@ -135,10 +118,12 @@ def _resolve_metabolite(
     mets_by: str,
     compartment: str | None,
     allow_new_mets: bool,
-    new_met_prefix: str,
+    new_ids: Iterator[str],
     met_index: dict[tuple[str, str | None], Metabolite],
 ) -> Metabolite:
-    """Resolve an equation token to an existing or newly created Metabolite."""
+    """Resolve an equation token to an existing or newly created Metabolite.
+
+    ``met_index`` is updated with the metabolites created, so that later tokens find them."""
     name, comp = parse_name_comp(token)
 
     if mets_by == "id" and comp is None:
@@ -159,7 +144,7 @@ def _resolve_metabolite(
         # add_reactions_from_model, mergeCompartments on the MATLAB side).
         met = Metabolite(token, name=token, compartment=compartment)
         model.add_metabolites([met])
-        met_index.setdefault((met.name, met.compartment), met)
+        met_index.setdefault(name_compartment(met), met)
         return met
 
     # name-based (mets_by="name") or explicit name[comp]
@@ -181,9 +166,10 @@ def _resolve_metabolite(
             "pass allow_new_mets=True to create it."
         )
     _warn_unknown_compartment(model, target_comp, name)
-    met = Metabolite(_new_met_id(model, new_met_prefix), name=name, compartment=target_comp)
+    new_id = next(i for i in new_ids if i not in model.metabolites)
+    met = Metabolite(new_id, name=name, compartment=target_comp)
     model.add_metabolites([met])
-    met_index.setdefault((met.name, met.compartment), met)
+    met_index.setdefault(name_compartment(met), met)
     return met
 
 
@@ -211,7 +197,7 @@ def _stoichiometry(
     mets_by: str,
     compartment: str | None,
     allow_new_mets: bool,
-    new_met_prefix: str,
+    new_ids: Iterator[str],
     met_index: dict[tuple[str, str | None], Metabolite],
 ) -> tuple[dict[Metabolite, float], bool]:
     """Parse an equation into a {Metabolite: net coefficient} dict + reversibility."""
@@ -240,7 +226,7 @@ def _stoichiometry(
                     mets_by=mets_by,
                     compartment=compartment,
                     allow_new_mets=allow_new_mets,
-                    new_met_prefix=new_met_prefix,
+                    new_ids=new_ids,
                     met_index=met_index,
                 )
             coeffs[met] = coeffs.get(met, 0.0) + sign * coeff
@@ -263,7 +249,7 @@ def add_reactions_from_equations(
     compartment: str | None = None,
     allow_new_mets: bool = True,
     allow_new_genes: bool = True,
-    new_met_prefix: str = "m",
+    new_met_prefix: str = "m_",
 ) -> list[Reaction]:
     """Add reactions defined by equation strings, matching metabolites by ID or name.
 
@@ -293,14 +279,15 @@ def add_reactions_from_equations(
         without an explicit ``[comp]``.
     allow_new_mets
         If True (default), metabolites that are not found are created. A new metabolite gets
-        ``compartment`` (id mode) or an automatic ID ``m1``, ``m2``, ... (name mode).
+        ``compartment`` (id mode) or a generated ID ``m_0001``, ``m_0002``, ... (name mode).
         If False, an unknown metabolite raises ``ValueError``.
     allow_new_genes
         If True (default), genes of a GPR that are not in the model are created and added to the
         model in sorted order, independent of the hash seed. If False, a GPR that references a
         gene not in the model raises ``ValueError``.
     new_met_prefix
-        Prefix for auto-generated metabolite IDs in name mode (default ``"m"``).
+        Prefix of the generated metabolite IDs in name mode (default ``"m_"``, as in RAVEN's
+        ``addMets``). The numbers continue from the highest one with this prefix.
 
     Returns
     -------
@@ -311,11 +298,8 @@ def add_reactions_from_equations(
         raise ValueError(f"mets_by must be 'id' or 'name', got {mets_by!r}")
 
     known_genes = {gene.id for gene in model.genes}
-    added: list[Reaction] = []
-    pending_coeffs: list[dict[Metabolite, float]] = []
+    # Check every specification first, so that an error leaves the model unchanged.
     pending_ids: set[str] = set()
-    met_index = _build_met_index(model)
-
     for spec in reactions:
         if "id" not in spec:
             raise ValueError(f"Reaction spec missing required 'id': {spec!r}")
@@ -328,18 +312,32 @@ def add_reactions_from_equations(
             )
         if "equation" not in spec:
             raise ValueError(f"Reaction {rxn_id!r} spec missing required 'equation'.")
+        _split_equation(spec["equation"])
+        if not allow_new_genes and spec.get("gene_reaction_rule"):
+            missing = sorted(set(rule_to_gpr(spec["gene_reaction_rule"]).genes) - known_genes)
+            if missing:
+                raise ValueError(
+                    f"Reaction {rxn_id!r} references genes not in the model: "
+                    f"{missing}. Set allow_new_genes=True or add them first."
+                )
+        pending_ids.add(rxn_id)
 
+    added: list[Reaction] = []
+    pending_coeffs: list[dict[Metabolite, float]] = []
+    met_index = name_compartment_index(model)
+    new_ids = id_sequence((m.id for m in model.metabolites), new_met_prefix)
+    for spec in reactions:
         coeffs, reversible = _stoichiometry(
             model,
             spec["equation"],
             mets_by=mets_by,
             compartment=compartment,
             allow_new_mets=allow_new_mets,
-            new_met_prefix=new_met_prefix,
+            new_ids=new_ids,
             met_index=met_index,
         )
 
-        rxn = Reaction(rxn_id, name=spec.get("name", ""))
+        rxn = Reaction(spec["id"], name=spec.get("name", ""))
         if "bounds" in spec:
             rxn.bounds = tuple(spec["bounds"])
         else:
@@ -349,7 +347,6 @@ def add_reactions_from_equations(
         if "subsystem" in spec:
             rxn.subsystem = subsystem_to_str(spec["subsystem"])
 
-        pending_ids.add(rxn_id)
         pending_coeffs.append(coeffs)
         added.append(rxn)
 
@@ -363,23 +360,13 @@ def add_reactions_from_equations(
              for g in rule_to_gpr(spec["gene_reaction_rule"]).genes} - known_genes
         )
         for gene_id in new_genes:
-            gene = Gene(gene_id)
-            gene._model = model
-            model.genes.append(gene)
+            copy_gene(Gene(gene_id), model)
 
     for spec, rxn, coeffs in zip(reactions, added, pending_coeffs, strict=True):
         rxn.add_metabolites(coeffs)
 
         rule = spec.get("gene_reaction_rule", "")
         if rule:
-            if not allow_new_genes:
-                missing = sorted(set(rule_to_gpr(rule).genes) - known_genes)
-                if missing:
-                    raise ValueError(
-                        f"Reaction {rxn.id!r} references genes not in the model: "
-                        f"{missing}. Set allow_new_genes=True or add them first."
-                    )
             set_gene_rule(rxn, rule)
-            known_genes.update(gene.id for gene in rxn.genes)
 
     return added

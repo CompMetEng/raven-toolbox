@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import copy
 import warnings
+from collections import Counter
 from collections.abc import Callable, Iterable
 
 import cobra
 
-from raven_toolbox.utils.gpr import set_gene_rule
+from raven_toolbox.manipulation.simplify import contract_model
+from raven_toolbox.utils.gpr import copy_gene, set_gene_rule
+from raven_toolbox.utils.parse import base_id, name_compartment_index, species_name
 
 # Compartments produced by merge_compartments (RAVEN uses 's' for "system").
 _MERGED_COMPARTMENT = "s"
@@ -47,9 +50,9 @@ def merge_compartments(
 
     Metabolites that share a key become one metabolite in the merged compartment, and their
     stoichiometric contributions are summed per reaction. A reaction whose metabolites all cancel
-    (``A[c] → A[m]`` becomes ``A → A``) is always deleted. The objective is
-    carried over to the returned model. ``deleted_single_met_reactions`` lists the reactions whose
-    metabolites all cancelled and, with ``drop_single_metabolite_reactions=True``, those reduced to
+    (``A[c] → A[m]`` becomes ``A → A``) is always deleted, and metabolites without a reaction are
+    left out, as in RAVEN. The objective is carried over to the returned model.
+    ``deleted_single_met_reactions`` lists the reactions whose metabolites all cancelled and, with ``drop_single_metabolite_reactions=True``, those reduced to
     one metabolite. RAVEN's ``deletedRxns`` lists only the latter, so it is empty with
     ``deleteRxnsWithOneMet`` off.
 
@@ -71,7 +74,7 @@ def merge_compartments(
     preserve the note: RAVEN joins the key and the free text into one string, which
     :func:`~raven_toolbox.io.read_yaml_model` reads back as the free-text note, and
     :func:`~raven_toolbox.io.write_matlab_model` and :func:`~raven_toolbox.io.read_matlab_model`
-    carry no metabolite notes. The localisation functions then key the metabolite by its id
+    carry only the free-text note. The localisation functions then key the metabolite by its id
     without the suffix of its own compartment, so a merged ``ACCOA_c`` in compartment ``s`` gets the key
     ``ACCOA_c``, and no error is raised.
 
@@ -87,12 +90,13 @@ def merge_compartments(
     base_metabolite : Callable[[cobra.Metabolite], str] or None
         Maps a metabolite to the compartment-independent key that decides which
         metabolites are the same species (two compartment copies with one key become one
-        metabolite). The default ``None`` removes a trailing ``_<compartment>`` suffix from the
-        id (``glc__D_c`` and ``glc__D_e`` both give ``glc__D``). A model that uses a different
-        id per compartment for the same species, for example the ``s_####`` ids of yeast-GEM,
-        needs ``base_metabolite=lambda m: m.name`` (or an annotation key) to merge the
-        compartments; the same callable is passed to
-        :func:`~raven_toolbox.localization.assign_compartments`. The key decides the grouping
+        metabolite). The default ``None`` uses the metabolite name, as RAVEN's
+        ``mergeCompartments`` does; for a metabolite without a name it is the id without a trailing
+        ``_<compartment>`` suffix (``glc__D_c`` and ``glc__D_e`` both give ``glc__D``).
+        :func:`~raven_toolbox.localization.assign_compartments` has its own default key, based on
+        the ids; a model that uses a different id per compartment for the same species, for
+        example the ``s_####`` ids of yeast-GEM, needs ``base_metabolite=lambda m: m.name``
+        there. The key decides the grouping
         only. The merged metabolite keeps the id, name, formula, charge, annotation and notes of
         one of its copies and never gets an id built from the key. The copy is the one already in
         ``merged_id`` if there is one, otherwise the copy whose id sorts first (``ACCOA_c``
@@ -109,110 +113,73 @@ def merge_compartments(
         the model.
     deduplicate_reactions : bool
         With ``True`` (the default), reactions that are identical after the merge (same
-        stoichiometry and same reversibility) are reduced to the first one; the others are
-        listed in ``deduplicated_reactions``.
+        stoichiometry and same reversibility) are merged into the first one with
+        :func:`~raven_toolbox.manipulation.contract_model`, as in RAVEN: it gets the widest bounds,
+        the largest objective coefficient and the isozymes of all of them. The others are listed
+        in ``deduplicated_reactions``.
     """
-    out = model.copy()
-    key = base_metabolite if base_metabolite is not None else _base_id
+    key = base_metabolite if base_metabolite is not None else species_name
 
-    # 1. For each metabolite, derive its compartment-agnostic key. Two mets in different
-    #    compartments sharing the key collapse to one.
-    new_to_old: dict[str, list[cobra.Metabolite]] = {}
-    for m in list(out.metabolites):
-        base = key(m)
-        new_to_old.setdefault(base, []).append(m)
+    # 1. Metabolites with the same key become one.
+    groups: dict[str, list[cobra.Metabolite]] = {}
+    for m in model.metabolites:
+        groups.setdefault(key(m), []).append(m)
 
-    # 2. Build the merged metabolites and rewrite reactions. Each merged metabolite is a copy of one
-    #    member, chosen as the docstring states. Groups are disjoint and model ids are unique, so the
-    #    chosen ids are unique too.
+    # 2. Each merged metabolite is a copy of one member, chosen as the docstring states. Groups are
+    #    disjoint and model ids are unique, so the chosen ids are unique too.
     protos = {}
-    for base, mets in new_to_old.items():
+    for base, mets in groups.items():
         in_target = [m for m in mets if m.compartment == merged_id]
         protos[base] = min(in_target or mets, key=lambda m: m.id)
-    base_id_count: dict[str, int] = {}
-    for proto in protos.values():
-        base_id_count[_base_id(proto)] = base_id_count.get(_base_id(proto), 0) + 1
-    canonical: dict[str, cobra.Metabolite] = {}
+    base_id_count = Counter(base_id(proto) for proto in protos.values())
+    canonical: dict[cobra.Metabolite, cobra.Metabolite] = {}
     for base, proto in protos.items():
-        mid = proto.id
-        new_met = cobra.Metabolite(mid, name=proto.name, compartment=merged_id,
-                                    formula=proto.formula, charge=proto.charge)
-        new_met.notes = copy.deepcopy(proto.notes or {})
-        new_met.annotation = copy.deepcopy(proto.annotation or {})
-        stored = _base_id(proto)
-        new_met.notes[MERGED_BASE_ID_NOTE] = stored if base_id_count[stored] == 1 else mid
+        new_met = _copy_metabolite(proto, proto.id, merged_id)
+        stored = base_id(proto)
+        new_met.notes[MERGED_BASE_ID_NOTE] = stored if base_id_count[stored] == 1 else proto.id
         new_met._bound = proto._bound
-        canonical[base] = new_met
+        canonical.update(dict.fromkeys(groups[base], new_met))
 
-    # Rewrite all reactions: replace each metabolite with its canonical, summing
-    # coefficients where multiple original mets collapse to one.
-    rewritten: dict[str, dict[str, float]] = {}
-    for r in list(out.reactions):
-        new_stoich: dict[cobra.Metabolite, float] = {}
-        for m, coeff in list(r.metabolites.items()):
-            canon = canonical[key(m)]
-            new_stoich[canon] = new_stoich.get(canon, 0.0) + coeff
-        # Drop zero net coefficients (substrate + product of the same base met cancel).
-        new_stoich = {m: c for m, c in new_stoich.items() if c != 0.0}
-        rewritten[r.id] = {m.id: c for m, c in new_stoich.items()}
-
-    # Now build a fresh model with the canonical mets + rewritten reactions; the
-    # cobra in-place rewrite would require careful constraint surgery, so a clean
-    # rebuild is simpler and less error-prone.
-    merged = cobra.Model(out.id or "merged")
-    merged.solver = out.problem  # else cobra's global default, not the model's
+    # 3. Rewrite the reactions in a new model, summing the coefficients of merged metabolites.
+    merged = cobra.Model(model.id or "merged")
+    merged.solver = model.problem  # else cobra's global default, not the model's
     merged.compartments = {merged_id: merged_name}
-    merged.add_metabolites(list(canonical.values()))
+    for gene in model.genes:
+        copy_gene(gene, merged)
     deleted_single: list[str] = []
-    deduplicated: list[str] = []
-    seen_signatures: dict[tuple, str] = {}
+    objective: dict[cobra.Reaction, float] = {}
     keep_reactions: list[cobra.Reaction] = []
-    for r in out.reactions:
-        stoich = rewritten[r.id]
+    for r in model.reactions:
+        summed: dict[cobra.Metabolite, float] = {}
+        for m, coeff in r.metabolites.items():
+            summed[canonical[m]] = summed.get(canonical[m], 0.0) + coeff
+        stoich = {m: c for m, c in summed.items() if c != 0.0}
         # Only reactions that *became* trivial through merging are dropped. One
         # that already had a single metabolite is an exchange/boundary reaction
         # (``=> glucose``), and deleting those silently strips the model of its
         # medium and its biomass reaction. RAVEN reserves them the same way.
         was_single = len(r.metabolites) <= 1
-        if drop_single_metabolite_reactions and len(stoich) <= 1 and not was_single:
+        if not stoich or (drop_single_metabolite_reactions and len(stoich) == 1 and not was_single):
             deleted_single.append(r.id)
             continue
-        if not stoich:  # everything cancelled
-            deleted_single.append(r.id)
-            continue
-        sig = (frozenset(stoich.items()), bool(r.lower_bound < 0), bool(r.upper_bound > 0))
-        if deduplicate_reactions and sig in seen_signatures:
-            deduplicated.append(r.id)
-            continue
-        seen_signatures[sig] = r.id
-        new_r = cobra.Reaction(r.id, name=r.name, lower_bound=r.lower_bound,
-                                upper_bound=r.upper_bound)
-        new_r.add_metabolites({merged.metabolites.get_by_id(mid): c for mid, c in stoich.items()})
-        set_gene_rule(new_r, r.gpr)
-        if r.subsystem:
-            new_r.subsystem = r.subsystem
-        new_r.notes = dict(r.notes or {})
+        new_r = _copy_reaction(r, r.id, stoich)
         keep_reactions.append(new_r)
+        if r.objective_coefficient:
+            objective[new_r] = r.objective_coefficient
+    used = {m for r in keep_reactions for m in r.metabolites}
+    merged.add_metabolites([m for m in dict.fromkeys(canonical.values()) if m in used])
     merged.add_reactions(keep_reactions)
 
-    # The merged model is built from scratch, so the objective has to be carried
-    # over explicitly -- without this the caller gets a model that optimises to
-    # 0.0 with no indication why.
-    surviving = {r.id for r in keep_reactions}
-    objective = {
-        merged.reactions.get_by_id(r.id): r.objective_coefficient
-        for r in out.reactions
-        if r.objective_coefficient and r.id in surviving
-    }
     if objective:
         merged.objective = objective
-        merged.objective_direction = out.objective_direction
-    elif any(r.objective_coefficient for r in out.reactions):
+        merged.objective_direction = model.objective_direction
+    elif any(r.objective_coefficient for r in model.reactions):
         warnings.warn(
             "merge_compartments: every reaction carrying an objective coefficient was "
             "removed by the merge; the returned model has no objective.",
             stacklevel=2,
         )
+    deduplicated = contract_model(merged) if deduplicate_reactions else []
     return merged, deleted_single, deduplicated
 
 
@@ -235,8 +202,8 @@ def copy_to_compartment(
     * Prepare the input for a flux comparison between alternative compartmentalisations.
 
     Each copied reaction gets the id ``"<orig_id>_<id_suffix>"``. Each metabolite of the reaction
-    maps to its copy in ``target_compartment``, which is created with the same suffix convention
-    when it does not exist;
+    maps to its copy in ``target_compartment``: the metabolite with the same name there, as in RAVEN,
+    or the one with the id ``"<base id>_<id_suffix>"``, which is created when neither exists;
     a metabolite that is already in ``target_compartment`` is used unchanged. A reaction whose copy
     id is already in the model is skipped. With ``delete_original=True`` the original reactions are
     moved; their metabolites remain in the model.
@@ -263,71 +230,75 @@ def copy_to_compartment(
     """
     out = model.copy()
     suffix = id_suffix if id_suffix is not None else target_compartment
-    if target_compartment not in out.compartments:
-        out.compartments = {**out.compartments,
-                             target_compartment: target_compartment_name or target_compartment}
+    known = {**out.compartments, **out._compartments}  # also compartments without metabolites
+    if target_compartment not in known:
+        out.compartments = {target_compartment: target_compartment_name or target_compartment}
 
-    preexisting_met_ids = {x.id for x in out.metabolites}
-    new_rxn_ids: list[str] = []
-    new_reactions: list[cobra.Reaction] = []
+    by_name = name_compartment_index(out)
+    new_mets: dict[str, cobra.Metabolite] = {}
+    new_reactions: dict[str, cobra.Reaction] = {}
     to_delete: list[str] = []
-    seen_new_ids: set[str] = set()
     for rid in list(reactions):
         if rid not in out.reactions:
             raise ValueError(f"reaction {rid!r} not in model")
         src = out.reactions.get_by_id(rid)
         new_id = f"{rid}_{suffix}"
-        if new_id in out.reactions or new_id in seen_new_ids:
+        if new_id in out.reactions or new_id in new_reactions:
             continue  # already copied; idempotent
-        seen_new_ids.add(new_id)
         new_stoich: dict[cobra.Metabolite, float] = {}
         for m, coeff in src.metabolites.items():
-            target_met = _met_in_compartment(out, m, target_compartment, suffix=suffix)
-            new_stoich[target_met] = coeff
-        new_r = cobra.Reaction(new_id, name=src.name,
-                                lower_bound=src.lower_bound, upper_bound=src.upper_bound)
-        new_r.add_metabolites(new_stoich)
-        set_gene_rule(new_r, src.gpr)
-        if src.subsystem:
-            new_r.subsystem = src.subsystem
-        new_r.notes = dict(src.notes or {})
-        new_reactions.append(new_r)
-        new_rxn_ids.append(new_id)
+            target = _met_in_compartment(out, m, target_compartment, suffix, by_name, new_mets)
+            new_stoich[target] = new_stoich.get(target, 0.0) + coeff
+        new_reactions[new_id] = _copy_reaction(src, new_id, new_stoich)
         if delete_original:
             to_delete.append(src.id)
 
-    out.add_reactions(new_reactions)  # one batch — per-reaction adds are super-linear at scale
+    out.add_metabolites(list(new_mets.values()))
+    out.add_reactions(list(new_reactions.values()))  # one batch: single adds are slow at scale
     if to_delete:
         out.remove_reactions(to_delete, remove_orphans=False)
-
-    new_met_ids = [m.id for m in out.metabolites if m.id not in preexisting_met_ids]
-    return out, new_rxn_ids, new_met_ids
+    return out, list(new_reactions), list(new_mets)
 
 
 # ----------------------------------------------------------------- helpers
 
-def _base_id(m: cobra.Metabolite) -> str:
-    """Strip the trailing ``_<compartment>`` suffix from a metabolite id (if present)."""
-    if m.compartment and m.id.endswith(f"_{m.compartment}"):
-        return m.id[: -(len(m.compartment) + 1)]
-    return m.id
+def _copy_reaction(
+    src: cobra.Reaction, new_id: str, stoichiometry: dict[cobra.Metabolite, float]
+) -> cobra.Reaction:
+    """A copy of ``src`` with another id and stoichiometry, in no model."""
+    new = cobra.Reaction(new_id, name=src.name, lower_bound=src.lower_bound,
+                         upper_bound=src.upper_bound)
+    new.add_metabolites(stoichiometry)
+    set_gene_rule(new, src.gpr)
+    new.subsystem = src.subsystem
+    new.annotation = copy.deepcopy(src.annotation)
+    new.notes = copy.deepcopy(src.notes)
+    return new
 
 
-def _met_in_compartment(model: cobra.Model, source: cobra.Metabolite,
-                        compartment: str, *, suffix: str | None = None) -> cobra.Metabolite:
-    """Return the copy of ``source`` in ``compartment``, creating it when it does not exist.
+def _copy_metabolite(src: cobra.Metabolite, new_id: str, compartment: str) -> cobra.Metabolite:
+    """A copy of ``src`` with another id and compartment, in no model."""
+    new = cobra.Metabolite(new_id, name=src.name, compartment=compartment, formula=src.formula,
+                           charge=src.charge)
+    new.annotation = copy.deepcopy(src.annotation)
+    new.notes = copy.deepcopy(src.notes)
+    return new
 
-    The new metabolite id is ``"<base>_<suffix>"`` (default ``suffix=compartment``).
-    An existing metabolite with that id is returned unchanged.
-    """
+
+def _met_in_compartment(
+    model: cobra.Model, source: cobra.Metabolite, compartment: str, suffix: str,
+    by_name: dict[tuple[str, str | None], cobra.Metabolite],
+    new_mets: dict[str, cobra.Metabolite],
+) -> cobra.Metabolite:
+    """The copy of ``source`` in ``compartment``: the metabolite with the same name there, else the
+    one with the id ``<base>_<suffix>``, else a new one, which is added to ``new_mets``."""
     if source.compartment == compartment:
         return source
-    base = _base_id(source)
-    new_id = f"{base}_{suffix if suffix is not None else compartment}"
+    if source.name and (source.name, compartment) in by_name:
+        return by_name[source.name, compartment]
+    new_id = f"{base_id(source)}_{suffix}"
     if new_id in model.metabolites:
         return model.metabolites.get_by_id(new_id)
-    new_met = cobra.Metabolite(new_id, name=source.name, compartment=compartment,
-                                formula=source.formula, charge=source.charge)
-    new_met.notes = dict(source.notes or {})
-    model.add_metabolites([new_met])
-    return new_met
+    if new_id not in new_mets:
+        new_mets[new_id] = _copy_metabolite(source, new_id, compartment)
+    return new_mets[new_id]

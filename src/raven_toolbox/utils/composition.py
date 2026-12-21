@@ -14,6 +14,8 @@ from dataclasses import dataclass
 
 import cobra
 
+from raven_toolbox.utils.parse import species_name
+
 __all__ = ["GuessCompositionResult", "guess_composition"]
 
 _ZERO_TOL = 1e-12
@@ -96,26 +98,25 @@ def guess_composition(
 
     A metabolite instance that does not participate in any reaction
     contributes nothing either way: it does not resolve the name and does not
-    block a resolution reached through a different compartment instance.
+    block a resolution reached through a different compartment instance. The same applies to
+    a reaction without other elements, such as an exchange reaction.
     """
     rxn_index = {rxn.id: i for i, rxn in enumerate(model.reactions)}
-    met_index = {met.id: i for i, met in enumerate(model.metabolites)}
+    by_name: dict[str, list[cobra.Metabolite]] = defaultdict(list)
+    for met in model.metabolites:
+        by_name[species_name(met)].append(met)
 
-    original_missing = {met.name for met in model.metabolites if not met.formula}
+    original_missing = {species_name(met) for met in model.metabolites if not met.formula}
     guessed: list[str] = []
 
     predicted = True
     while predicted:
         predicted = False
         known_elements = {met.id: _known_elements(met) for met in model.metabolites}
-        missing_names = sorted({met.name for met in model.metabolites if not met.formula})
+        missing_names = sorted({species_name(met) for met in model.metabolites if not met.formula})
 
         for name in missing_names:
-            instances = sorted(
-                (met for met in model.metabolites if met.name == name),
-                key=lambda m: met_index[m.id],
-            )
-
+            instances = by_name[name]
             current_comp: dict[str, float] | None = None
             status = "missing"
 
@@ -138,6 +139,8 @@ def guess_composition(
                         continue
 
                     comp = {el: v for el, v in net.items() if abs(v) > _ZERO_TOL}
+                    if not comp:  # an exchange reaction, or the other metabolites cancel out
+                        continue
                     signs = {v > 0 for v in comp.values()}
                     if len(signs) > 1:
                         status = "contradiction"

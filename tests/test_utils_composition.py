@@ -159,3 +159,38 @@ def test_already_complete_model_guesses_nothing():
     result = guess_composition(m, print_results=False)
 
     assert result == GuessCompositionResult(guessed=[], could_not_guess=[])
+
+
+def _one_way(*reactions):
+    m = cobra.Model("m")
+    x_e = cobra.Metabolite("x_e", name="x", compartment="e")
+    known = cobra.Metabolite("k_c", name="k", compartment="c", formula="C2H6")
+    for rxn_id in reactions:
+        r = cobra.Reaction(rxn_id)
+        m.add_reactions([r])
+        r.add_metabolites({x_e: -1} if rxn_id.startswith("EX") else {known: -1, x_e: 1})
+    return m
+
+
+def test_an_exchange_reaction_does_not_block_the_guess():
+    m = _one_way("EX_x", "T")
+    guess_composition(m, print_results=False)
+    assert m.metabolites.x_e.formula == "C2H6"
+
+
+def test_a_metabolite_with_only_an_exchange_reaction_is_not_guessed():
+    m = _one_way("EX_x")
+    result = guess_composition(m, print_results=False)
+    assert not m.metabolites.x_e.formula
+    assert "x" not in result.guessed
+
+
+def test_metabolites_without_a_name_are_guessed_separately():
+    m = cobra.Model("m")
+    for i, formula in enumerate(("CH4", "H2O")):
+        r = cobra.Reaction(f"R{i}")
+        m.add_reactions([r])
+        r.add_metabolites({cobra.Metabolite(f"k{i}_c", compartment="c", formula=formula): -1,
+                           cobra.Metabolite(f"u{i}_c", compartment="c"): 1})
+    guess_composition(m, print_results=False)
+    assert (m.metabolites.u0_c.formula, m.metabolites.u1_c.formula) == ("CH4", "H2O")

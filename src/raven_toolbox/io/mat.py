@@ -34,7 +34,7 @@ import scipy.sparse
 
 from raven_toolbox.io.metadata import get_model_metadata
 from raven_toolbox.io.yaml import _default_bounds
-from raven_toolbox.utils.gpr import set_gene_rule
+from raven_toolbox.utils.gpr import copy_gene, set_gene_rule
 from raven_toolbox.utils.parse import eccodes_to_list
 from raven_toolbox.utils.solver import set_raven_tolerance
 
@@ -616,10 +616,8 @@ def read_matlab_model(path: str | Path, *, varname: str | None = None) -> cobra.
     gene_ids = _as_list(_field(struct, "genes"))
     short_names = _column(struct, "geneShortNames", len(gene_ids))
     gene_miriams = _miriam_column(struct, "geneMiriams", len(gene_ids))
-    model.genes += [cobra.Gene(gene_id) for gene_id in gene_ids]
-    for gene, short_name, miriam in zip(model.genes, short_names, gene_miriams, strict=True):
-        gene._model = model  # noqa: SLF001 -- cobra has no public way to add a gene
-        gene.name = short_name
+    for gene_id, short_name, miriam in zip(gene_ids, short_names, gene_miriams, strict=True):
+        gene = copy_gene(cobra.Gene(gene_id, name=short_name), model)
         gene.annotation = miriam
 
     for j, rxn in enumerate(reactions):

@@ -256,3 +256,47 @@ def test_merge_is_independent_of_the_hash_seed():
                              env={**os.environ, "PYTHONHASHSEED": seed}, check=True).stdout
         outputs.add(out)
     assert len(outputs) == 1
+
+
+def test_metabolites_of_one_model_are_not_matched_with_each_other():
+    """Two metabolites of A share name and compartment. A keeps both, as in RAVEN, and the
+    metabolite of B is matched with the first one."""
+    a = _model("A", [cobra.Metabolite(i, name=n, compartment="c")
+                     for i, n in (("x1", "x"), ("x2", "x"), ("y", "y"))],
+               [{"id": "RA", "equation": "x1 + x2 --> y"}])
+    b = _model("B", [cobra.Metabolite("xb", name="x", compartment="c")],
+               [{"id": "RB", "equation": "xb --> "}])
+    merged = merge_models([a, b])
+    assert [m.id for m in merged.metabolites] == ["x1", "x2", "y"]
+    assert {m.id: c for m, c in merged.reactions.RA.metabolites.items()} == {
+        "x1": -1, "x2": -1, "y": 1}
+    assert {m.id: c for m, c in merged.reactions.RB.metabolites.items()} == {"x1": -1}
+
+
+def test_coefficients_of_metabolites_matched_with_one_metabolite_are_summed():
+    a = _model("A", [cobra.Metabolite("xa", name="x", compartment="c")],
+               [{"id": "RA", "equation": "xa --> "}])
+    b = _model("B", [cobra.Metabolite(i, name=n, compartment="c")
+                     for i, n in (("x1", "x"), ("x2", "x"), ("y", "y"))],
+               [{"id": "RB", "equation": "x1 + 2 x2 --> y"}])
+    merged = merge_models([a, b])
+    assert {m.id: c for m, c in merged.reactions.RB.metabolites.items()} == {"xa": -3, "y": 1}
+
+
+def test_merged_model_has_the_solver_of_the_first_model(model_a, model_b):
+    model_a.solver = "scipy"
+    assert merge_models([model_a, model_b]).problem is model_a.problem
+
+
+def test_metabolites_without_a_name_are_matched_by_id():
+    def unnamed(mid, rid, mets):
+        m = cobra.Model(mid)
+        r = cobra.Reaction(rid)
+        m.add_reactions([r])
+        r.add_metabolites({cobra.Metabolite(i, compartment="c"): c for i, c in mets.items()})
+        return m
+
+    merged = merge_models([unnamed("A", "RA", {"a_c": -1, "b_c": 1}),
+                           unnamed("B", "RB", {"b_c": -1, "d_c": 1})])
+    assert [m.id for m in merged.metabolites] == ["a_c", "b_c", "d_c"]
+    assert merged.reactions.RB.reaction == "b_c --> d_c"

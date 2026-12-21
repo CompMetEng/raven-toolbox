@@ -24,6 +24,7 @@ import cobra
 
 from raven_toolbox.manipulation.compartments import MERGED_BASE_ID_NOTE
 from raven_toolbox.utils.gpr import set_gene_rule
+from raven_toolbox.utils.parse import base_id
 
 __all__ = ["AssignmentProposal", "GrowthCondition", "apply_assignment"]
 
@@ -39,9 +40,7 @@ def _base_met(m: cobra.Metabolite) -> str:
     stored = (m.notes or {}).get(MERGED_BASE_ID_NOTE)
     if isinstance(stored, str) and stored:
         return stored
-    if m.compartment and m.id.endswith(f"_{m.compartment}"):
-        return m.id[: -(len(m.compartment) + 1)]
-    return m.id
+    return base_id(m)
 
 
 def _check_unique_keys(metabolites: Iterable[cobra.Metabolite],

@@ -4,10 +4,11 @@ Ported from RAVEN MATLAB: ``manipulation/generateNewIds.m``.
 """
 from __future__ import annotations
 
+import itertools
 import logging
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import Literal
 
 import cobra
@@ -64,6 +65,18 @@ def generate_new_ids(
         raise ValueError(f"entity_type must be 'reactions' or 'metabolites', got {entity_type!r}")
     existing_ids = [e.id for e in getattr(model, _ENTITY_ATTR[entity_type])]
     return next_ids(existing_ids, prefix, quantity, num_length, label=entity_type)
+
+
+def id_sequence(existing_ids: Iterable[str], prefix: str) -> Iterator[str]:
+    """New ids one by one, numbered as :func:`next_ids` numbers them and never one of
+    ``existing_ids``."""
+    existing = set(existing_ids)
+    first = next_ids(existing, prefix)[0]
+    width = len(first) - len(prefix)
+    for number in itertools.count(int(first[len(prefix):])):
+        new_id = f"{prefix}{number:0{width}d}"
+        if new_id not in existing:
+            yield new_id
 
 
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:e[+-]?[0-9]+)?|[+-]?inf", re.IGNORECASE)

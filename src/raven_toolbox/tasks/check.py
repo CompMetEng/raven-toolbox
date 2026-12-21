@@ -155,7 +155,7 @@ def task_name_maps(model: cobra.Model) -> tuple[dict[str, list[str]], dict[str, 
     name_to_ids: dict[str, list[str]] = {}
     comp_to_ids: dict[str, list[str]] = {}
     for m in model.metabolites:
-        name_to_ids.setdefault(f"{m.name}[{m.compartment}]".upper(), []).append(m.id)
+        name_to_ids.setdefault(f"{m.name or m.id}[{m.compartment}]".upper(), []).append(m.id)
         comp_to_ids.setdefault((m.compartment or "").upper(), []).append(m.id)
     return name_to_ids, comp_to_ids
 

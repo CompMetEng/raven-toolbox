@@ -53,7 +53,7 @@ def _equation(rxn: cobra.Reaction) -> str:
     def side(items):
         # A coefficient of 1 is left out, as RAVEN's constructEquations does.
         return " + ".join(
-            f"{'' if abs(coef) == 1 else f'{_num2str(abs(coef))} '}{met.name}[{met.compartment}]"
+            f"{'' if abs(coef) == 1 else f'{_num2str(abs(coef))} '}{met.name or met.id}[{met.compartment}]"
             for met, coef in items
         )
 
@@ -194,7 +194,7 @@ def export_to_excel(
             annotated = m.annotation.get("inchi")
             inchi = annotated if isinstance(annotated, str) else (annotated or [None])[0]
         ws.append([
-            None, f"{m.name}[{m.compartment}]", m.name, None,
+            None, f"{m.name or m.id}[{m.compartment}]", m.name or m.id, None,
             _miriam_string(m.annotation, exclude=("smiles", "inchi")),
             m.formula, inchi, m.compartment, m.id, m.charge,
         ])

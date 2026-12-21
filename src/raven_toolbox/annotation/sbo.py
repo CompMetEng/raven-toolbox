@@ -10,6 +10,8 @@ from collections.abc import Callable, Iterable
 
 import cobra
 
+from raven_toolbox.utils.parse import species_name
+
 DEFAULT_BIOMASS_MET_NAMES: frozenset[str] = frozenset(
     {"biomass", "DNA", "RNA", "protein", "carbohydrate",
      "lipid", "cofactor", "ion"}
@@ -189,7 +191,7 @@ def _default_transport_detector(model: cobra.Model) -> set[str]:
     for rxn in model.reactions:
         by_name: dict[str, set[str | None]] = {}
         for met in rxn.metabolites:
-            by_name.setdefault(met.name, set()).add(met.compartment)
+            by_name.setdefault(species_name(met), set()).add(met.compartment)
         if any(len(comps) >= 2 for comps in by_name.values()):
             out.add(rxn.id)
     return out

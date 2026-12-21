@@ -34,6 +34,7 @@ from optlang.interface import Variable  # untyped (resolves to Any); used for co
 from optlang.symbolics import Real, add, mul
 
 from raven_toolbox.localization.scores import LocalizationScores
+from raven_toolbox.utils.parse import base_id
 
 
 @dataclass
@@ -378,7 +379,7 @@ def apply_localization(
         m_dest = _met_in_compartment(out, m_src, c)
         if m_default.id == m_dest.id:
             continue
-        tr_id = f"tr_{_base_met_id(m_src)}_{c}"
+        tr_id = f"tr_{base_id(m_src)}_{c}"
         if tr_id in out.reactions:
             continue
         tr = cobra.Reaction(tr_id, lower_bound=-1000, upper_bound=1000)
@@ -390,20 +391,12 @@ def apply_localization(
     return out, added
 
 
-def _base_met_id(m: cobra.Metabolite) -> str:
-    """Remove the trailing ``_<compartment>`` suffix (or return the id unchanged)."""
-    if m.compartment and m.id.endswith(f"_{m.compartment}"):
-        return m.id[: -(len(m.compartment) + 1)]
-    return m.id
-
-
 def _met_in_compartment(model: cobra.Model, source: cobra.Metabolite,
                         compartment: str) -> cobra.Metabolite:
     """Return the copy of ``source`` in ``compartment``, created if absent."""
     if source.compartment == compartment:
         return source
-    base = _base_met_id(source)
-    new_id = f"{base}_{compartment}"
+    new_id = f"{base_id(source)}_{compartment}"
     if new_id in model.metabolites:
         return model.metabolites.get_by_id(new_id)
     new_met = cobra.Metabolite(new_id, name=source.name, compartment=compartment,

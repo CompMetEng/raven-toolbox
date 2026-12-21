@@ -27,7 +27,7 @@ import cobra
 import pandas as pd
 
 from raven_toolbox.tasks import Task, check_tasks
-from raven_toolbox.utils.parse import subsystem_to_str
+from raven_toolbox.utils.parse import species_name, subsystem_to_str
 
 
 @dataclass
@@ -111,12 +111,9 @@ def _met_key(met: cobra.Metabolite, *, use_compartments: bool) -> str:
     """Metabolite identity for equation-building: ``name[compartment]``, or the name alone
     when ``use_compartments`` is False. A metabolite without a name is identified by its id,
     without the ``_<compartment>`` suffix when ``use_compartments`` is False."""
-    if met.name:
-        return f"{met.name}[{met.compartment}]" if use_compartments else met.name
-    if use_compartments or not met.compartment:
-        return met.id
-    suffix = f"_{met.compartment}"
-    return met.id[: -len(suffix)] if met.id.endswith(suffix) else met.id
+    if not use_compartments:
+        return species_name(met)
+    return f"{met.name}[{met.compartment}]" if met.name else met.id
 
 
 def _equation_side(pairs: list[tuple[str, float]]) -> list[str]:

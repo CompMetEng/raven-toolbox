@@ -21,6 +21,9 @@
 * Name the struct in the `.mat` file of `export_for_git` `model`, as RAVEN does (was: the model id)
 * Raise `ValueError` for a lower bound above the upper bound in `set_reaction_bounds` and `apply_condition` (was: stored on the reaction, while the solver kept the previous bounds)
 * Mirror the bounds and the objective coefficient of a reaction that `sort_model` reverses (was: only the stoichiometry was reversed, which changed the solutions of the model)
+* Merge metabolites with the same name by default in `merge_compartments`, as RAVEN does (was: with the same id without the compartment suffix)
+* Merge duplicates in `merge_compartments` with `contract_model`: the widest bounds and the genes of all of them (was: the values of the first one), and leave out metabolites without a reaction
+* Name new metabolites `m_0001`, `m_0002`, ... in `add_reactions_from_equations`, `change_reaction_equations`, `add_reactions_from_model` and `add_transport_reactions`, as RAVEN does (was: `m1`, `m2`)
 
 ### Analysis
 
@@ -57,6 +60,7 @@
 ### Annotation
 
 * Assign SBO:0000243 (gene) to genes in `add_sbo_terms` (#212)
+* Skip exchange reactions in `guess_composition` (was: an endless loop, or no formula for a metabolite with an exchange reaction)
 
 ### Model I/O
 
@@ -88,6 +92,14 @@
 * Keep bounds outside the default range in `expand_model` (was: `ValueError` for a lower bound above 1000)
 * Set both bounds at once in `set_exchange_bounds` (was: `ValueError` for an exchange reaction with a forced flux)
 * Accept NumPy scalars in `set_variance_bounds` and `set_exchange_bounds`
+* Use the metabolite with the same name in the target compartment in `copy_to_compartment`, as RAVEN does (was: only one with a matching id)
+* Keep reaction annotations and gene names in `merge_compartments` and `copy_to_compartment`
+* Match the metabolites of a model only with those of the models before it in `merge_models`, as RAVEN does (was: also with each other)
+* Keep the solver of the first model in `merge_models`
+* Leave the model unchanged when a specification of `add_reactions_from_equations` is invalid
+* Sum the coefficients of metabolites with one name and compartment in `add_reactions_from_model` and `merge_models` (was: the last one)
+* Identify metabolites without a name by their id where metabolites are matched by name (was: all of them were the same metabolite)
+* Continue the transport ids of the model with the same number of digits in `add_transport_reactions`
 
 ## 3.0.0b3 (2026-11-22)
 

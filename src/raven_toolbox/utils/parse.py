@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+import cobra
+
 # A metabolite written as ``name[comp]``. The name is greedy so that, for a
 # pathological name that itself contains brackets, the *last* ``[...]`` is taken
 # as the compartment (matching RAVEN getIndexes' ``max(strfind('['))`` rule).
@@ -31,6 +33,36 @@ def parse_name_comp(token: str) -> tuple[str, str | None]:
     if match:
         return match.group("name").strip(), match.group("comp").strip()
     return token.strip(), None
+
+
+def base_id(met: cobra.Metabolite) -> str:
+    """The metabolite id without a trailing ``_<compartment>`` of its own compartment."""
+    if met.compartment and met.id.endswith(f"_{met.compartment}"):
+        return met.id[: -(len(met.compartment) + 1)]
+    return met.id
+
+
+def species_name(met: cobra.Metabolite) -> str:
+    """What the copies of a metabolite in several compartments share: the name, or the
+    :func:`base_id` of a metabolite without a name."""
+    return met.name or base_id(met)
+
+
+def name_compartment(met: cobra.Metabolite) -> tuple[str, str | None]:
+    """The ``name[comp]`` of a metabolite as a tuple; the id replaces an empty name, so that
+    metabolites without a name stay distinct."""
+    return met.name or met.id, met.compartment
+
+
+def name_compartment_index(
+    model: cobra.Model,
+) -> dict[tuple[str, str | None], cobra.Metabolite]:
+    """Map the :func:`name_compartment` of each metabolite to the metabolite, the first one when
+    several share it, as in RAVEN's ``ismember`` on ``name[comp]``."""
+    index: dict[tuple[str, str | None], cobra.Metabolite] = {}
+    for met in model.metabolites:
+        index.setdefault(name_compartment(met), met)
+    return index
 
 
 def subsystem_to_str(value) -> str:

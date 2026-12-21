@@ -135,3 +135,37 @@ def test_intra_batch_id_minting_unique():
     # Both source mets minted distinct ids (m1 and m2) — not a collision.
     new_ids = sorted(m.id for m in draft.metabolites if m.id not in ("atp_c", "adp_c"))
     assert len(new_ids) == 2 and len(set(new_ids)) == 2
+
+
+def test_duplicate_names_resolve_to_the_first_metabolite():
+    """The same metabolite is used by the transfer and by an equation with names."""
+    model = cobra.Model("d")
+    model.add_metabolites([cobra.Metabolite(i, name="x", compartment="c") for i in ("x1", "x2")])
+    src = cobra.Model("s")
+    src.add_metabolites([cobra.Metabolite("xs", name="x", compartment="c"),
+                         cobra.Metabolite("ys", name="y", compartment="c")])
+    add_reactions_from_equations(src, [{"id": "S1", "equation": "xs --> ys"}])
+    add_reactions_from_model(model, src, ["S1"])
+    add_reactions_from_equations(model, [{"id": "E1", "equation": "x[c] --> y[c]"}], mets_by="name")
+    assert model.reactions.S1.metabolites == model.reactions.E1.metabolites
+    assert "x1" in {m.id for m in model.reactions.S1.metabolites}
+
+
+def test_coefficients_of_source_metabolites_with_one_name_are_summed(draft):
+    src = cobra.Model("s")
+    src.add_metabolites([cobra.Metabolite(i, name="Glucose", compartment="c") for i in ("g1", "g2")])
+    add_reactions_from_equations(src, [{"id": "S1", "equation": "g1 + 2 g2 --> "}])
+    add_reactions_from_model(draft, src, ["S1"])
+    assert {m.id: c for m, c in draft.reactions.S1.metabolites.items()} == {"glc_c": -3}
+
+
+def test_metabolites_without_a_name_are_matched_by_id():
+    """cobra gives a metabolite an empty name unless one is set."""
+    model, src = cobra.Model("d"), cobra.Model("s")
+    model.add_metabolites([cobra.Metabolite(i, compartment="c") for i in ("a_c", "b_c")])
+    src.add_metabolites([cobra.Metabolite(i, compartment="c") for i in ("b_c", "d_c")])
+    r = cobra.Reaction("S1")
+    src.add_reactions([r])
+    r.add_metabolites({"b_c": -1, "d_c": 1})
+    add_reactions_from_model(model, src, ["S1"])
+    assert {m.id: c for m, c in model.reactions.S1.metabolites.items()} == {"b_c": -1, "d_c": 1}
