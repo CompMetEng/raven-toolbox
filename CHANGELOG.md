@@ -55,6 +55,11 @@
 * Read whole-number charges as `int` in `read_matlab_model` (was: `float`)
 * Read reactions with both bounds above 1000 in `read_yaml_model` and `read_matlab_model` (was: `ValueError`)
 
+### Curation
+
+* Store EC codes as a list in `batch_curate` (was: one string joined by `;`)
+* Read gene tables as text in `rename_model_genes` and `process_protein_fasta_file` (was: `5723799` could become `5723799.0`)
+
 ## 3.0.0b3 (2026-11-22)
 
 Third beta toward 3.0, with the `experiments` package, scipy solver support and a closer match of `export_for_git`, `get_model_from_homology` and `contract_model` to RAVEN. Changes are relative to 3.0.0b2.

@@ -210,7 +210,7 @@ def test_add_new_reaction_with_existing_mets():
     new = m.reactions.get_by_id("r_0002")
     assert new.name == "ADP phosphorylation"
     assert new.gene_reaction_rule == "YBR456W"
-    assert new.annotation["ec-code"] == "2.7.4.6"
+    assert new.annotation["ec-code"] == ["2.7.4.6"]
     assert new.annotation["kegg.reaction"] == "R00187"
     assert new.notes.get("confidence_score") == 3
 
@@ -1530,3 +1530,13 @@ def test_spaces_inside_the_quotes_of_a_header_cell_are_ignored(tmp_path, header)
     batch_curate_from_tsv(m, mets_tsv=path, met_id_prefix="s_")
     new = m.metabolites.s_0004
     assert new.name == "NADH" and new.compartment == "c" and new.formula == "H2O"
+
+
+def test_several_ec_codes_are_stored_as_a_list():
+    """``eccodes`` holds codes joined by ";", as in RAVEN; the annotation holds a list, as after
+    read_yaml_model."""
+    m = _base_model()
+    rxns_df, coeffs_df = _atp_tables(eccodes="3.6.1.3; 3.6.1.-")
+    with pytest.warns(UserWarning, match="overwritten"):
+        batch_curate(m, rxns_df=rxns_df, rxns_coeffs_df=coeffs_df, rxn_id_prefix="r_")
+    assert m.reactions.get_by_id("r_0001").annotation["ec-code"] == ["3.6.1.3", "3.6.1.-"]

@@ -16,7 +16,7 @@ from cobra.core.gene import GPR
 
 from raven_toolbox.utils.gpr import parse_gr_rule, rule_tokens
 from raven_toolbox.utils.ids import next_ids
-from raven_toolbox.utils.parse import subsystem_to_str
+from raven_toolbox.utils.parse import eccodes_to_list, subsystem_to_str
 
 #: Core columns recognised in ``mets_df``. Anything else is treated as a
 #: MIRIAM annotation column (the header becomes the namespace key).
@@ -883,7 +883,7 @@ def _update_reaction(
         rxn.subsystem = subsystem_to_str(row["subSystems"]) if _has_value(row["subSystems"]) else ""
     if _is_written(row, "eccodes", overwrite_with_empty):
         if _has_value(row["eccodes"]):
-            rxn.annotation["ec-code"] = str(row["eccodes"])
+            rxn.annotation["ec-code"] = eccodes_to_list(row["eccodes"])
         else:
             rxn.annotation.pop("ec-code", None)
     _apply_rxn_notes(rxn, row, overwrite_with_empty, any_score)
@@ -931,7 +931,7 @@ def _build_new_reactions(
         if _has_value(row.get("subSystems")):
             rxn.subsystem = subsystem_to_str(row["subSystems"])
         if _has_value(row.get("eccodes")):
-            rxn.annotation["ec-code"] = str(row["eccodes"])
+            rxn.annotation["ec-code"] = eccodes_to_list(row["eccodes"])
         _apply_rxn_notes(rxn, row)
         if any_score and not _has_value(row.get("rxnConfidenceScores")):
             rxn.notes["confidence_score"] = 0

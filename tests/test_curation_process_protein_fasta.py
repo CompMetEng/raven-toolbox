@@ -80,3 +80,10 @@ def test_sequence_wrapped_at_80_columns(faa_file, gene_table, tmp_path):
     assert lines[1] == "A" * 80
     assert lines[2] == "A" * 80
     assert lines[3] == "A" * 40
+
+
+def test_numeric_headers_in_a_file_with_an_empty_cell_keep_their_text(faa_file, tmp_path):
+    path = tmp_path / "genes.tsv"
+    path.write_text("GenBank_protein\tentrez\nNP_111.1\t5723799\nNP_222.1\t\n")
+    out = process_protein_fasta_file(faa_file, path, "entrez", output_dir=tmp_path)
+    assert out.read_text().splitlines()[0] == ">5723799"
