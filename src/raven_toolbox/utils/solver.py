@@ -5,6 +5,8 @@ gives every LP it solves.
 
 Which function to call:
 
+* :func:`set_default_solver`, called when raven_toolbox is imported, makes Gurobi the default solver
+  of cobra when it works and HiGHS (``raven_toolbox.utils.highs_interface``) otherwise.
 * :func:`set_raven_tolerance` before a model is solved, for the RAVEN solver tolerance.
 * :func:`optimize_model` instead of ``model.optimize()`` when a model may be infeasible and a
   solution with that status is wanted, not an exception.
@@ -43,6 +45,8 @@ The scipy interface of optlang differs from the others in ways that matter for l
 from __future__ import annotations
 
 import contextlib
+import os
+import warnings
 from collections.abc import Iterable
 from itertools import islice
 from typing import Any
@@ -66,6 +70,7 @@ __all__ = [
     "fast_solver_while_building",
     "edit_on_fast_solver",
     "is_scipy_interface",
+    "set_default_solver",
     "constraint_shadow_prices",
     "optimize_model",
 ]
@@ -796,3 +801,64 @@ def constraint_shadow_prices(model, constraint_ids: Iterable[str]) -> np.ndarray
             value -= marginals[rows[constraint.lower_constraint_name]]
         prices[k] = sign * value
     return prices
+
+
+def _gurobi_works() -> bool:
+    """Whether a Gurobi model can be created, which needs gurobipy and a licence."""
+    try:
+        from optlang import gurobi_interface
+
+        gurobi_interface.Model()
+    except Exception:  # not installed, or no licence
+        return False
+    return True
+
+
+def set_default_solver(solver: str | None = None) -> str:
+    """Set the solver of the models that cobra creates from now on.
+
+    Without a name the default is Gurobi when it is installed and licensed, and HiGHS otherwise.
+    HiGHS runs through the optlang interface of :mod:`raven_toolbox.utils.highs_interface`.
+    ``raven_toolbox`` calls this function when it is imported.
+
+    The environment variable ``RAVEN_PYTHON_SOLVER`` names the solver that is used in place of the
+    default (``gurobi``, ``highs``, ``glpk`` or any other name of ``cobra.Configuration().solver``).
+    A model that already exists keeps its solver. ``model.solver = "glpk"`` and
+    ``cobra.Configuration().solver = "glpk"`` change the solver afterwards.
+
+    Parameters
+    ----------
+    solver : str, optional
+        ``"gurobi"``, ``"highs"`` or a name that cobra accepts. Default: the environment variable
+        when it is set, otherwise Gurobi if it works and HiGHS if not.
+
+    Returns
+    -------
+    str
+        The solver that is set: ``"gurobi"``, ``"highs"`` or the name that was given. When a named
+        solver is not available, cobra's default is kept, a warning is given and its name returned.
+
+    Examples
+    --------
+    >>> from raven_toolbox.utils.solver import set_default_solver
+    >>> set_default_solver("highs")
+    'highs'
+    """
+    from raven_toolbox.utils import highs_interface
+
+    highs_interface.register_highs_interface()
+    config = cobra.Configuration()
+    named = solver or os.environ.get("RAVEN_PYTHON_SOLVER", "").strip().lower() or None
+    wanted = (named or "").lower()
+    if wanted == "highs" or (not wanted and not _gurobi_works()):
+        config.solver = highs_interface
+        return "highs"
+    if not wanted:
+        wanted = "gurobi"
+    try:
+        config.solver = wanted
+    except Exception as error:
+        if named:
+            warnings.warn(f"The solver {wanted!r} is not available ({error}); cobra keeps its default.", stacklevel=2)
+        return str(config.solver.__name__).rsplit(".", 1)[-1].replace("_interface", "")
+    return wanted

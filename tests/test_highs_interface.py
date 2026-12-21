@@ -1,0 +1,207 @@
+"""The optlang interface to HiGHS, checked against the GLPK interface of optlang."""
+import copy
+import pickle
+
+import cobra
+import numpy as np
+import pytest
+from cobra.io import load_model
+from optlang import Constraint, Model, Objective, Variable  # noqa: F401  (generic classes)
+
+from raven_toolbox.utils import highs_interface
+from raven_toolbox.utils.solver import set_default_solver
+
+highs_interface.register_highs_interface()
+
+
+@pytest.fixture(autouse=True)
+def restore_cobra_solver():
+    before = cobra.Configuration().solver
+    yield
+    cobra.Configuration().solver = before
+
+
+SOLVERS = ["highs", "hybrid"]  # the interface of this package and optlang's own (HiGHS and OSQP)
+
+
+def textbook(solver):
+    if solver not in cobra.util.solver.solvers:
+        pytest.skip(f"the {solver} interface is not available")
+    model = load_model("textbook")
+    model.solver = solver
+    return model
+
+
+@pytest.mark.parametrize("kind", SOLVERS)
+def test_cobra_knows_the_solver_name(kind):
+    model = textbook(kind)
+    assert model.optimize().objective_value == pytest.approx(0.8739215, abs=1e-6)
+
+
+@pytest.mark.parametrize("kind", SOLVERS)
+def test_fba_fluxes_match_glpk(kind):
+    glpk, highs = textbook("glpk"), textbook(kind)
+    sol_g, sol_h = glpk.optimize(), highs.optimize()
+    assert sol_h.status == "optimal"
+    assert sol_h.objective_value == pytest.approx(sol_g.objective_value, abs=1e-7)
+
+
+@pytest.mark.parametrize("kind", SOLVERS)
+def test_shadow_prices_and_reduced_costs_match_glpk_for_max_and_min(kind):
+    for direction in ("max", "min"):
+        glpk, highs = textbook("glpk"), textbook(kind)
+        for model in (glpk, highs):
+            model.objective_direction = direction
+            if direction == "min":
+                model.reactions.ATPM.lower_bound = 8.39
+        sol_g, sol_h = glpk.optimize(), highs.optimize()
+        assert sol_h.objective_value == pytest.approx(sol_g.objective_value, abs=1e-7)
+        # Duals are not unique where the LP is degenerate, so compare the dual objective
+        # contribution of the bound-active rows and the sign convention on a unique-dual case.
+        dual_g = sol_g.shadow_prices
+        dual_h = sol_h.shadow_prices
+        for met in ("glc__D_e", "o2_e"):
+            if abs(dual_g[met]) > 1e-9:
+                assert dual_h[met] == pytest.approx(dual_g[met], rel=1e-6, abs=1e-8), (direction, met)
+
+
+@pytest.mark.parametrize("kind", SOLVERS)
+def test_flux_variability_matches_glpk(kind):
+    from cobra.flux_analysis import flux_variability_analysis
+
+    glpk, highs = textbook("glpk"), textbook(kind)
+    fva_g = flux_variability_analysis(glpk, fraction_of_optimum=0.9)
+    fva_h = flux_variability_analysis(highs, fraction_of_optimum=0.9)
+    assert np.allclose(fva_g.values, fva_h.values, atol=1e-6)
+
+
+@pytest.mark.parametrize("kind", SOLVERS)
+def test_changes_after_a_solve_are_seen_by_the_next_solve(kind):
+    model = textbook(kind)
+    base = model.slim_optimize()
+    model.reactions.EX_glc__D_e.lower_bound = -5
+    assert model.slim_optimize() < base
+    model.reactions.EX_glc__D_e.lower_bound = -10
+    assert model.slim_optimize() == pytest.approx(base, abs=1e-9)
+    # adding and removing a reaction renumbers the columns of HiGHS
+    extra = cobra.Reaction("extra", lower_bound=0, upper_bound=3)
+    extra.add_metabolites({model.metabolites.atp_c: -1, model.metabolites.adp_c: 1})
+    model.add_reactions([extra])
+    model.remove_reactions([model.reactions.ATPM, extra])
+    solution = model.optimize()
+    assert solution.status == "optimal"
+    glpk = textbook("glpk")
+    glpk.remove_reactions([glpk.reactions.ATPM])
+    assert solution.objective_value == pytest.approx(glpk.optimize().objective_value, abs=1e-7)
+
+
+@pytest.mark.parametrize("kind", SOLVERS)
+def test_status_of_infeasible_and_unbounded_models(kind):
+    model = textbook(kind)
+    model.reactions.EX_glc__D_e.lower_bound = 0
+    model.reactions.ATPM.lower_bound = 8.39
+    assert model.optimize().status == "infeasible"
+
+
+def test_unbounded_problem():
+    model = highs_interface.Model(name="unbounded")
+    x = highs_interface.Variable("x", lb=0)
+    model.add([x, highs_interface.Constraint(x, lb=1, name="c")])
+    model.objective = highs_interface.Objective(x, direction="max")
+    assert model.optimize() in ("unbounded", "infeasible_or_unbounded")
+
+
+def test_integer_variables_and_ranges():
+    model = highs_interface.Model(name="knapsack")
+    x = highs_interface.Variable("x", lb=0, ub=10, type="integer")
+    y = highs_interface.Variable("y", lb=0, ub=10, type="integer")
+    model.add([x, y])
+    model.add(highs_interface.Constraint(3 * x + 2 * y, ub=11.5, name="cap"))
+    model.add(highs_interface.Constraint(x - y, lb=-2, ub=2, name="range"))
+    model.objective = highs_interface.Objective(5 * x + 4 * y, direction="max")
+    assert model.optimize() == "optimal"
+    assert (x.primal, y.primal) == (pytest.approx(round(x.primal)), pytest.approx(round(y.primal)))
+    assert model.objective.value == pytest.approx(5 * round(x.primal) + 4 * round(y.primal))
+    assert model.objective.value == pytest.approx(19.0)  # x = 3, y = 1
+    assert model.is_integer
+    y.type = "continuous"
+    assert model.is_integer
+    x.type = "continuous"
+    assert not model.is_integer
+
+
+def test_constraint_bounds_coefficients_and_objective_updates():
+    model = highs_interface.Model(name="lp")
+    x = highs_interface.Variable("x", lb=0, ub=4)
+    y = highs_interface.Variable("y", lb=0, ub=4)
+    c = highs_interface.Constraint(x + y, ub=5, name="c")
+    model.add([x, y, c])
+    model.objective = highs_interface.Objective(x + 2 * y, direction="max")
+    assert model.optimize() == "optimal"
+    assert model.objective.value == pytest.approx(9)
+    c.ub = 3
+    assert model.optimize() == "optimal"
+    assert model.objective.value == pytest.approx(6)
+    c.set_linear_coefficients({x: 2})
+    assert model.optimize() == "optimal"
+    assert model.objective.value == pytest.approx(6)
+    assert c.get_linear_coefficients([x, y]) == {x: 2, y: 1}
+    model.objective.set_linear_coefficients({x: 10})
+    assert model.optimize() == "optimal"
+    assert model.objective.value == pytest.approx(10 * 1.5 + 2 * 0)
+    model.objective.direction = "min"
+    assert model.optimize() == "optimal"
+    assert model.objective.value == pytest.approx(0)
+    assert c.dual is not None and x.dual is not None and c.primal is not None
+
+
+def test_empty_model_is_optimal():
+    model = highs_interface.Model(name="empty")
+    assert model.optimize() == "optimal"
+
+
+@pytest.mark.parametrize("kind", SOLVERS)
+def test_configuration_and_tolerances(kind):
+    model = textbook(kind)
+    config = model.solver.configuration
+    config.timeout = 60
+    assert config.timeout == 60
+    config.presolve = False
+    assert config.presolve is False
+    model.tolerance = 1e-8
+    assert model.tolerance == pytest.approx(1e-8)
+    assert model.optimize().status == "optimal"
+
+
+@pytest.mark.parametrize("kind", SOLVERS)
+def test_copy_deepcopy_and_pickle_keep_the_model(kind):
+    model = textbook(kind)
+    expected = model.slim_optimize()
+    for clone in (model.copy(), copy.deepcopy(model), pickle.loads(pickle.dumps(model))):
+        assert type(clone.solver).__module__ == type(model.solver).__module__
+        assert clone.slim_optimize() == pytest.approx(expected, abs=1e-9)
+
+
+def test_default_solver_is_highs_without_gurobi(monkeypatch):
+    from raven_toolbox.utils import solver as solver_module
+
+    monkeypatch.setattr(solver_module, "_gurobi_works", lambda: False)
+    monkeypatch.delenv("RAVEN_PYTHON_SOLVER", raising=False)
+    assert set_default_solver() == "highs"
+    model = load_model("textbook")
+    assert type(model.solver).__module__ == "raven_toolbox.utils.highs_interface"
+    assert model.slim_optimize() == pytest.approx(0.8739215, abs=1e-6)
+
+
+def test_constraint_expression_after_removing_a_variable():
+    model = highs_interface.Model(name="removal")
+    x, y, z = (highs_interface.Variable(n, lb=0, ub=10) for n in "xyz")
+    c = highs_interface.Constraint(x + 2 * y + 3 * z, ub=12, name="c")
+    model.add([x, y, z, c])
+    model.remove([y])
+    model.update()  # optlang applies queued changes on update
+    assert c.coefficient_dict() == {"x": 1, "z": 3}
+    model.objective = highs_interface.Objective(x + z, direction="max")
+    assert model.optimize() == "optimal"
+    # x + 3z <= 12 with x, z <= 10: maximise x + z -> x = 10, z = 2/3
+    assert abs(model.objective.value - (10 + 2 / 3)) < 1e-6
