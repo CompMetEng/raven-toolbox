@@ -106,10 +106,10 @@ def test_solver_tolerances_reach_gurobi_and_default_to_raven(monkeypatch):
     model.solver = "gurobi"
     scores = _scores(model)
 
-    run_ftinit(model, scores)
+    run_ftinit(model, scores, backend="gurobi")
     assert seen[-1] == (1e-9, 1e-9, 1e-9, 2)
 
-    res = run_ftinit(model, scores, feas_tol=1e-6, opt_tol=1e-7, int_feas_tol=1e-5, presolve=1)
+    res = run_ftinit(model, scores, backend="gurobi", feas_tol=1e-6, opt_tol=1e-7, int_feas_tol=1e-5, presolve=1)
     assert seen[-1] == (1e-6, 1e-7, 1e-5, 1)
     assert res.objective == pytest.approx(8.0, abs=1e-6)  # relaxed tolerances, same optimum
 
@@ -636,6 +636,7 @@ def _big_m_model():
 def test_each_scored_reaction_class_uses_its_own_big_m(monkeypatch, cap, metabolomics, expected):
     """Direction and off constraints use RAVEN's per-reaction big-M, capped by big_m."""
     model = _big_m_model()
+    model.solver = "glpk"
     seen = {}
     cls = model.problem.Model
     orig = cls.optimize

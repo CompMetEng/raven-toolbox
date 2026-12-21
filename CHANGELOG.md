@@ -39,6 +39,10 @@
 * New: `backend="highs"` and `default_backend` solve a model of any interface with HiGHS (#219)
 * Solve every MILP of `run_ftinit` and `ftinit` through `solve_milp` and apply `mip_gap_abs` on every backend (was: Gurobi only) (#223)
 * Report `feasible` in `FtInitResult.status` for a solution that optlang reports as `suboptimal` (#223)
+* Solve on the solver that `backend` names in `solve_milp` and `run_ftinit`, on a copy when the model is on another interface (was: `backend="glpk"` solved a model of another interface with its own solver)
+* Restore the solver settings of the model after `solve_milp` (was: the settings of the MILP stayed on the model)
+* Return no values from the glpk backend when GLPK holds no solution (was: a flux of 0 for every variable at a time limit without a solution)
+* New: `RAVEN_MILP_SETTINGS`, `integer_model`, `add_indicators` and `backend_interface` in `utils.milp`
 
 ### Lipids
 

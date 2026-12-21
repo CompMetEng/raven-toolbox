@@ -72,8 +72,13 @@ from raven_toolbox.init.merge import group_rxn_scores
 from raven_toolbox.init.model_scores import TranscrData, score_for_init
 from raven_toolbox.init.steps import get_init_steps
 from raven_toolbox.init.taskfill import fill_tasks
-from raven_toolbox.utils import highs_interface
-from raven_toolbox.utils.milp import MilpResult, MilpSettings, default_backend, solve_milp
+from raven_toolbox.utils.milp import (
+    MilpResult,
+    MilpSettings,
+    backend_interface,
+    default_backend,
+    solve_milp,
+)
 
 _FORCE_ON = 0.1  # min flux for a reaction to count as "on" (RAVEN forceOnLim)
 _BIG_M = 1000.0  # cap on a scored reaction's per-reaction big-M (RAVEN's bigMCap)
@@ -298,8 +303,8 @@ def run_ftinit(
     backend : {"gurobi", "glpk", "highs"} or None
         The solver that solves the MILP, see :func:`raven_toolbox.utils.milp.solve_milp`. The
         default None is ``"gurobi"`` for a model on the gurobi interface and ``"highs"`` for every
-        other model. ``"highs"`` builds the MILP on the interface of ``model`` and solves it with
-        HiGHS, so a model on any interface can use it. The ``gurobi`` and ``highs`` backends apply
+        other model. The MILP is built on the interface of the backend, so a model on any interface
+        can use each of them. The ``gurobi`` and ``highs`` backends apply
         every setting above. The ``glpk`` backend applies ``time_limit`` and ``presolve``; a
         setting that the backend does not apply has no effect.
 
@@ -321,8 +326,7 @@ def run_ftinit(
     essential_force = dict(essential_force or {})
     ignore_met_names = set(ignore_mets)
     solver_name = default_backend(model.problem.Model()) if backend is None else backend
-    # the HiGHS backend solves on the highs interface, so the MILP is built there
-    prob = highs_interface if solver_name == "highs" else model.problem
+    prob = backend_interface(solver_name)  # the backend solves the MILP without copying it
     opt = prob.Model()
     if solver_name == "glpk":
         warnings.warn(

@@ -6,6 +6,7 @@ import importlib
 import pytest
 from optlang import glpk_interface, scipy_interface
 
+from raven_toolbox.utils import highs_interface
 from raven_toolbox.utils.milp import MilpSettings, default_backend, solve_milp
 
 
@@ -143,3 +144,47 @@ def test_interface_without_backend_is_solved_with_highs():
 
     Model.__module__ = "optlang.coinor_cbc_interface"
     assert default_backend(Model()) == "highs"
+
+
+@pytest.mark.parametrize(("backend", "interface"), [("glpk", glpk_interface), *BACKEND_INTERFACES[1:]])
+def test_settings_of_the_model_are_restored_after_the_solve(backend, interface):
+    """A model is often solved again by other code, which expects the settings it was given."""
+    model = _knapsack(interface)
+    model.configuration.timeout = 500
+    solve_milp(model, MilpSettings(time_limit=60, presolve=1), backend=backend)
+    assert model.configuration.timeout == 500
+
+
+def test_highs_settings_are_restored_after_the_solve():
+    model = _knapsack(highs_interface)
+
+    def options():
+        return [model.problem.highs.getOptionValue(name)[1]
+                for name in ("mip_rel_gap", "random_seed", "primal_feasibility_tolerance", "threads")]
+
+    before = options()
+    solve_milp(model, MilpSettings(mip_gap=0.5, seed=7, feasibility_tol=1e-9, threads=1))
+    assert options() == before
+
+
+def test_a_named_backend_solves_a_model_of_another_interface(monkeypatch):
+    """The result names the solver that ran, and the model that was passed is not solved."""
+    model = _knapsack(highs_interface)
+    monkeypatch.setattr(model, "optimize", lambda: pytest.fail("the HiGHS model was solved"))
+    result = solve_milp(model, backend="glpk")
+    assert (result.backend, result.status) == ("glpk", "optimal")
+    assert result.objective == pytest.approx(solve_milp(_knapsack(glpk_interface)).objective)
+
+
+def test_glpk_time_limit_without_a_solution_gives_no_values():
+    """optlang gives the value 0 for every variable of a GLPK model that holds no solution."""
+    import swiglpk
+
+    from raven_toolbox.utils.milp import _glpk_has_solution
+
+    model = _knapsack(glpk_interface)
+    model.update()
+    assert swiglpk.glp_mip_status(model.problem) == swiglpk.GLP_UNDEF
+    assert not _glpk_has_solution(model.problem)
+    model.optimize()
+    assert _glpk_has_solution(model.problem)
