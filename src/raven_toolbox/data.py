@@ -75,6 +75,39 @@ _DATA_REGISTRY: dict = {
             },
         },
     },
+    "brenda": {
+        "version": "brenda-2026.1-1",
+        "files": {
+            "kcat.tsv.gz": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/kcat.tsv.gz",
+                "sha256": "a6f448f81cb9bc62c829bbfb8043ec7e873ce58e70362e9bc3b94d0a1f01bbda",
+            },
+            "kcatCombineParams.tsv": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/kcatCombineParams.tsv",
+                "sha256": "9e2bed95cfa1073db409eee39161126a643ddfef06cc093c2de5a77aebaa7cda",
+            },
+            "measurements.tsv.gz": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/measurements.tsv.gz",
+                "sha256": "88bc0d7ead734f04c69e51c5a105660037146ec73c85dc12f5d5ca74bf9ba31a",
+            },
+            "mw.tsv.gz": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/mw.tsv.gz",
+                "sha256": "99b6cacdf28d36826986fe0de578306b39ebb58f504afb7d9af1268218bf7c61",
+            },
+            "sa.tsv.gz": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/sa.tsv.gz",
+                "sha256": "e93bc0991e1fd817fd213a8ef507cf8d56bc58429beb8ff7a4e0c600e73acbc4",
+            },
+            "sequences.fasta.gz": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/sequences.fasta.gz",
+                "sha256": "3be2bf96068a2f05dbf791f2ca56dca1b083b8e19316cb475edd5d910a7fdc9d",
+            },
+            "substrates.tsv.gz": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/substrates.tsv.gz",
+                "sha256": "bbd672ad55978dc01d5c3b66fd5461d67e55336dfb088e3f1b3445d4dcf8818f",
+            },
+        },
+    },
 }
 
 # The core KEGG artefacts needed to build a model (no HMM libraries). These are
