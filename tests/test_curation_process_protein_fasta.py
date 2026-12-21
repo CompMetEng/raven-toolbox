@@ -59,16 +59,12 @@ def test_empty_protein_id_row_skipped(faa_file, tmp_path):
     assert ">NP_222.1 protein two" in content  # row with empty protein id had no effect
 
 
-def test_empty_header_col_value_still_renames_to_empty_string(faa_file, tmp_path):
-    """processProteinFastaFile.m only checks GenBank_protein for emptiness,
-    not header_col -- a row with a valid accession but an empty target
-    value still renames that sequence's header, to an empty string."""
-    table = pd.DataFrame({
-        "GenBank_protein": ["NP_111.1"],
-        "locus_tag": [""],
-    })
+@pytest.mark.parametrize("value", ["", " ", None])
+def test_header_is_kept_when_the_target_value_is_empty(faa_file, tmp_path, value):
+    """A sequence without a header cannot be told apart in a homology search."""
+    table = pd.DataFrame({"GenBank_protein": ["NP_111.1"], "locus_tag": [value]})
     out = process_protein_fasta_file(faa_file, table, "locus_tag", output_dir=tmp_path)
-    assert out.read_text().startswith(">\nMAAAAAAAAA\n")
+    assert out.read_text().startswith(">NP_111.1 protein one\nMAAAAAAAAA\n")
 
 
 def test_sequence_wrapped_at_80_columns(faa_file, gene_table, tmp_path):

@@ -58,7 +58,8 @@ def process_protein_fasta_file(
     Replaces each sequence header with the value from ``header_col``,
     matched via the ``GenBank_protein`` accession present in the original
     FASTA header (its first whitespace-delimited token). Sequences whose
-    accession is not found in ``gene_table`` keep their original header.
+    accession is not found in ``gene_table``, or has no value in ``header_col``,
+    keep their original header.
 
     Parameters
     ----------
@@ -89,9 +90,8 @@ def process_protein_fasta_file(
 
     Notes
     -----
-    A row is skipped when its ``GenBank_protein`` is empty or missing. An empty or
-    missing ``header_col`` value does not skip the row: the header of the matching
-    sequence becomes an empty string, as in ``processProteinFastaFile.m``.
+    A row is skipped when its ``GenBank_protein`` or ``header_col`` value is empty or
+    missing.
     """
     faa_file = Path(faa_file)
     if not faa_file.is_file():
@@ -109,9 +109,9 @@ def process_protein_fasta_file(
     for protein_id, header_value in zip(
         gene_table["GenBank_protein"], gene_table[header_col], strict=True
     ):
-        if pd.isna(protein_id) or str(protein_id).strip() == "":
+        if any(pd.isna(v) or not str(v).strip() for v in (protein_id, header_value)):
             continue
-        protein_map[str(protein_id)] = "" if pd.isna(header_value) else str(header_value)
+        protein_map[str(protein_id)] = str(header_value)
 
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)

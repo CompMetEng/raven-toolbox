@@ -80,6 +80,7 @@
 
 * Store EC codes as a list in `batch_curate` (was: one string joined by `;`)
 * Read gene tables as text in `rename_model_genes` and `process_protein_fasta_file` (was: `5723799` could become `5723799.0`)
+* Keep the header of a sequence without a value in `header_col` in `process_protein_fasta_file` (was: an empty header)
 
 ### Conditions
 
