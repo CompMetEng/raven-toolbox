@@ -64,7 +64,8 @@ def _upper(value) -> float:
     return INF if value is None else float(value)
 
 
-_PRIMAL_SIMPLEX = 4  # value of the HiGHS option simplex_strategy
+_CHOOSE_SIMPLEX = 0  # values of the HiGHS option simplex_strategy
+_PRIMAL_SIMPLEX = 4
 
 
 class Problem:
@@ -77,10 +78,6 @@ class Problem:
     def __init__(self):
         self.highs = highspy.Highs()
         self.highs.setOptionValue("output_flag", False)
-        # Primal simplex keeps its basis valid when only the cost vector changes, which is what
-        # flux variability analysis does; the default dual simplex declared many of those
-        # solves infeasible and was several times slower (yeast-GEM).
-        self.highs.setOptionValue("simplex_strategy", _PRIMAL_SIMPLEX)
         self._var_names: list[str] = []
         self._con_names: list[str] = []
         self._var_index: dict[str, int] = {}
@@ -92,9 +89,16 @@ class Problem:
         self._status = None
         self._solution = None
         self._objective_value = None
+        self._structure_changed = True
+        self.presolve_auto = True  # presolve only a solve that starts from scratch
         self.highs.changeObjectiveSense(highspy.ObjSense.kMaximize)
 
     # solution handling --------------------------------------------------------------------------
+
+    def _invalidate(self):
+        """Forget the solution after a change other than the cost vector."""
+        self._structure_changed = True
+        self._reset_solution()
 
     def _reset_solution(self):
         self._status = None
@@ -104,7 +108,17 @@ class Problem:
     def optimize(self):
         h = self.highs
         self._reset_solution()
+        # After a change of the cost vector alone the basis is still primal feasible, and primal
+        # simplex continues from it (flux variability analysis); the dual simplex declared many of
+        # those solves infeasible and was several times slower (yeast-GEM). Any other change, and
+        # the first solve, leave the choice to HiGHS, which is faster from scratch (Human-GEM).
+        only_cost_changed = not self._structure_changed and h.getBasis().valid
+        h.setOptionValue("simplex_strategy", _PRIMAL_SIMPLEX if only_cost_changed else _CHOOSE_SIMPLEX)
+        if self.presolve_auto:
+            # a presolved solve discards the basis, so it only pays when there is none to continue from
+            h.setOptionValue("presolve", "off" if only_cost_changed else "choose")
         h.run()
+        self._structure_changed = False
         status = _status_of(h.getModelStatus())
         if status == interface.INFEASIBLE and not self._integer:
             # a second opinion from the interior-point method, which does not depend on the basis
@@ -193,7 +207,7 @@ class Problem:
             self._var_index[variable.name] = start + i
             if variable.type != "continuous":
                 self._set_integrality(variable.name, True)
-        self._reset_solution()
+        self._invalidate()
 
     def remove_variables(self, names):
         indices = sorted(self._var_index[name] for name in names)
@@ -207,11 +221,11 @@ class Problem:
             self._objective.pop(name, None)
             self._integer.discard(name)
         self._reindex(self._var_names, self._var_index, indices[0])
-        self._reset_solution()
+        self._invalidate()
 
     def set_variable_bounds(self, name, lb, ub):
         self.highs.changeColBounds(self._var_index[name], _lower(lb), _upper(ub))
-        self._reset_solution()
+        self._invalidate()
 
     def _set_integrality(self, name, integer):
         kind = highspy.HighsVarType.kInteger if integer else highspy.HighsVarType.kContinuous
@@ -220,7 +234,7 @@ class Problem:
 
     def set_variable_type(self, name, type_):
         self._set_integrality(name, type_ != "continuous")
-        self._reset_solution()
+        self._invalidate()
 
     def change_var_name(self, old, new):
         index = self._var_index.pop(old)
@@ -257,7 +271,7 @@ class Problem:
         for i, constraint in enumerate(constraints):
             self._con_names.append(constraint.name)
             self._con_index[constraint.name] = start + i
-        self._reset_solution()
+        self._invalidate()
 
     def remove_constraints(self, names):
         indices = sorted(self._con_index[name] for name in names)
@@ -269,17 +283,17 @@ class Problem:
         for name in removed:
             del self._con_index[name]
         self._reindex(self._con_names, self._con_index, indices[0])
-        self._reset_solution()
+        self._invalidate()
 
     def set_constraint_bounds(self, name, lb, ub):
         self.highs.changeRowBounds(self._con_index[name], _lower(lb), _upper(ub))
-        self._reset_solution()
+        self._invalidate()
 
     def set_coefficients(self, name, coefficients):
         row = self._con_index[name]
         for variable, coefficient in coefficients.items():
             self.highs.changeCoeff(row, self._var_index[variable], float(coefficient))
-        self._reset_solution()
+        self._invalidate()
 
     def change_constraint_name(self, old, new):
         index = self._con_index.pop(old)
@@ -590,13 +604,15 @@ class Configuration(interface.MathematicalProgrammingConfiguration):
     @presolve.setter
     def presolve(self, value):
         if value == "auto":
-            # optlang's meaning: solve without presolve, and with it only when that gives no optimum
-            setting = "off"
+            # presolve a solve that starts from scratch, not one that continues from a basis
+            setting = "choose"
         elif value in (True, False):
             setting = "on" if value else "off"
         else:
             raise ValueError("presolve must be True, False or 'auto'")
         self._presolve = value
+        if self.problem is not None:
+            self.problem.problem.presolve_auto = value == "auto"
         self._option("presolve", setting)
 
     def _tolerance_functions(self):
