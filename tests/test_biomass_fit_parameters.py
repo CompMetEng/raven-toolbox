@@ -92,3 +92,19 @@ def test_unknown_rxn_to_fit_raises(chain_model):
 def test_parameter_position_length_mismatch_raises():
     with pytest.raises(ValueError, match="same length"):
         ParameterPosition((("R", "M"),), (True, False))
+
+
+@pytest.mark.parametrize("guess", [1.0, 5.0])
+def test_infeasible_parameter_values_are_not_a_fit(chain_model, guess):
+    """With GROWTH of at least 5, k is feasible up to 2.0 only; 2.0 is the true value."""
+    chain_model.reactions.GROWTH.lower_bound = 5
+    positions = [ParameterPosition((("GROWTH", "x"),), (True,))]
+    args = (chain_model, ["EX_glc"], [[10.0], [12.0]], ["GROWTH"], [[5.0], [6.0]], positions)
+    if guess > 2:
+        with pytest.raises(ValueError, match="initial guess"):
+            fit_parameters(*args, initial_guess=[guess])
+        return
+    result = fit_parameters(*args, initial_guess=[guess])
+    assert result.success
+    assert result.parameters[0] == pytest.approx(2.0, abs=1e-3)
+    assert np.isfinite(result.fitness_score)

@@ -45,6 +45,11 @@
 ### Biomass
 
 * Add the optional fields `metabolite_name`, `scale_with` and `metabolite_mass` to `BiomassComponent` and `BiomassConfig` (#213, #215)
+* Raise `ValueError` in `sum_biomass` for a formula with parentheses, decimals or other signs (was: these parts were left out of the mass)
+* Scale the linked pseudoreactions of `scale_with` in `scale_biomass` with `balance_out` (was: `KeyError`)
+* Treat parameter values without a solution as a bad fit in `fit_parameters`, and raise `ValueError` when the initial guess has none (was: the fluxes of an infeasible solve could be scored as a fit)
+* Minimise the uptake in `min_uptake` whatever the objective direction of the model (was: maximised for a model with direction `min`)
+* Accept an iterator in `study_weights`
 
 ### Annotation
 

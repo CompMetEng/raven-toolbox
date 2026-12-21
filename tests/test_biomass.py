@@ -34,6 +34,13 @@ def test_formula_mw(formula, expected):
         assert _formula_mw(formula) == pytest.approx(expected, rel=1e-4)
 
 
+@pytest.mark.parametrize("formula", ["C6H12O6(H2O)2", "(C5H8)n", "C2.5H5", "C3H5O3-"])
+def test_formula_mw_of_a_formula_that_cannot_be_read_raises(formula):
+    """A part of the formula would otherwise be left out of the mass."""
+    with pytest.raises(ValueError, match="Cannot read the formula"):
+        _formula_mw(formula)
+
+
 # --- toy biomass model ----------------------------------------------
 
 def _toy_biomass_model() -> tuple[cobra.Model, BiomassConfig]:
@@ -394,6 +401,22 @@ def test_rescale_scales_the_linked_pseudoreactions_too():
     assert r2.metabolites[m.metabolites.get_by_id("ch_c")] == pytest.approx(1)
     for rxn in m.reactions:
         assert sum((m_.charge or 0) * c for m_, c in rxn.metabolites.items()) == pytest.approx(0)
+
+
+def test_scale_biomass_with_balance_out_scales_the_linked_pseudoreactions():
+    m, cfg = _linked_model()
+    z, rest = (cobra.Metabolite(i, name=n, compartment="c", charge=0)
+               for i, n in [("z_c", "z"), ("rest_c", "rest")])
+    r3 = cobra.Reaction("R3", name="rest pseudoreaction")
+    m.add_reactions([r3])
+    r3.add_metabolites({z: -1, rest: 1})
+    cfg = BiomassConfig("R1", "h_c", [*cfg.components, BiomassComponent(
+        "rest", "rest pseudoreaction", mass_strategy="grams")])
+    scale_biomass(m, cfg, "lipid_backbone", 0.25, balance_out="rest")
+    assert sum_biomass(m, cfg) == pytest.approx(
+        {"lipid_backbone": 0.25, "rest": 0.75, "total": 1.0})
+    r2 = m.reactions.get_by_id("R2")
+    assert r2.metabolites[m.metabolites.get_by_id("y_c")] == pytest.approx(-0.5)
 
 
 def test_linked_pseudoreactions_do_not_count_in_the_mass():

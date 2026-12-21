@@ -25,6 +25,7 @@ _ELEMENT_MASS_G_PER_MOL: dict[str, float] = {
 }
 
 _FORMULA_TOKEN_RE = re.compile(r"([A-Z][a-z]*)(\d*)")
+_FORMULA_RE = re.compile(r"(?:[A-Z][a-z]*\d*)*")
 
 
 def sum_biomass(model: cobra.Model, config: BiomassConfig) -> dict[str, float]:
@@ -47,8 +48,9 @@ def sum_biomass(model: cobra.Model, config: BiomassConfig) -> dict[str, float]:
     ------
     ValueError
         If a substrate of a component whose mass strategy is not ``"grams"`` has an
-        empty formula or a formula with an element missing from the atomic-weight
-        table, and no mass in ``config.metabolite_mass``.
+        empty formula, a formula with an element missing from the atomic-weight table, or
+        one that is not a sequence of element symbols and whole numbers (for example with
+        parentheses), and no mass in ``config.metabolite_mass``.
     """
     fractions: dict[str, float] = {}
     total = 0.0
@@ -233,12 +235,15 @@ def _scratch_copy(model: cobra.Model, config: BiomassConfig) -> cobra.Model:
             )
         return mets[m.id]
 
-    for comp in config.components:
+    names = [
+        name for comp in config.components
+        for name in (comp.pseudoreaction_name,
+                     *(linked.pseudoreaction_name for linked in comp.scale_with))
+    ]
+    for name in dict.fromkeys(names):
         try:
-            rxn = _find_pseudoreaction(model, comp)
+            rxn = _find_reaction_by_name(model, name)
         except KeyError:
-            continue
-        if rxn.id in scratch.reactions:
             continue
         new = cobra.Reaction(rxn.id, name=rxn.name)
         scratch.add_reactions([new])
@@ -297,10 +302,13 @@ def _formula_mw(formula: str) -> float:
     """Molecular weight in g/mol from a Hill-style chemical formula."""
     if not formula:
         return 0.0
+    if not _FORMULA_RE.fullmatch(formula):
+        raise ValueError(
+            f"Cannot read the formula {formula!r}: only element symbols and whole numbers are "
+            "supported. Give the molar mass in BiomassConfig.metabolite_mass."
+        )
     mw = 0.0
     for element, count_str in _FORMULA_TOKEN_RE.findall(formula):
-        if not element:
-            continue
         try:
             atomic = _ELEMENT_MASS_G_PER_MOL[element]
         except KeyError as exc:

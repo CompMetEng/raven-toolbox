@@ -215,7 +215,8 @@ def study_weights(
     >>> study_weights(["a", "a", "b"], discounted=[False, True, False]).round(4).tolist()
     [0.7071, 0.3536, 1.0]
     """
-    counts = pd.Series(list(study)).groupby(list(study)).transform("size").to_numpy(dtype=float)
+    labels = pd.Series(list(study))
+    counts = labels.groupby(labels).transform("size").to_numpy(dtype=float)
     weight = 1.0 / np.sqrt(counts)
     if discounted is not None:
         weight = weight * np.where(np.asarray(list(discounted), dtype=bool), discount, 1.0)
@@ -257,6 +258,7 @@ def min_uptake(
         substrate.lower_bound = -1000.0
         model.reactions.get_by_id(config.growth_rxn).bounds = (growth, growth)
         model.objective = {substrate: 1.0}  # an uptake is a negative flux
+        model.objective_direction = "max"
         value = model.slim_optimize(error_value=np.nan)
     return -value
 
