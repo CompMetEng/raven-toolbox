@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from raven_toolbox.utils.solver import optimize_model
+
 if TYPE_CHECKING:
     import cobra
 
@@ -153,7 +155,7 @@ def simulate_conditions(
     (True, 1.0, -10.0)
     """
     if optimize is None:
-        optimize = _default_optimize
+        optimize = optimize_model
     active = _active_conditions(flux_data)
     cond_to_exch_idx = _match_conditions_to_exch(flux_data, active)
     _check_reactions(model, flux_data, zero_flux_rxns, bio_rxn_id)
@@ -175,7 +177,8 @@ def simulate_conditions(
         carbon_rxn_id = flux_data.exch_rxn_ids[exch_idx]
         with model:
             for rxn_id in all_condition_rxn_ids:
-                model.reactions.get_by_id(rxn_id).lower_bound = 0.0
+                exchange = model.reactions.get_by_id(rxn_id)
+                exchange.bounds = (0.0, max(exchange.upper_bound, 0.0))
 
             carbon_rxn = model.reactions.get_by_id(carbon_rxn_id)
             if constrain:
@@ -223,10 +226,6 @@ def simulate_conditions(
                 )
             )
     return results
-
-
-def _default_optimize(model: cobra.Model) -> cobra.Solution:
-    return model.optimize()
 
 
 def _check_reactions(

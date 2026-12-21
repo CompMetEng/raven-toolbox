@@ -73,6 +73,11 @@
 * New: `copies: true` in a `bounds` entry of `apply_condition` also sets the split copies of the reaction in an enzyme-constrained model, as in RAVEN
 * Reset exchange reactions with a negative upper bound in `apply_condition` (was: `ValueError`)
 
+### Experiments
+
+* Report an infeasible condition on every solver in `simulate_conditions` (was: `TypeError` with scipy)
+* Set both bounds at once in `apply_flux_data_constraints` and `simulate_conditions` (was: `ValueError` when the new lower bound was above the previous upper bound)
+
 ## 3.0.0b3 (2026-11-22)
 
 Third beta toward 3.0, with the `experiments` package, scipy solver support and a closer match of `export_for_git`, `get_model_from_homology` and `contract_model` to RAVEN. Changes are relative to 3.0.0b2.

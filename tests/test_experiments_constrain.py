@@ -326,3 +326,16 @@ def test_missing_c_source_is_ignored():
         model, fd, bio_rxn_id="biomass", c_source="EX_absent",
     )
     assert model.reactions.get_by_id("EX_glc").lower_bound == -5.0
+
+
+@pytest.mark.parametrize("flux, loose_strict, expected", [
+    (5.0, 10, (4.75, 5.25)), (5.0, "loose", (0.0, 5.0)), (1000.0, 10, (0.0, 1000.0)),
+])
+def test_bounds_replace_bounds_on_the_other_side_of_the_new_ones(flux, loose_strict, expected):
+    """The new lower bound is above the upper bound that the model had."""
+    model = _build_simple_model()
+    model.reactions.EX_eth.bounds = (-10, -8)
+    data = _flux_data(conds=["a"], p_tot=[np.nan], gr_rate=[1.0], exch_fluxes=[[flux]],
+                      exch_rxn_ids=["EX_eth"])
+    apply_flux_data_constraints(model, data, bio_rxn_id="biomass", loose_strict_flux=loose_strict)
+    assert model.reactions.EX_eth.bounds == pytest.approx(expected)

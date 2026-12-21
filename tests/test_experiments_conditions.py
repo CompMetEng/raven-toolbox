@@ -769,3 +769,13 @@ def test_compute_carbon_weights_of_a_formula(formula, expected):
     weights = compute_carbon_weights(model, ["EX_x"], bio_rxn_id="biomass")
 
     assert weights["EX_x"] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("solver", ["glpk", "scipy"])
+def test_an_infeasible_condition_is_reported_on_every_solver(solver):
+    model = _build_toy()
+    model.solver = solver
+    growth = _simulate(model, _flux_data(ethanol_grrate=20.0), constrain=True)[0].growth
+    model.reactions.get_by_id("biomass").bounds = (2 * growth, 1000)
+    results = _simulate(model, _flux_data(ethanol_grrate=20.0), constrain=True)
+    assert [r.feasible for r in results] == [False] * len(results)
