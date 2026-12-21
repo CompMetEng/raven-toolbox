@@ -502,3 +502,10 @@ def test_export_for_git_accepts_numpy_booleans(model, tmp_path, flag):
 def test_export_for_git_flag_error_names_the_type(model, tmp_path):
     with pytest.raises(TypeError, match=r"got builtins\.str"):
         export_for_git(model, tmp_path, formats=("yml",), sub_dirs="no")
+
+
+def test_mat_variable_is_named_model_like_raven(model, tmp_path):
+    root = export_for_git(model, tmp_path, formats=("mat",))
+    assert read_matlab_model(root / "mat" / "model.mat", varname="model").id == "yeastGEM"
+    root = export_for_git(model, tmp_path, formats=("mat",), varname="yeastGEM")
+    assert read_matlab_model(root / "mat" / "model.mat", varname="yeastGEM").id == "yeastGEM"

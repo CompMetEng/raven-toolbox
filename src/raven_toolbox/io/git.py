@@ -379,7 +379,7 @@ def export_for_git(
     formats: Iterable[str] = _ALL_FORMATS,
     main_branch_flag: bool = False,
     sub_dirs: bool = True,
-    varname: str | None = None,
+    varname: str = "model",
     version: str | None = None,
     date: str | datetime.date | None = None,
     model_version_in_dependencies: bool = False,
@@ -408,10 +408,10 @@ def export_for_git(
     sub_dirs : bool
         A ``bool``. If True (default), write ``model/<fmt>/<prefix>.<fmt>`` (standard-GEM
         layout); otherwise all files go directly in ``path``.
-    varname : str or None
-        Variable name for the MATLAB (``.mat``) struct. ``None`` (default) lets
-        cobra use its own default (the model id); set it when a repository pins a
-        specific name (for example Human-GEM's ``humanGEM``).
+    varname : str
+        Variable name of the struct in the MATLAB (``.mat``) file (default ``"model"``, as
+        RAVEN's ``exportForGit``); set it when a repository pins a specific name (for
+        example Human-GEM's ``humanGEM``).
     version : str or None
         Version stamped into the exported copy's metadata (see
         :func:`raven_toolbox.io.set_model_metadata`); the model passed in is not changed.

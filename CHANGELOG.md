@@ -18,6 +18,7 @@
 * Add the BLAST+, DIAMOND and HMMER bundles for macOS on Intel and the BRENDA data to the registries, from the manifest of 2026-12-21; the registry leaves out the MATLAB-only bundles of the manifest
 * Replace `load_delta_g_csv` and `save_delta_g_csv` with `load_delta_g` and `save_delta_g` (was: comma-delimited files) (#211)
 * Write the metabolites of `equations` and `equations_no_compartments` in `compare_models` by name, as RAVEN does (was: by id)
+* Name the struct in the `.mat` file of `export_for_git` `model`, as RAVEN does (was: the model id)
 
 ### Analysis
 
