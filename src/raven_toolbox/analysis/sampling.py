@@ -38,6 +38,7 @@ Differences from RAVEN's random-objective method:
 from __future__ import annotations
 
 import logging
+import pickle
 import warnings
 from collections.abc import Iterable
 
@@ -319,6 +320,26 @@ def find_good_reactions(
     ]
 
 
+def _forget_solves(model: cobra.Model) -> None:
+    """Remove the basis of earlier solves, so that a solve depends on the problem alone.
+
+    An objective of a few reactions has many optimal flux distributions, and a solver that starts
+    from the previous basis returns one that depends on the previous objectives. The interfaces of
+    HiGHS, GLPK and Gurobi are covered; other interfaces keep their state.
+    """
+    model.solver.update()
+    problem = model.solver.problem
+    interface = model.problem.__name__.rsplit(".", 1)[-1]
+    if interface == "highs_interface":
+        problem.forget_solves()
+    elif interface == "glpk_interface":
+        from swiglpk import glp_std_basis
+
+        glp_std_basis(problem)
+    elif interface == "gurobi_interface":
+        problem.reset(1)
+
+
 def _draw_one_sample(
     model: cobra.Model,
     good_rxn_objs: list,
@@ -337,6 +358,7 @@ def _draw_one_sample(
     path; the serial path reuses one copy across samples).
     """
     rng = np.random.default_rng(seed_seq)
+    _forget_solves(model)
     for attempt in range(1, max_attempts + 1):
         chosen = rng.choice(len(good_rxn_objs), size=n_objectives, replace=False)
         signs = rng.choice((-1.0, 1.0), size=n_objectives)
@@ -521,6 +543,11 @@ def _random_objective(
             f"Only {len(good_reactions)} usable reactions found, need at least "
             f"n_objectives={n_objectives}. Check the model's constraints."
         )
+
+    # Worker processes that are not forked receive a serialised model, in which the solver can hold
+    # the terms of the problem in another order and return another of several optimal solutions.
+    # The serial path and forked workers use such a copy too.
+    model = pickle.loads(pickle.dumps(model))
 
     reaction_ids = [r.id for r in model.reactions]
     samples = np.zeros((n_samples, len(reaction_ids)))

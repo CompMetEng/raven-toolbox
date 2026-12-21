@@ -114,6 +114,18 @@ class Problem:
         if self.highs.setOptionValue(name, value) != highspy.HighsStatus.kOk:
             raise ValueError(f"HiGHS does not accept {name} = {value}")
 
+    def forget_solves(self):
+        """Move the problem to a new HiGHS object, so that the next solve starts from scratch.
+
+        ``Highs.clearSolver`` removes the basis but not all state: some later solves still ended in
+        another optimum (yeast-GEM).
+        """
+        fresh = highspy.Highs()
+        fresh.passOptions(self.highs.getOptions())
+        fresh.passModel(self.highs.getModel())
+        self.highs = fresh
+        self._invalidate()
+
     def mip_gap(self):
         """Relative gap of the last solve of a MILP, else None."""
         info = self.highs.getInfo()
