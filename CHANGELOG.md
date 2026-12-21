@@ -126,6 +126,11 @@
 * Run the flux variability analysis of the whole model twice in `gap_report` (was: once per blocked metabolite)
 * Accept one id as a string for `ignore_mets`, `seeds` and `targets` (was: read as a list of characters)
 
+### Reconstruction
+
+* Replace an E-value of 0 by 2.2e-308 in `assign_kos` (was: 1e-250, so a related KO with an E-value of 1e-290 replaced the KO with 0)
+* Report up to 500 targets per query in `run_diamond`, as BLAST+ does (was: 25, the default of DIAMOND)
+
 ## 3.0.0b3 (2026-11-22)
 
 Third beta toward 3.0, with the `experiments` package, scipy solver support and a closer match of `export_for_git`, `get_model_from_homology` and `contract_model` to RAVEN. Changes are relative to 3.0.0b2.

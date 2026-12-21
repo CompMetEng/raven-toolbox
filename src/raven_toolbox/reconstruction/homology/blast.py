@@ -163,6 +163,9 @@ def run_diamond(
     :func:`~raven_toolbox.reconstruction.kegg.assign_kos`, where measurement justified
     diverging from RAVEN.
 
+    A query gets at most 500 targets, the default of BLAST+. DIAMOND's own default of 25
+    leaves out members of larger gene families.
+
     Parameters
     ----------
     organism_id : str
@@ -207,7 +210,7 @@ def run_diamond(
             _run([diamond, "makedb", "--in", str(subject_fasta), "--db", str(db)])
             cmd = [diamond, "blastp", "--query", str(query), "--db", str(db),
                    "--evalue", str(evalue), "--outfmt", "6", *_OUTFMT_FIELDS,
-                   "--threads", str(threads)]
+                   "--threads", str(threads), "--max-target-seqs", "500"]
             if sensitivity:
                 cmd.append(sensitivity)
             return _parse_tabular(_run(cmd), from_id, to_id, sep="\t")

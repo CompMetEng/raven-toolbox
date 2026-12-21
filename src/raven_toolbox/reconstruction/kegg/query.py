@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import math
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -31,7 +32,9 @@ from raven_toolbox.reconstruction.kegg.assemble import assemble_model_from_ko_ge
 from raven_toolbox.reconstruction.kegg.parse import _resolve_artefact, read_kegg_table
 
 _NOTE = "Included by KEGG HMM reconstruction"
-_MIN_EVALUE = 1e-250  # floor for a reported E-value of 0, to keep logs finite
+# HMMER reports 0 for an E-value below the range of a double. The floor keeps its logarithm
+# finite and is not above any other E-value, so a hit with 0 stays the best hit.
+_MIN_EVALUE = sys.float_info.min
 
 
 def _count_profiles(library: str | Path) -> int:
@@ -120,7 +123,7 @@ def assign_kos(
     """Assign genes to KOs from HMM hits, applying the cut-off and ratio filters.
 
     Ports RAVEN's three steps on the KO by gene E-value matrix. An E-value of 0 is
-    replaced by 1e-250. The steps are:
+    replaced by the smallest normal double, 2.2e-308 (RAVEN uses 1e-250). The steps are:
 
     1. keep hits with ``evalue <= cutoff``;
     2. ``min_score_ratio_ko``: within a KO, drop genes whose
@@ -172,7 +175,7 @@ def assign_kos(
     for ko, gene, evalue in zip(hits["ko"], hits["gene"], hits["evalue"], strict=True):
         if evalue > cutoff:
             continue
-        e = evalue if evalue > 0 else _MIN_EVALUE
+        e = max(evalue, _MIN_EVALUE)
         per_ko = mat.setdefault(ko, {})
         if gene not in per_ko or e < per_ko[gene]:
             per_ko[gene] = e
