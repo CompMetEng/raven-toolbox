@@ -32,6 +32,8 @@
 * New: `binaries.ensure_bundle` downloads and unpacks bundles of shared libraries for the samplers (#220)
 * Report sampler errors as `SamplingError`, with a fallback and a time limit for the workers of `sample_crhmc` (#220)
 * Fix the flux variability analysis and the freeing of blocked reactions in `sample_crhmc` (#220)
+* Score a flux that changes direction in `analyze_sampling` as a change that does not agree with the expression (was: compared with the sign of the expression change)
+* Compare a reverse flux that starts or stops by its magnitude in `analyze_sampling` (was: a reverse flux that stops counted as an increase)
 
 ### Solvers
 
