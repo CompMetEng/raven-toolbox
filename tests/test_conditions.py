@@ -60,6 +60,14 @@ def test_prelude_reset_exchanges_zeroes_lb_and_caps_ub():
     assert ex.upper_bound == 1000
 
 
+def test_prelude_resets_an_exchange_with_a_forced_uptake():
+    """(-10, -5) is reset although 0 is above the present upper bound."""
+    m = _toy_model()
+    m.reactions.EX_glc.bounds = (-10, -5)
+    apply_condition(m, {"prelude": {"reset_exchanges": "out"}})
+    assert m.reactions.EX_glc.bounds == (0, 1000)
+
+
 # --- bounds -----------------------------------------------------------
 
 def test_bounds_apply_lb_only():
@@ -76,12 +84,31 @@ def test_bounds_apply_both():
     assert m.reactions.get_by_id("blocked").bounds == (0, 0)
 
 
-def test_bounds_lb_gt_ub_bypasses_cobra_validator():
+def test_bounds_with_lb_above_ub_are_an_error():
     m = _toy_model()
-    apply_condition(m, {"bounds": [{"rxn": "blocked", "lb": 1000, "ub": 0}]})
-    rxn = m.reactions.get_by_id("blocked")
-    assert rxn.lower_bound == 1000
-    assert rxn.upper_bound == 0
+    with pytest.raises(ValueError, match="blocked: the lower bound 1000 is above the upper bound 0"):
+        apply_condition(m, {"bounds": [{"rxn": "blocked", "lb": 1000, "ub": 0}]})
+
+
+def test_bounds_with_copies_apply_to_the_split_reactions_of_an_ec_model():
+    m = _toy_model()
+    atp = m.metabolites.atp_c
+    ids = ("bio_REV", "bio_EXP_1", "bio_EXP_12", "bio_REV_EXP_2", "bio_EXP_x", "bio_other", "xbio_REV")
+    for rxn_id in ids:
+        rxn = cobra.Reaction(rxn_id, lower_bound=0, upper_bound=1000)
+        rxn.add_metabolites({atp: -1})
+        m.add_reactions([rxn])
+    apply_condition(m, {"bounds": [{"rxn": "bio", "ub": 0, "copies": True}]})
+    changed = {r.id for r in m.reactions if r.upper_bound == 0}
+    assert changed == {"bio", "bio_REV", "bio_EXP_1", "bio_EXP_12", "bio_REV_EXP_2"}
+    apply_condition(m, {"bounds": [{"rxn": "bio", "ub": 5, "copies": False}]})
+    assert m.reactions.bio.upper_bound == 5
+    assert m.reactions.bio_REV.upper_bound == 0
+
+
+def test_bounds_with_invalid_copies_are_an_error():
+    with pytest.raises(ValueError, match="bio: copies must be true or false"):
+        apply_condition(_toy_model(), {"bounds": [{"rxn": "bio", "ub": 0, "copies": "yes"}]})
 
 
 def test_bounds_missing_rxn_warns_and_continues():
@@ -221,12 +248,13 @@ def test_set_reaction_bounds_normal_case():
     assert rxn.bounds == (-5, 5)
 
 
-def test_set_reaction_bounds_infeasible_case():
+def test_set_reaction_bounds_with_lb_above_ub_is_an_error():
+    """The solver cannot hold such bounds; it would solve the model with the previous ones."""
     m = _toy_model()
     rxn = m.reactions.get_by_id("EX_glc")
-    set_reaction_bounds(rxn, 100, 0)
-    assert rxn.lower_bound == 100
-    assert rxn.upper_bound == 0
+    with pytest.raises(ValueError, match="EX_glc"):
+        set_reaction_bounds(rxn, 100, 0)
+    assert rxn.bounds == (-10, 1000)
 
 
 def test_load_condition_of_an_empty_file_is_an_empty_condition(tmp_path):

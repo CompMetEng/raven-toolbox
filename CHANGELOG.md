@@ -19,6 +19,7 @@
 * Replace `load_delta_g_csv` and `save_delta_g_csv` with `load_delta_g` and `save_delta_g` (was: comma-delimited files) (#211)
 * Write the metabolites of `equations` and `equations_no_compartments` in `compare_models` by name, as RAVEN does (was: by id)
 * Name the struct in the `.mat` file of `export_for_git` `model`, as RAVEN does (was: the model id)
+* Raise `ValueError` for a lower bound above the upper bound in `set_reaction_bounds` and `apply_condition` (was: stored on the reaction, while the solver kept the previous bounds)
 
 ### Analysis
 
@@ -61,6 +62,11 @@
 
 * Store EC codes as a list in `batch_curate` (was: one string joined by `;`)
 * Read gene tables as text in `rename_model_genes` and `process_protein_fasta_file` (was: `5723799` could become `5723799.0`)
+
+### Conditions
+
+* New: `copies: true` in a `bounds` entry of `apply_condition` also sets the split copies of the reaction in an enzyme-constrained model, as in RAVEN
+* Reset exchange reactions with a negative upper bound in `apply_condition` (was: `ValueError`)
 
 ## 3.0.0b3 (2026-11-22)
 

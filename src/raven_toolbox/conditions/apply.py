@@ -41,6 +41,8 @@ Schema (all keys optional):
       - { rxn: r_1654, lb: -1000 }
       - { rxn: r_1992, lb: 0 }
       - { rxn: r_1663, lb: 0, ub: 0 }
+      - { rxn: r_0714, lb: 0, ub: 0, copies: true }  # also <id>_REV, <id>_EXP_<n>
+                                                     # and <id>_REV_EXP_<n>
 
     # Emits a warning if the number of applied bound entries with
     # ``lb == -1000`` differs from this value.
@@ -53,6 +55,7 @@ delta, bounds. Project-specific extensions (for example yeast-GEM's
 """
 from __future__ import annotations
 
+import re
 import warnings
 from pathlib import Path
 from typing import Any
@@ -127,12 +130,7 @@ def apply_condition(
 
 
 def set_reaction_bounds(rxn: cobra.Reaction, lb: float, ub: float) -> None:
-    """Set both bounds, bypassing cobra's ``lb <= ub`` validator.
-
-    Some conditions set an infeasible state with ``lb > ub`` (for example to force
-    flux via a sentinel bound), which cobra's setter rejects. When ``lb > ub``, the
-    function writes the private bound attributes of the reaction directly; otherwise
-    it uses ``rxn.bounds``.
+    """Set both bounds of a reaction at once.
 
     Parameters
     ----------
@@ -142,12 +140,16 @@ def set_reaction_bounds(rxn: cobra.Reaction, lb: float, ub: float) -> None:
         New lower bound.
     ub : float
         New upper bound.
+
+    Raises
+    ------
+    ValueError
+        If ``lb`` is above ``ub``. The solver has no representation of such bounds, so the
+        model would be solved with the previous ones.
     """
     if lb > ub:
-        rxn._lower_bound = lb  # noqa: SLF001 — intentional bypass
-        rxn._upper_bound = ub  # noqa: SLF001 — intentional bypass
-    else:
-        rxn.bounds = (lb, ub)
+        raise ValueError(f"{rxn.id}: the lower bound {lb:g} is above the upper bound {ub:g}.")
+    rxn.bounds = (lb, ub)
 
 
 # --- step implementations ---------------------------------------------
@@ -188,8 +190,7 @@ def _apply_prelude(model: cobra.Model, cfg: dict[str, Any]) -> None:
         # getExchangeRxns would call an exchange in either direction.
         targets = [r for r in model.reactions if _exchange_direction(r) is not None]
     for rxn in targets:
-        rxn.lower_bound = 0
-        rxn.upper_bound = DEFAULT_RESET_EXCHANGES_UPPER_BOUND
+        rxn.bounds = (0, DEFAULT_RESET_EXCHANGES_UPPER_BOUND)
 
 
 def _apply_cofactor_pseudoreaction(model: cobra.Model, cfg: dict[str, Any]) -> None:
@@ -232,6 +233,13 @@ def _apply_biomass_stoichiometry_delta(model: cobra.Model, cfg: dict[str, Any]) 
         rxn.add_metabolites({met: float(entry["coef"])}, combine=True)
 
 
+def _reaction_copies(model: cobra.Model, rxn_id: str) -> list[cobra.Reaction]:
+    """The copies of a reaction in an enzyme-constrained model: ``<id>_REV``,
+    ``<id>_EXP_<n>`` and ``<id>_REV_EXP_<n>``."""
+    pattern = re.compile(re.escape(rxn_id) + r"(_REV(_EXP_\d+)?|_EXP_\d+)")
+    return [r for r in model.reactions if pattern.fullmatch(r.id)]
+
+
 def _apply_bounds(model: cobra.Model, cfg: dict[str, Any]) -> int:
     n_uptake = 0
     for entry in cfg.get("bounds", []):
@@ -243,9 +251,15 @@ def _apply_bounds(model: cobra.Model, cfg: dict[str, Any]) -> int:
                 stacklevel=3,
             )
             continue
-        new_lb = float(entry["lb"]) if "lb" in entry else rxn.lower_bound
-        new_ub = float(entry["ub"]) if "ub" in entry else rxn.upper_bound
-        set_reaction_bounds(rxn, new_lb, new_ub)
+        copies = entry.get("copies", False)
+        if not isinstance(copies, bool):
+            raise ValueError(f"{rxn.id}: copies must be true or false, got {copies!r}.")
+        for target in (rxn, *(_reaction_copies(model, rxn.id) if copies else ())):
+            set_reaction_bounds(
+                target,
+                float(entry["lb"]) if "lb" in entry else target.lower_bound,
+                float(entry["ub"]) if "ub" in entry else target.upper_bound,
+            )
         if entry.get("lb") == -1000:
             n_uptake += 1
     return n_uptake
