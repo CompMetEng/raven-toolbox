@@ -102,7 +102,7 @@ def _read_tsv(path: Path) -> list[dict[str, str]]:
 
 def _write_abundance(path: Path, label: str, data: dict[str, dict[str, float]]) -> None:
     conditions = sorted({c for values in data.values() for c in values})
-    rows = [[key] + [repr(values[c]) if c in values else "" for c in conditions]
+    rows = [[key] + [repr(float(values[c])) if c in values else "" for c in conditions]
             for key, values in data.items()]
     _write_tsv(path, [label] + conditions, rows)
 

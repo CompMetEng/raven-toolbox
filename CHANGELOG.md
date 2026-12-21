@@ -41,6 +41,8 @@
 * New: the `lipids` package converts between pooled and SLIME lipid models with `slimer`, `unslimer` and `set_lipid_composition` (#216)
 * New: `chain_balance` and `balance_chain_abundance` expand chain-specific reactions in `slimer` (#217)
 * Give each expansion of `reactions.tsv` its own row with the `participants` column (was: the row order decided) (#217)
+* Accept `--condition O400` in `python -m raven_toolbox.lipids.expand` (was: only `--condition=O400`, the other form was ignored)
+* Write NumPy abundances as plain numbers in `write_config`
 
 ### Biomass
 

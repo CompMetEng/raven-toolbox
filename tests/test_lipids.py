@@ -9,10 +9,11 @@ import os
 import re
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from raven_toolbox.lipids import formula as F
-from raven_toolbox.lipids.config import read_config, write_config
+from raven_toolbox.lipids.config import LipidConfig, read_config, write_config
 from raven_toolbox.lipids.profile import read_profile, write_profile
 from raven_toolbox.lipids.species import (
     LipidClass,
@@ -571,3 +572,27 @@ def test_balance_chain_abundance_scales_the_chains_to_the_classes(converted):
     model = pooled.copy()
     slimer(model, off, log=lambda *_: None)
     assert model.slim_optimize() > 0.05
+
+
+def test_abundances_given_as_numpy_numbers_are_read_back(tmp_path):
+    config = LipidConfig()
+    config.class_abundance = {"PC": {"REF": np.float64(0.5)}}
+    write_config(config, tmp_path / "config.yml")
+    assert read_config(tmp_path / "config.yml").class_abundance == {"PC": {"REF": 0.5}}
+
+
+@pytest.mark.parametrize("options, condition, ambiguity", [
+    (["--condition", "O400"], "O400", "strict"),
+    (["--condition=O400", "--first-match"], "O400", "first"),
+    ([], None, "strict"),
+])
+def test_command_line_options_of_expand(monkeypatch, tmp_path, options, condition, ambiguity):
+    from raven_toolbox.lipids import expand
+
+    calls = []
+    monkeypatch.setattr("raven_toolbox.io.read_yaml_model", lambda path: "model")
+    monkeypatch.setattr("raven_toolbox.io.write_yaml_model", lambda model, path: None)
+    monkeypatch.setattr(expand, "read_config", lambda path: "config")
+    monkeypatch.setattr(expand, "slimer", lambda *a, **k: calls.append((a, k)))
+    expand.main(["expand", "in.yml", str(tmp_path / "out.yml"), "config.yml", *options])
+    assert calls == [(("model", "config", condition), {"ambiguity": ambiguity})]

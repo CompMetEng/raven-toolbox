@@ -38,6 +38,7 @@ several expansions; participants that are not named are found by chain balance.
 """
 from __future__ import annotations
 
+import argparse
 import copy
 import itertools
 import sys
@@ -652,21 +653,21 @@ def slimer(model: cobra.Model, config: LipidConfig, condition: str | None = None
 
 def main(argv: list[str]) -> None:
     from raven_toolbox.io import read_yaml_model, write_yaml_model
-    args = [a for a in argv[1:] if not a.startswith("--")]
-    options = [a for a in argv[1:] if a.startswith("--")]
-    if len(args) < 3:
-        raise SystemExit(__doc__)
-    condition = None
-    for opt in options:
-        if opt.startswith("--condition="):
-            condition = opt.split("=", 1)[1]
-    model_in, model_out, config_yml = (Path(a) for a in args[:3])
-    model = read_yaml_model(str(model_in))
-    config = read_config(config_yml)
-    slimer(model, config, condition,
-           ambiguity="first" if "--first-match" in options else "strict")
-    model_out.parent.mkdir(parents=True, exist_ok=True)
-    write_yaml_model(model, str(model_out))
+    parser = argparse.ArgumentParser(prog="python -m raven_toolbox.lipids.expand",
+                                     description="Build a SLIME model from a pooled model.")
+    parser.add_argument("model_in", type=Path, help="pooled model (YAML)")
+    parser.add_argument("model_out", type=Path, help="SLIME model to write (YAML)")
+    parser.add_argument("config_yml", type=Path, help="config.yml with the lipids section")
+    parser.add_argument("--condition", help="condition of the abundance tables "
+                                            "(default: default_condition of the config)")
+    parser.add_argument("--first-match", action="store_true",
+                        help="use the first of several equal expansions instead of raising")
+    args = parser.parse_args(argv[1:])
+    model = read_yaml_model(str(args.model_in))
+    slimer(model, read_config(args.config_yml), args.condition,
+           ambiguity="first" if args.first_match else "strict")
+    args.model_out.parent.mkdir(parents=True, exist_ok=True)
+    write_yaml_model(model, str(args.model_out))
 
 
 if __name__ == "__main__":
