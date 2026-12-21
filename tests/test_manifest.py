@@ -165,3 +165,15 @@ def test_repo_manifest_lists_the_solver_library_bundles():
 def test_baked_binary_registry_matches_the_repo_manifest():
     expected = manifest.to_binary_registry(manifest.load_manifest(REPO_ROOT / "data" / "manifest.json"))
     assert binaries._REGISTRY == expected
+
+
+def test_matlab_only_bundles_are_not_in_the_python_registry():
+    m = manifest.load_manifest(REPO_ROOT / "data" / "manifest.json")
+    assert set(m["binaries"]) & manifest.MATLAB_ONLY_BUNDLES  # the manifest lists them
+    assert not set(manifest.to_binary_registry(m)) & manifest.MATLAB_ONLY_BUNDLES
+
+
+def test_command_line_tools_have_a_bundle_for_macos_on_intel():
+    reg = manifest.to_binary_registry(manifest.load_manifest(REPO_ROOT / "data" / "manifest.json"))
+    for name in ("blast", "diamond", "hmmer"):
+        assert "macos-x86_64" in reg[name]["platforms"], name

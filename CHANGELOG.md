@@ -8,6 +8,7 @@
 * Warn when `random_sampling` gets `thinning` or `warmup` without a method (#220)
 * Rename the modules `analysis.fseof`, `analysis.compare_fluxes` and `analysis.trace_flux_path` to `flux_scanning`, `flux_comparison` and `flux_path` (#221)
 * Load the names of `raven_toolbox.analysis` when first used (was: at import) (#221)
+* Add the BLAST+, DIAMOND and HMMER bundles for macOS on Intel and the BRENDA data to the registries, from the manifest of 2026-12-21; the registry leaves out the MATLAB-only bundles of the manifest
 * Replace `load_delta_g_csv` and `save_delta_g_csv` with `load_delta_g` and `save_delta_g` (was: comma-delimited files) (#211)
 
 ### Analysis

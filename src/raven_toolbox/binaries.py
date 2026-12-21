@@ -50,6 +50,10 @@ _REGISTRY: dict = {
                 "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/blast-2.17.0/blast-2.17.0-windows-x86_64.zip",
                 "sha256": "b80d6ee1c1f85b8c18ae009e7d2ee844738d1a17338928570f5113ecd16e8326",
             },
+            "macos-x86_64": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/blast-2.17.0/blast-2.17.0-macos-x86_64.zip",
+                "sha256": "30695a6dd5f1408ee177af2653fd0bfb22384514fc09a031a1a57297929ffa6a",
+            },
         },
     },
     "diamond": {
@@ -68,6 +72,10 @@ _REGISTRY: dict = {
                 "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/diamond-2.1.17/diamond-2.1.17-windows-x86_64.zip",
                 "sha256": "daabab3d6072f4a37e701a5e02944f0fbcf8791ae5daa125fb7b5daed4a9be6d",
             },
+            "macos-x86_64": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/diamond-2.1.17/diamond-2.1.17-macos-x86_64.zip",
+                "sha256": "504c0c238614cbd9d238fd8eb4b18ec6bc2bc869f2ee91964d31ee94c53cc79e",
+            },
         },
     },
     "hmmer": {
@@ -85,6 +93,10 @@ _REGISTRY: dict = {
             "macos-arm64": {
                 "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/hmmer-3.4.0/hmmer-3.4.0-macos-arm64.zip",
                 "sha256": "89596237e4a6a325a5f8526983696a1197e6970b1352db81a9817a165cd62f82",
+            },
+            "macos-x86_64": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/hmmer-3.4.0/hmmer-3.4.0-macos-x86_64.zip",
+                "sha256": "2a93222eca061f106b5bd7aabd9268f6f3c351281b4a60785cb192fc7a6d7b66",
             },
         },
     },

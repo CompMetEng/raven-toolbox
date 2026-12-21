@@ -77,8 +77,18 @@ def to_data_registry(manifest: dict) -> dict:
     }
 
 
+#: Bundles of the manifest that only RAVEN (MATLAB) uses: MEX interfaces and the MEX files of the
+#: PolytopeSampler. They are not part of the Python registry.
+MATLAB_ONLY_BUNDLES = frozenset({
+    "glpkmex", "scipmex", "highsmex", "libsbmlmex", "polytopesampler", "polytopesampler-openmp",
+})
+
+
 def to_binary_registry(manifest: dict) -> dict:
-    """Project ``manifest['binaries']`` onto the ``raven_toolbox.binaries._REGISTRY`` shape."""
+    """Project ``manifest['binaries']`` onto the ``raven_toolbox.binaries._REGISTRY`` shape.
+
+    The bundles in :data:`MATLAB_ONLY_BUNDLES` are left out.
+    """
     return {
         bundle: {
             "version": spec["version"],
@@ -93,6 +103,7 @@ def to_binary_registry(manifest: dict) -> dict:
             },
         }
         for bundle, spec in manifest.get("binaries", {}).items()
+        if bundle not in MATLAB_ONLY_BUNDLES
     }
 
 
