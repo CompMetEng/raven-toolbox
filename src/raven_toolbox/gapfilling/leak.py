@@ -21,8 +21,11 @@ from typing import Literal
 
 import cobra
 import pandas as pd
+from optlang.symbolics import add
 
 from raven_toolbox.analysis.min_flux_count import get_min_nr_fluxes
+from raven_toolbox.utils.parse import as_ids
+from raven_toolbox.utils.solver import optimize_model
 
 __all__ = ["LeakMetaboliteResult", "find_leak_metabolite"]
 
@@ -54,9 +57,7 @@ class LeakMetaboliteResult:
 
 
 def _resolve_ignored(model: cobra.Model, ignore_mets: Iterable[str] | None, is_names: bool) -> set[str]:
-    if not ignore_mets:
-        return set()
-    values = set(ignore_mets)
+    values = as_ids(ignore_mets)
     if not is_names:
         return values
     return {m.id for m in model.metabolites if m.name in values}
@@ -64,7 +65,7 @@ def _resolve_ignored(model: cobra.Model, ignore_mets: Iterable[str] | None, is_n
 
 def _l1_objective(model: cobra.Model):
     return model.problem.Objective(
-        sum(r.forward_variable + r.reverse_variable for r in model.reactions),
+        add([v for r in model.reactions for v in (r.forward_variable, r.reverse_variable)]),
         direction="min",
     )
 
@@ -175,7 +176,7 @@ def find_leak_metabolite(
     original_ids = [r.id for r in model.reactions]
 
     aug.objective = _l1_objective(aug)
-    solution = aug.optimize()
+    solution = optimize_model(aug)
     if aug.solver.status != "optimal":
         return LeakMetaboliteResult(fluxes=pd.Series(dtype=float), metabolites=[], status="infeasible")
 
@@ -192,7 +193,7 @@ def find_leak_metabolite(
                     if other != candidate:
                         probes[other].bounds = (0.0, 0.0)
                 aug.objective = aug.problem.Objective(0, direction="min")
-                aug.optimize()
+                aug.slim_optimize()
                 if aug.solver.status == "optimal":
                     winner = candidate
                     break
@@ -208,7 +209,7 @@ def find_leak_metabolite(
         final_fluxes = mnf.fluxes
     else:
         aug.objective = _l1_objective(aug)
-        final_solution = aug.optimize()
+        final_solution = optimize_model(aug)
         if aug.solver.status != "optimal":
             return LeakMetaboliteResult(fluxes=pd.Series(dtype=float), metabolites=[], status="infeasible")
         final_fluxes = final_solution.fluxes

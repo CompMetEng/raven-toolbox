@@ -135,3 +135,60 @@ def test_parallel_matches_serial(two_independent_gaps):
     assert serial.added_reactions == parallel.added_reactions
     assert serial.newly_connected == parallel.newly_connected
     assert serial.candidates_per_reaction == parallel.candidates_per_reaction
+
+
+def _reaction(rid, stoichiometry, bounds):
+    rxn = cobra.Reaction(rid, lower_bound=bounds[0], upper_bound=bounds[1])
+    rxn.add_metabolites({_met(mid): c for mid, c in stoichiometry.items()})
+    return rxn
+
+
+def _models(draft, template):
+    models = cobra.Model("draft"), cobra.Model("template")
+    for model, reactions in zip(models, (draft, template), strict=True):
+        model.add_reactions([_reaction(rid, *args) for rid, args in reactions.items()])
+    return models
+
+
+@pytest.mark.parametrize("variant", ["fast", "swift"])
+def test_a_template_reaction_that_runs_in_reverse_is_added(variant):
+    """T is written B -> A in the template, and D needs it from A to B."""
+    draft, template = _models(
+        {"EX_A": ({"A_c": -1}, (-1000, 1000)), "D": ({"B_c": -1}, (0, 1000))},
+        {"T": ({"B_c": -1, "A_c": 1}, (-1000, 0))})
+    result = fill_gaps_fast_lp(draft, template, variant=variant, n_proc=1, verbose=False)
+    assert result.newly_connected == ["D", "EX_A"]
+    assert result.added_reactions == ["T"]
+
+
+def test_a_blocked_reaction_that_can_only_run_in_reverse_is_connected():
+    draft, template = _models(
+        {"EX_A": ({"A_c": -1}, (-1000, 1000)), "D": ({"B_c": 1}, (-1000, 1000))},
+        {"T": ({"A_c": -1, "B_c": 1}, (0, 1000))})
+    result = fill_gaps_fast_lp(draft, template, n_proc=1, verbose=False)
+    assert (result.newly_connected, result.added_reactions) == (["D", "EX_A"], ["T"])
+
+
+def test_fast_minimises_the_flux_of_the_draft_reactions_too():
+    """T1 needs a flux of 1 in the template and of 20 in the draft; T2 and T3 need 2 and 0."""
+    draft, template = _models(
+        {"EX_A": ({"A_c": -1}, (-1000, 1000)), "long": ({"A_c": -1, "L_c": 0.05}, (0, 1000)),
+         "D": ({"B_c": -1}, (0, 1000))},
+        {"T1": ({"L_c": -1, "B_c": 1}, (0, 1000)), "T2": ({"A_c": -1, "M_c": 1}, (0, 1000)),
+         "T3": ({"M_c": -1, "B_c": 1}, (0, 1000))})
+    result = fill_gaps_fast_lp(draft, template, n_proc=1, verbose=False)
+    assert result.candidates_per_reaction["D"] == ["T2", "T3"]
+
+
+def test_swift_with_only_reversible_template_reactions():
+    """The objective of the LP is then empty."""
+    draft, template = _models(
+        {"EX_A": ({"A_c": -1}, (-1000, 1000)), "D": ({"B_c": -1}, (0, 1000))},
+        {"T": ({"A_c": -1, "B_c": 1}, (-1000, 1000))})
+    result = fill_gaps_fast_lp(draft, template, variant="swift", n_proc=1, verbose=False)
+    assert result.added_reactions == ["T"]
+
+
+def test_unknown_variant_raises(linear_gap):
+    with pytest.raises(ValueError, match="variant"):
+        fill_gaps_fast_lp(*linear_gap, variant="quick", verbose=False)

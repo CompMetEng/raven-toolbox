@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 import cobra
 
@@ -33,6 +34,13 @@ def parse_name_comp(token: str) -> tuple[str, str | None]:
     if match:
         return match.group("name").strip(), match.group("comp").strip()
     return token.strip(), None
+
+
+def as_ids(values: str | Iterable[str] | None) -> set[str]:
+    """The given ids as a set; a single string is one id, and ``None`` gives an empty set."""
+    if values is None:
+        return set()
+    return {values} if isinstance(values, str) else set(values)
 
 
 def base_id(met: cobra.Metabolite) -> str:

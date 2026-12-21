@@ -3,6 +3,7 @@ import cobra
 import pytest
 
 from raven_toolbox.analysis import MinNrFluxesResult, get_min_nr_fluxes
+from raven_toolbox.utils.milp import solve_milp
 
 
 @pytest.fixture
@@ -86,3 +87,38 @@ def test_default_to_minimize_is_all_reactions(two_source_model):
     res = get_min_nr_fluxes(two_source_model)
     assert res.status == "optimal"
     assert set(res.fluxes.index) == {"source1", "source2", "demand"}
+
+
+def test_big_m_does_not_limit_a_reaction_with_finite_bounds(two_source_model):
+    """big_m replaces infinite bounds only, so the fixed demand of 5 stays feasible."""
+    res = get_min_nr_fluxes(two_source_model, big_m=2)
+    assert res.status == "optimal"
+    assert res.fluxes["demand"] == pytest.approx(5.0)
+
+
+@pytest.mark.parametrize("solver", ["glpk", "scipy"])
+def test_the_result_does_not_depend_on_the_interface_of_the_model(two_source_model, solver):
+    """The scipy interface has no integer variables."""
+    two_source_model.solver = solver
+    res = get_min_nr_fluxes(two_source_model)
+    assert res.status == "optimal"
+    assert len(res.active) == 2
+    assert not [v for v in two_source_model.variables if v.name.startswith("_mnf_")]
+
+
+def test_a_solution_found_at_the_time_limit_is_returned(two_source_model, monkeypatch):
+    from dataclasses import replace
+
+    from raven_toolbox.analysis import min_flux_count as mfc
+
+    limits = []
+
+    def solve(model, settings):
+        limits.append(settings.time_limit)
+        return replace(solve_milp(model, settings), status="time_limit")
+
+    monkeypatch.setattr(mfc, "solve_milp", solve)
+    res = get_min_nr_fluxes(two_source_model, time_limit=7)
+    assert limits == [7]
+    assert res.status == "time_limit"
+    assert res.fluxes["demand"] == pytest.approx(5.0)

@@ -421,3 +421,16 @@ def test_contract_mirrors_the_values_of_a_reaction_in_the_opposite_direction():
         assert contract_model(m) == ["R2"]
     assert m.reactions.R1.bounds == (-20, 1000)
     assert m.reactions.R1.objective_coefficient == 2
+
+
+def test_no_flux_reactions_are_found_with_infinite_bounds():
+    """The objective and the flux ranges of this model are unbounded."""
+    model = cobra.Model("unbounded")
+    a, b = (cobra.Metabolite(i, compartment="c") for i in "ab")
+    for rid, stoichiometry in (("source", {a: 1}), ("sink", {a: -1}), ("dead", {a: -1, b: 1})):
+        rxn = cobra.Reaction(rid, lower_bound=0, upper_bound=float("inf"))
+        rxn.add_metabolites(stoichiometry)
+        model.add_reactions([rxn])
+    model.objective = "sink"
+    assert remove_no_flux_reactions(model, open_exchanges=False) == ["dead"]
+    assert model.reactions.sink.bounds == (0, float("inf"))

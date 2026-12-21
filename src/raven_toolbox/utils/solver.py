@@ -45,6 +45,7 @@ The scipy interface of optlang differs from the others in ways that matter for l
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 import warnings
 from collections.abc import Iterable
@@ -72,6 +73,7 @@ __all__ = [
     "is_scipy_interface",
     "set_default_solver",
     "constraint_shadow_prices",
+    "replace_infinite_bounds",
     "optimize_model",
 ]
 
@@ -110,6 +112,18 @@ def set_raven_tolerance(model: cobra.Model, tolerance: float = RAVEN_TOLERANCE) 
     """
     model.tolerance = tolerance
     return model
+
+
+def replace_infinite_bounds(model, limit: float = 10000.0) -> None:
+    """Replace infinite reaction bounds with ``-limit`` and ``limit``, in place.
+
+    A flux variability analysis raises an error for a reaction whose flux is unbounded. RAVEN's
+    ``haveFlux`` replaces the bounds with the same values.
+    """
+    for rxn in model.reactions:
+        lower, upper = rxn.bounds
+        if math.isinf(lower) or math.isinf(upper):
+            rxn.bounds = (max(lower, -limit), min(upper, limit))
 
 
 def optimize_model(model, **kwargs):

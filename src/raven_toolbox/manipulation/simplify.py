@@ -39,6 +39,7 @@ import cobra
 from cobra.flux_analysis import find_blocked_reactions, flux_variability_analysis
 
 from raven_toolbox.manipulation.irreversible import convert_to_irreversible
+from raven_toolbox.utils.solver import replace_infinite_bounds
 from raven_toolbox.utils.sort import reversible_orientation
 
 _EXP_SUFFIX = re.compile(r"_EXP_\d+$")
@@ -181,10 +182,12 @@ def remove_no_flux_reactions(
         Reaction ids that are never removed. The default ``None`` reserves none.
     """
     reserved = set(reserved or [])
-    blocked = [
-        rid for rid in find_blocked_reactions(model, open_exchanges=open_exchanges)
-        if rid not in reserved
-    ]
+    with model:
+        replace_infinite_bounds(model)
+        blocked = [
+            rid for rid in find_blocked_reactions(model, open_exchanges=open_exchanges)
+            if rid not in reserved
+        ]
     if blocked:
         model.remove_reactions(blocked, remove_orphans=False)
     _prune_orphan_metabolites(model)

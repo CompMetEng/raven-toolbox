@@ -105,6 +105,21 @@
 * Identify metabolites without a name by their id where metabolites are matched by name (was: all of them were the same metabolite)
 * Continue the transport ids of the model with the same number of digits in `add_transport_reactions`
 
+### Gap filling
+
+* Solve the MILPs of `connect_blocked_reactions`, `fill_gaps_milp`, `fill_tasks` and `get_min_nr_fluxes` through `solve_milp`, so they run on every solver interface (was: an error on the scipy interface)
+* Add template reactions that run in reverse, and connect draft reactions that can only run in reverse, in `fill_gaps_fast_lp`, as RAVEN does (was: only forward fluxes were counted)
+* Minimise the flux of all reactions in the `"fast"` variant of `fill_gaps_fast_lp`, as RAVEN does (was: of the template reactions only)
+* Raise `ValueError` in `fill_gaps_fast_lp` for an unknown `variant` (was: treated as `"swift"`)
+* Raise `ValueError` in the gap-filling functions for a model without a feasible flux distribution
+* Warn in `connect_blocked_reactions` when the optimum of the MILP is not proven
+* Replace only infinite bounds with `big_m` in `get_min_nr_fluxes` and `fill_gaps_milp` (was: `big_m` also limited reactions with a larger finite bound)
+* New: `time_limit` in `get_min_nr_fluxes`; a solution found at the limit is returned with the status `"time_limit"`
+* Do not produce metabolites with a backward-only reaction in `analyse_topology`
+* Accept models with infinite bounds in `gap_report` and `remove_no_flux_reactions` (was: an error when a flux was unbounded)
+* Run the flux variability analysis of the whole model twice in `gap_report` (was: once per blocked metabolite)
+* Accept one id as a string for `ignore_mets`, `seeds` and `targets` (was: read as a list of characters)
+
 ## 3.0.0b3 (2026-11-22)
 
 Third beta toward 3.0, with the `experiments` package, scipy solver support and a closer match of `export_for_git`, `get_model_from_homology` and `contract_model` to RAVEN. Changes are relative to 3.0.0b2.

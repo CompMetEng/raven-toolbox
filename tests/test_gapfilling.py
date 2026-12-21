@@ -48,7 +48,7 @@ def test_non_optimal_milp_raises_with_a_message_that_names_the_milp(draft_and_te
 
     draft, template = draft_and_template
     monkeypatch.setattr(fill, "_solve_min_templates", lambda *a, **k: None)
-    with pytest.raises(RuntimeError, match="MILP is not optimal.*min_flux"):
+    with pytest.raises(RuntimeError, match="MILP has no solution.*min_flux"):
         connect_blocked_reactions(draft, template)
 
 
@@ -247,3 +247,25 @@ def test_net_production_does_not_relax_the_callers_model():
         m.reactions.get_by_id("EX_B").upper_bound = 0
         m.objective = "R1"
         assert m.slim_optimize() == pytest.approx(0.0)
+
+
+def test_a_draft_without_a_feasible_flux_raises():
+    """F has to consume A, which only the template supplies."""
+    a = _met("A_c")
+    draft, template = cobra.Model("draft"), cobra.Model("template")
+    forced = cobra.Reaction("F", lower_bound=1, upper_bound=1000)
+    forced.add_metabolites({a: -1})
+    draft.add_reactions([forced])
+    supply = cobra.Reaction("S", lower_bound=0, upper_bound=1000)
+    supply.add_metabolites({_met("A_c"): 1})
+    template.add_reactions([supply])
+    with pytest.raises(ValueError, match="no feasible flux"):
+        connect_blocked_reactions(draft, template)
+
+
+@pytest.mark.parametrize("solver", ["glpk", "highs", "scipy"])
+def test_the_added_reactions_do_not_depend_on_the_interface_of_the_model(draft_and_template, solver):
+    draft, template = draft_and_template
+    expected = connect_blocked_reactions(draft, template).added_reactions
+    draft.solver = solver
+    assert connect_blocked_reactions(draft, template).added_reactions == expected != []

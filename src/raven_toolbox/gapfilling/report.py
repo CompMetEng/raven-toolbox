@@ -20,15 +20,13 @@ as ``gapReport.m`` does with the reactions that ``getExchangeRxns`` returns.
 """
 from __future__ import annotations
 
-import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
 import cobra
-from cobra.flux_analysis import find_blocked_reactions
 
-from raven_toolbox.gapfilling.fill import GapFillResult, connect_blocked_reactions
+from raven_toolbox.gapfilling.fill import GapFillResult, carrying_flux, connect_blocked_reactions
 
 __all__ = ["GapReportResult", "MinToConnect", "gap_report", "print_gap_report"]
 
@@ -99,20 +97,14 @@ class GapReportResult:
     gap_fill: GapFillResult | None = None
 
 
-def _blocked_ids(model: cobra.Model, reactions: list[cobra.Reaction] | None = None) -> set[str]:
-    return set(
-        find_blocked_reactions(
-            model, reaction_list=reactions, zero_cutoff=_FLUX_THRESHOLD, processes=1
-        )
-    )
-
-
-def _relaxed_copy(model: cobra.Model) -> cobra.Model:
-    """A copy in which every metabolite may accumulate (net production allowed)."""
-    relaxed = model.copy()
-    for met in relaxed.metabolites:
-        met.constraint.ub = None
-    return relaxed
+def _blocked_ids(
+    model: cobra.Model, reactions: Iterable[cobra.Reaction], *, net_production: bool = False
+) -> set[str]:
+    """Ids among reactions that cannot carry flux; net_production lets every metabolite
+    accumulate."""
+    ids = [r.id for r in reactions]
+    return set(ids) - carrying_flux(
+        model, ids, threshold=_FLUX_THRESHOLD, net_production=net_production)
 
 
 def _subgraphs(model: cobra.Model) -> list[list[str]]:
@@ -164,7 +156,7 @@ def _can_exchange(model: cobra.Model, direction: Literal["produce", "consume"]) 
         probes[met.id] = probe
     working.add_reactions(list(probes.values()))
 
-    blocked = _blocked_ids(working, list(probes.values()))
+    blocked = _blocked_ids(working, probes.values())
     return [met_id for met_id, probe in probes.items() if probe.id not in blocked]
 
 
@@ -225,7 +217,7 @@ def _check_production(
         excrete[met.id] = rxn
     working.add_reactions(list(excrete.values()))
 
-    blocked = _blocked_ids(working, list(excrete.values()))
+    blocked = _blocked_ids(working, excrete.values())
     not_produced = [met.id for met in allowed if excrete[met.id].id in blocked]
     not_produced_rxns = [excrete[mid] for mid in not_produced]
 
@@ -253,8 +245,11 @@ def _require_feasible(model: cobra.Model, condition: str) -> None:
 
     The message lists the reactions with a forced flux.
     """
-    if not math.isnan(model.slim_optimize(error_value=float("nan"))):
-        return
+    with model:
+        model.objective = model.problem.Objective(0)  # an unbounded objective is not infeasible
+        model.slim_optimize()
+        if model.solver.status == "optimal":
+            return
     forced = [r.id for r in model.reactions if r.lower_bound > 0 or r.upper_bound < 0]
     hint = f" Reactions with a forced flux: {', '.join(forced)}." if forced else ""
     raise ValueError(
@@ -294,8 +289,10 @@ def gap_report(
         reactions to zero before the call removes the cause.
     """
     _require_feasible(model, "under its own bounds")
-    no_flux_reactions = [r.id for r in model.reactions if r.id in _blocked_ids(model)]
-    no_flux_reactions_relaxed = [r.id for r in model.reactions if r.id in _blocked_ids(_relaxed_copy(model))]
+    blocked = _blocked_ids(model, model.reactions)
+    blocked_relaxed = _blocked_ids(model, model.reactions, net_production=True)
+    no_flux_reactions = [r.id for r in model.reactions if r.id in blocked]
+    no_flux_reactions_relaxed = [r.id for r in model.reactions if r.id in blocked_relaxed]
 
     subgraphs = _subgraphs(model)
 

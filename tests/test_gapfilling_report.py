@@ -170,15 +170,52 @@ def test_blocked_reactions_are_found_in_process(gap_report_model, monkeypatch):
 
     The report runs FVA in-process.
     """
-    import raven_toolbox.gapfilling.report as report
+    import raven_toolbox.gapfilling.fill as fill
 
     seen = []
-    original = report.find_blocked_reactions
+    original = fill.flux_variability_analysis
 
     def recording(model, **kwargs):
         seen.append(kwargs.get("processes"))
         return original(model, **kwargs)
 
-    monkeypatch.setattr(report, "find_blocked_reactions", recording)
+    monkeypatch.setattr(fill, "flux_variability_analysis", recording)
     gap_report(gap_report_model)
     assert seen and set(seen) == {1}
+
+
+def test_blocked_reactions_are_computed_a_fixed_number_of_times(monkeypatch):
+    """The flux variability analysis of the whole model does not run once per blocked metabolite."""
+    from raven_toolbox.gapfilling import report
+
+    original, calls = report._blocked_ids, []
+    monkeypatch.setattr(report, "_blocked_ids",
+                        lambda *args, **kwargs: (calls.append(1), original(*args, **kwargs))[1])
+
+    def number_of_calls(length):
+        calls.clear()
+        model = cobra.Model("chain")
+        mets = [cobra.Metabolite(f"m{i}", compartment="c") for i in range(length + 1)]
+        for i in range(length):
+            rxn = cobra.Reaction(f"R{i}")
+            model.add_reactions([rxn])
+            rxn.add_metabolites({mets[i]: -1, mets[i + 1]: 1})
+        for rid, met, bounds in (("EX_in", mets[0], (-10, 0)), ("EX_out", mets[-1], (0, 1000))):
+            rxn = cobra.Reaction(rid, lower_bound=bounds[0], upper_bound=bounds[1])
+            rxn.add_metabolites({met: -1})
+            model.add_reactions([rxn])
+        gap_report(model)
+        return len(calls)
+
+    assert number_of_calls(8) == number_of_calls(4)
+
+
+def test_a_model_with_an_unbounded_objective_is_not_infeasible():
+    model = cobra.Model("unbounded")
+    a = cobra.Metabolite("A", compartment="c")
+    for rid, coefficient in (("source", 1), ("sink", -1)):
+        rxn = cobra.Reaction(rid, lower_bound=0, upper_bound=float("inf"))
+        rxn.add_metabolites({a: coefficient})
+        model.add_reactions([rxn])
+    model.objective = "sink"
+    assert isinstance(gap_report(model), GapReportResult)
