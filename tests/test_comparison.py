@@ -199,3 +199,15 @@ def test_equations_no_compartments_merges_across_compartments():
     assert res.equations_no_compartments.shape[0] == 1  # both reduce to "x => y"
     assert res.equations_no_compartments.iloc[0]["A"] == 1
     assert res.equations_no_compartments.iloc[0]["B"] == 1
+
+
+def test_equations_of_models_with_different_id_schemes_overlap():
+    """RAVEN writes the equations with metabolite names, so that they compare models whose ids
+    differ."""
+    a = _mk("A", [("r1", {"A_c": -1, "B_c": 1}, None)])
+    b = _mk("B", [("x1", {"m1": -1, "m2": 1}, None)])
+    b.metabolites.m1.name, b.metabolites.m2.name = "A", "B"
+    res = compare_models([a, b])
+    assert list(res.equations.index) == ["A[c] <=> B[c]"]
+    assert list(res.equations_no_compartments.index) == ["A <=> B"]
+    assert res.equations.iloc[0].tolist() == [1, 1]

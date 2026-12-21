@@ -17,6 +17,7 @@
 * Add `highspy` as a required dependency; the highs backend of `solve_milp` runs on it and applies every setting (was: `scipy.optimize.milp`, which applied three)
 * Add the BLAST+, DIAMOND and HMMER bundles for macOS on Intel and the BRENDA data to the registries, from the manifest of 2026-12-21; the registry leaves out the MATLAB-only bundles of the manifest
 * Replace `load_delta_g_csv` and `save_delta_g_csv` with `load_delta_g` and `save_delta_g` (was: comma-delimited files) (#211)
+* Write the metabolites of `equations` and `equations_no_compartments` in `compare_models` by name, as RAVEN does (was: by id)
 
 ### Analysis
 

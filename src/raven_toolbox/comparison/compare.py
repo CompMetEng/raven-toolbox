@@ -47,8 +47,10 @@ class ModelComparison:
     built from its metabolites and stoichiometry: sides are sorted, and for a reversible
     reaction the side whose first sorted entry is lexicographically smaller is written as
     the reactant side. Two reactions that differ only in metabolite order or, for
-    reversible reactions, in direction compare equal. ``equations`` keeps compartments in each
-    metabolite id; ``equations_no_compartments`` strips them.
+    reversible reactions, in direction compare equal. Metabolites are identified by name (by id
+    when they have none), so models with different id schemes can share equations. ``equations``
+    writes each metabolite as ``name[compartment]``; ``equations_no_compartments`` leaves the
+    compartment out.
     """
 
     model_ids: list[str]
@@ -106,8 +108,11 @@ def _metabolite_names(model: cobra.Model) -> list[str]:
 
 
 def _met_key(met: cobra.Metabolite, *, use_compartments: bool) -> str:
-    """Metabolite identity for equation-building: the id, or the id with its
-    ``_<compartment>`` suffix stripped when ``use_compartments`` is False."""
+    """Metabolite identity for equation-building: ``name[compartment]``, or the name alone
+    when ``use_compartments`` is False. A metabolite without a name is identified by its id,
+    without the ``_<compartment>`` suffix when ``use_compartments`` is False."""
+    if met.name:
+        return f"{met.name}[{met.compartment}]" if use_compartments else met.name
     if use_compartments or not met.compartment:
         return met.id
     suffix = f"_{met.compartment}"
