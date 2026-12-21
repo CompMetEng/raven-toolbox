@@ -91,6 +91,14 @@
 
 * Report an infeasible condition on every solver in `simulate_conditions` (was: `TypeError` with scipy)
 * Set both bounds at once in `apply_flux_data_constraints` and `simulate_conditions` (was: `ValueError` when the new lower bound was above the previous upper bound)
+* Leave unmeasured growth rates, and fluxes of -1000 and 1000, out of `dataset_rmse` (was: an error of NaN, and a difference of up to 1000 mmol/gDW/h)
+* Treat a simulated flux of at most 1e-9 as 0 for a zero-flux reaction in `dataset_rmse` (was: rounding of the solver counted as a value and lowered the error)
+* Raise `ValueError` for a condition without a weight in `simulate_conditions` and `dataset_rmse` (was: a distance of NaN)
+* Raise `ValueError` for a condition without a measured uptake of its carbon source in `simulate_conditions` (was: a bound of NaN, or forced secretion for a positive value)
+* Use the first value of a reaction with two columns in `simulate_conditions` and `dataset_rmse` (was: the last column, also when it was empty)
+* Find the oxygen column by `oxygen`, `dioxygen` or `O2` in any case in `simulate_conditions`, and warn when `make_anaerobic` is given without such a column (was: `oxygen` only)
+* Leave the bounds of the biomass reaction unchanged for an unmeasured growth rate in `apply_flux_data_constraints` (was: bounds of NaN)
+* Raise `ValueError` for a number with a comma in `load_flux_data` (was: read as not measured)
 
 ### Manipulation
 

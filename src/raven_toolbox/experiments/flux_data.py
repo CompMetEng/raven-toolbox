@@ -14,9 +14,6 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 
-# `<met_name> (<rxn_id>)` -> capture met_name and rxn_id.
-
-
 @dataclass
 class FluxData:
     """Measured growth rates and exchange fluxes of several conditions.
@@ -65,6 +62,30 @@ class FluxData:
     source: list[str] | None = None
 
 
+def measured_fluxes(flux_data: FluxData, condition: int) -> dict[str, float]:
+    """The measured flux of each exchange reaction of a condition, without the unmeasured ones.
+
+    Of several columns with the same reaction, the first one with a value is used.
+    """
+    measured: dict[str, float] = {}
+    for rxn_id, flux in zip(flux_data.exch_rxn_ids, flux_data.exch_fluxes[condition], strict=True):
+        if not np.isnan(flux):
+            measured.setdefault(rxn_id, float(flux))
+    return measured
+
+
+def active_conditions(flux_data: FluxData) -> list[int]:
+    """Indices of the conditions with a weight other than 0. Raises ``ValueError`` for a weight
+    that is not a number."""
+    if flux_data.weight is None:
+        return list(range(len(flux_data.conds)))
+    unknown = [c for c, w in zip(flux_data.conds, flux_data.weight, strict=True) if np.isnan(w)]
+    if unknown:
+        raise ValueError(
+            f"The conditions {', '.join(unknown)} have no weight. Use 0 to leave a condition out.")
+    return [i for i in range(len(flux_data.conds)) if flux_data.weight[i] != 0]
+
+
 def load_flux_data(path: str | Path) -> FluxData:
     r"""Read measured growth rates and exchange fluxes of several conditions from a file.
 
@@ -77,7 +98,8 @@ def load_flux_data(path: str | Path) -> FluxData:
         glucose     0.40   0.40     -10.0              2.5                 1        study A
         ethanol     0.35   0.12     NaN                -8.0                1        study B
 
-    An empty or non-numeric cell is NaN (not measured). A flux of ``-1000`` or ``1000`` means
+    An empty or non-numeric cell is NaN (not measured); a number with a comma (``0,41``) is an
+    error. A flux of ``-1000`` or ``1000`` means
     unconstrained uptake or secretion. The optional columns ``weight`` and ``source`` may stand in any
     position. ``weight`` is the weight of the condition in the distance; 0 leaves the condition out of
     the simulation and the distance (see :func:`~raven_toolbox.experiments.simulate_conditions`).
@@ -101,8 +123,8 @@ def load_flux_data(path: str | Path) -> FluxData:
     FileNotFoundError
         If ``path`` does not exist.
     ValueError
-        If the file is empty, has fewer than three header columns or no exchange columns, or has a row
-        with another number of cells than the header.
+        If the file is empty, has fewer than three header columns or no exchange columns, has a row
+        with another number of cells than the header, or has a number with a comma.
 
     See Also
     --------
@@ -207,14 +229,16 @@ def _index_of(header: list[str], name: str) -> int | None:
 
 
 def _parse_float(s: str) -> float:
-    """Parse a numeric cell; empty / non-numeric -> NaN."""
-    s = s.strip()
-    if not s:
-        return float("nan")
+    """Parse a numeric cell; empty / non-numeric -> NaN. A number with a comma is an error."""
     try:
         return float(s)
     except ValueError:
+        pass
+    try:
+        float(s.replace(",", "."))
+    except ValueError:
         return float("nan")
+    raise ValueError(f"The number {s.strip()!r} has a comma; write decimals with a point.")
 
 
 def _split_header(header: str) -> tuple[str, str] | None:

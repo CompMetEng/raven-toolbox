@@ -339,3 +339,14 @@ def test_bounds_replace_bounds_on_the_other_side_of_the_new_ones(flux, loose_str
                       exch_rxn_ids=["EX_eth"])
     apply_flux_data_constraints(model, data, bio_rxn_id="biomass", loose_strict_flux=loose_strict)
     assert model.reactions.EX_eth.bounds == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("max_min_growth", ["max", "min"])
+def test_an_unmeasured_growth_rate_leaves_the_biomass_bounds(max_min_growth):
+    model = _build_simple_model()
+    before = model.reactions.get_by_id("biomass").bounds
+    fd = _flux_data(conds=["c1"], p_tot=[0.5], gr_rate=[np.nan], exch_fluxes=[[-3.0]],
+                    exch_rxn_ids=["EX_O2"])
+    apply_flux_data_constraints(model, fd, bio_rxn_id="biomass", max_min_growth=max_min_growth)
+    assert model.reactions.get_by_id("biomass").bounds == before
+    assert model.reactions.get_by_id("EX_O2").lower_bound == -3.0

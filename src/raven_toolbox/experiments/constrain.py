@@ -32,8 +32,8 @@ def apply_flux_data_constraints(
     """Constrain the growth rate and exchange fluxes of a model to one measured condition.
 
     Sets the bounds of the biomass reaction to the measured growth rate and the bounds of each
-    exchange reaction measured in the condition to the measured flux; unmeasured exchanges (NaN) are
-    left unchanged. The model is changed in place.
+    exchange reaction measured in the condition to the measured flux. The bounds of a reaction that
+    was not measured (NaN) are left unchanged, also those of the biomass reaction. The model is changed in place.
 
     ``loose_strict_flux`` sets how tightly an exchange is constrained. For a measured uptake of -10
     and secretion of 5:
@@ -149,7 +149,9 @@ def apply_flux_data_constraints(
 
     bio_rxn = model.reactions.get_by_id(bio_rxn_id)
     gr = float(flux_data.gr_rate[cond_idx])
-    if max_min_growth == "max":
+    if np.isnan(gr):
+        pass
+    elif max_min_growth == "max":
         bio_rxn.bounds = (0.0, gr)
     else:
         bio_rxn.bounds = (gr, 1000.0)

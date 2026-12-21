@@ -27,6 +27,7 @@ import cobra
 import numpy as np
 
 from .conditions import ConditionSimResult
+from .flux_data import active_conditions, measured_fluxes
 
 if TYPE_CHECKING:
     from .data import ExperimentData
@@ -39,6 +40,10 @@ BIOMASS_CARBON_EQUIV = 41.0
 #: Error of a condition that cannot be solved: much larger than the error of a solved condition, so
 #: a model that cannot grow scores worse than one that grows with a large error.
 INFEASIBLE_PENALTY = 99.0
+
+#: Flux (mmol/gDW/h) up to which a zero-flux reaction counts as carrying none: solvers return 0 up to
+#: their tolerance.
+_ZERO_FLUX = 1e-9
 
 
 def compute_carbon_weights(
@@ -147,10 +152,13 @@ def dataset_rmse(
 
     The error of a flux condition (``constrain=True``) is the root mean square of the differences
     between carbon-weighted simulated and measured values: the growth rate, every measured exchange
-    flux and every zero-flux reaction (measured as 0). Zero-flux reactions simulated at exactly 0 are
-    left out, so that correct predictions do not dilute the error. The error of a maximum-growth
-    condition (``constrain=False``) is the absolute difference of the carbon-weighted growth rates. A
-    condition that could not be solved gets ``penalty``. The distance is the mean of the condition
+    flux and every zero-flux reaction (measured as 0). Unmeasured values (NaN) and fluxes of ``-1000``
+    and ``1000``, which mean unconstrained, are left out. Zero-flux reactions simulated at 0 (at most
+    1e-9) are left out, so that correct predictions do not dilute the error. The error of a
+    maximum-growth condition (``constrain=False``) is the absolute difference of the carbon-weighted
+    growth rates. A condition that could not be solved gets ``penalty``. A maximum-growth condition
+    without measured growth, and a flux condition with nothing to compare, have error NaN and are not
+    part of the mean. The distance is the mean of the condition
     errors, each multiplied by the condition weight if the data has weights (the mean is over the
     conditions, not divided by the sum of the weights). A condition with weight 0 has error NaN and is
     not part of the mean.
@@ -176,15 +184,15 @@ def dataset_rmse(
     -------
     rmse : float
         Weighted mean of the errors of the conditions with weight other than 0 (Cmmol/gDW/h). NaN if
-        every condition has weight 0.
+        no condition has an error.
     rmse_list : numpy.ndarray
         Error of each condition before weighting, shape ``(n_conds,)``, with the penalty for unsolved
-        conditions; NaN for weight 0.
+        conditions; NaN for weight 0 and for a condition with nothing to compare.
 
     Raises
     ------
     ValueError
-        If ``sims`` and ``flux_data`` have different numbers of conditions.
+        If ``sims`` and ``flux_data`` have different numbers of conditions, or if a weight is NaN.
 
     See Also
     --------
@@ -211,53 +219,34 @@ def dataset_rmse(
             f"sims has {len(sims)} entries; expected {n} to match "
             f"flux_data.conds."
         )
-    rxn_to_col = {r: j for j, r in enumerate(flux_data.exch_rxn_ids)}
-
-    if flux_data.weight is None:
-        active = np.ones(n, dtype=bool)
-    else:
-        active = np.asarray(flux_data.weight) != 0
-
-    rmse_list = np.empty(n, dtype=float)
-    for i, sim in enumerate(sims):
-        if not active[i]:
-            rmse_list[i] = np.nan
+    rmse_list = np.full(n, np.nan)
+    for i in active_conditions(flux_data):
+        sim = sims[i]
+        growth = float(flux_data.gr_rate[i])
+        if not constrain and np.isnan(growth):
             continue
         if not sim.feasible:
             rmse_list[i] = penalty
             continue
 
-        bio_meas = float(flux_data.gr_rate[i]) * BIOMASS_CARBON_EQUIV
-        bio_sim = sim.growth * BIOMASS_CARBON_EQUIV
+        diff: list[float] = []
+        if not np.isnan(growth):
+            diff.append((growth - sim.growth) * BIOMASS_CARBON_EQUIV)
+        if constrain:
+            measured = measured_fluxes(flux_data, i)
+            for rxn_id, flux in sim.exch_fluxes.items():
+                if rxn_id in measured and abs(measured[rxn_id]) != 1000.0:
+                    diff.append((measured[rxn_id] - flux) * carbon_weights.get(rxn_id, 1.0))
+            diff += [flux * carbon_weights.get(rxn_id, 1.0)
+                     for rxn_id, flux in sim.block_fluxes.items() if abs(flux) > _ZERO_FLUX]
+        if diff:
+            rmse_list[i] = float(np.sqrt(np.mean(np.square(diff))))
 
-        if not constrain:
-            rmse_list[i] = abs(bio_meas - bio_sim)
-            continue
-
-        measured = [bio_meas]
-        simulated = [bio_sim]
-        for rxn_id, sim_flux in sim.exch_fluxes.items():
-            w = carbon_weights.get(rxn_id, 1.0)
-            measured.append(w * float(flux_data.exch_fluxes[i, rxn_to_col[rxn_id]]))
-            simulated.append(w * sim_flux)
-        for rxn_id, sim_flux in sim.block_fluxes.items():
-            w = carbon_weights.get(rxn_id, 1.0)
-            weighted_sim = w * sim_flux
-            if weighted_sim == 0.0:
-                # Already-correct zero predictions don't dilute the RMSE
-                continue
-            measured.append(0.0)
-            simulated.append(weighted_sim)
-
-        diff = np.asarray(measured, dtype=float) - np.asarray(simulated, dtype=float)
-        rmse_list[i] = float(np.sqrt(np.mean(diff ** 2)))
-
-    if not active.any():
+    scored = ~np.isnan(rmse_list)
+    if not scored.any():
         return float("nan"), rmse_list
-    weighted = rmse_list
-    if flux_data.weight is not None:
-        weighted = rmse_list * flux_data.weight
-    return float(np.mean(weighted[active])), rmse_list
+    weighted = rmse_list if flux_data.weight is None else rmse_list * flux_data.weight
+    return float(np.mean(weighted[scored])), rmse_list
 
 
 def experiment_distance(

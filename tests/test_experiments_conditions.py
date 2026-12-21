@@ -779,3 +779,88 @@ def test_an_infeasible_condition_is_reported_on_every_solver(solver):
     model.reactions.get_by_id("biomass").bounds = (2 * growth, 1000)
     results = _simulate(model, _flux_data(ethanol_grrate=20.0), constrain=True)
     assert [r.feasible for r in results] == [False] * len(results)
+
+
+_WEIGHTS = {"EX_glc": 6.0, "EX_eth": 2.0}
+
+
+def _one_condition(growth, fluxes, rxns=("EX_glc", "EX_eth"), **kwargs) -> FluxData:
+    names = {"EX_glc": "glucose", "EX_eth": "ethanol", "EX_byp": "O2"}
+    return FluxData(conds=["glucose"], p_tot=np.array([np.nan]), gr_rate=np.array([growth]),
+                    exch_fluxes=np.array([fluxes], dtype=float), exch_mets=[names[r] for r in rxns],
+                    exch_rxn_ids=list(rxns), **kwargs)
+
+
+def test_an_unmeasured_growth_rate_is_left_out_of_the_error():
+    sim = ConditionSimResult(feasible=True, growth=0.5, exch_fluxes={"EX_glc": -9.0})
+    rmse, _ = dataset_rmse(_one_condition(np.nan, [-10.0, np.nan]), [sim], constrain=True,
+                           carbon_weights=_WEIGHTS)
+    assert rmse == pytest.approx(6.0)
+
+
+@pytest.mark.parametrize("feasible", [True, False])
+def test_a_maximum_growth_condition_without_measured_growth_is_not_scored(feasible):
+    data = FluxData(conds=["glucose", "ethanol"], p_tot=np.full(2, np.nan),
+                    gr_rate=np.array([np.nan, 0.4]), exch_fluxes=np.full((2, 2), -1000.0),
+                    exch_mets=["glucose", "ethanol"], exch_rxn_ids=["EX_glc", "EX_eth"])
+    sims = [ConditionSimResult(feasible=feasible, growth=0.3), ConditionSimResult(feasible=True, growth=0.5)]
+    rmse, per_cond = dataset_rmse(data, sims, constrain=False, carbon_weights={})
+    assert np.isnan(per_cond[0])
+    assert rmse == pytest.approx(0.1 * 41)
+
+
+def test_an_unconstrained_flux_is_not_a_measurement():
+    """-1000 (free uptake) against -10 would give an error of 5940 Cmmol/gDW/h."""
+    sim = ConditionSimResult(feasible=True, growth=0.4, exch_fluxes={"EX_glc": -10.0, "EX_eth": 5.0})
+    rmse, _ = dataset_rmse(_one_condition(0.4, [-1000.0, 5.0]), [sim], constrain=True,
+                           carbon_weights=_WEIGHTS)
+    assert rmse == pytest.approx(0.0)
+
+
+def test_solver_noise_in_a_zero_flux_reaction_does_not_dilute_the_error():
+    data = _one_condition(0.4, [np.nan, np.nan])
+    errors = [dataset_rmse(data, [ConditionSimResult(feasible=True, growth=0.5, block_fluxes={"R": flux})],
+                           constrain=True, carbon_weights={})[0] for flux in (0.0, 1e-13)]
+    assert errors == pytest.approx([4.1, 4.1])
+
+
+def test_a_condition_with_an_empty_weight_raises():
+    data = _one_condition(20.0, [-20.0, np.nan], weight=np.array([np.nan]))
+    with pytest.raises(ValueError, match="glucose have no weight"):
+        _simulate(_build_toy(), data, constrain=True)
+    with pytest.raises(ValueError, match="glucose have no weight"):
+        dataset_rmse(data, [ConditionSimResult(feasible=True, growth=1.0)], constrain=False,
+                     carbon_weights={})
+
+
+@pytest.mark.parametrize("uptake", [np.nan, 20.0])
+def test_a_condition_without_a_measured_uptake_raises(uptake):
+    with pytest.raises(ValueError, match="glucose have no measured uptake"):
+        _simulate(_build_toy(), _one_condition(20.0, [uptake, np.nan]), constrain=True)
+
+
+@pytest.mark.parametrize("fluxes", [[-20.0, np.nan], [np.nan, -20.0]])
+def test_a_reaction_with_two_columns_uses_the_one_with_a_value(fluxes):
+    model = _build_toy()
+    model.reactions.EX_eth.bounds = (0.0, 0.0)
+    data = _one_condition(20.0, fluxes, rxns=("EX_glc", "EX_glc"))
+    sims = simulate_conditions(model, data, constrain=True, zero_flux_rxns=[], bio_rxn_id="biomass")
+    assert sims[0].growth == pytest.approx(20.0)
+    rmse, _ = dataset_rmse(data, sims, constrain=True, carbon_weights=_WEIGHTS)
+    assert rmse == pytest.approx(0.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("name", ["oxygen", "Oxygen", "O2", "o2", "dioxygen"])
+def test_the_oxygen_column_is_found_by_its_usual_names(name):
+    data = _one_condition(20.0, [-20.0, 0.0], rxns=("EX_glc", "EX_byp"))
+    data.exch_mets[1] = name
+    calls = []
+    simulate_conditions(_build_toy(), data, constrain=True, zero_flux_rxns=[], bio_rxn_id="biomass",
+                        make_anaerobic=calls.append)
+    assert len(calls) == 1
+
+
+def test_make_anaerobic_without_an_oxygen_column_warns():
+    with pytest.warns(UserWarning, match="make_anaerobic"):
+        simulate_conditions(_build_toy(), _one_condition(20.0, [-20.0, np.nan]), constrain=True,
+                            zero_flux_rxns=[], bio_rxn_id="biomass", make_anaerobic=lambda model: None)
