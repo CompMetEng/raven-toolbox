@@ -166,3 +166,17 @@ def test_reaction_order_search_keeps_a_single_reversible_reaction_as_it_is():
 def test_returns_the_same_model(flag):
     m = _toy()
     assert sort_model(m, **{flag: True}) is m
+
+
+def test_reversing_a_reaction_mirrors_its_bounds_and_objective():
+    m = cobra.Model("m")
+    a, b = (cobra.Metabolite(f"{x}_c", name=x, compartment="c") for x in "ab")
+    r = cobra.Reaction("R")
+    m.add_reactions([r])
+    r.add_metabolites({b: -1, a: 1})
+    r.bounds = (-10, 1000)
+    r.objective_coefficient = 1
+    sort_model(m, sort_reversible=True)
+    assert {x.id: c for x, c in r.metabolites.items()} == {"a_c": -1, "b_c": 1}
+    assert r.bounds == (-1000, 10)
+    assert r.objective_coefficient == -1

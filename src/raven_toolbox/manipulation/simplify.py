@@ -261,8 +261,8 @@ def contract_model(
     direction ``sort_model(sort_reversible=True)`` gives them, so ``A <=> B`` and ``B <=> A``
     are duplicates. Bounds and objective coefficients may differ; the survivor takes the
     lowest lower bound, the highest upper bound and the highest objective coefficient of its
-    group, with a warning where they differ (the values are taken as stored, not mirrored for
-    a reaction written in the opposite direction). One reaction of each set is kept; there is no
+    group, with a warning where they differ. The values of a reaction written in the opposite
+    direction are mirrored first. One reaction of each set is kept; there is no
     reserved-reaction option, as in ``contractModel``. Returns the removed reaction IDs.
 
     The survivor is the first reaction of the set in ``model.reactions`` order
@@ -307,32 +307,42 @@ def contract_model(
         keep = rxns[0]
         to_remove = [r for r in rxns if r is not keep]
 
-        _merge_bounds_and_objective(keep, rxns)
+        _merge_bounds_and_objective(
+            keep, rxns, [reversible_orientation(r, met_index) for r in rxns])
         _merge_gene_reaction_rules(keep, rxns)
         if all(_EXP_SUFFIX.search(r.id) for r in rxns):
             keep.id = _EXP_SUFFIX.sub("", keep.id)
 
         removed += [r.id for r in to_remove]
-        model.remove_reactions(to_remove)
+    model.remove_reactions(removed)  # one batch: cobra renumbers the reactions at every removal
     return removed
 
 
-def _merge_bounds_and_objective(keep: cobra.Reaction, group: list[cobra.Reaction]) -> None:
-    """Give ``keep`` the widest bounds and the largest objective coefficient of ``group``."""
-    lower = min(r.lower_bound for r in group)
-    upper = max(r.upper_bound for r in group)
-    objective = max(r.objective_coefficient for r in group)
-    if len({r.lower_bound for r in group}) > 1:
+def _merge_bounds_and_objective(
+    keep: cobra.Reaction, group: list[cobra.Reaction], orientations: list[int]
+) -> None:
+    """Give ``keep`` the widest bounds and the largest objective coefficient of ``group``.
+
+    ``orientations`` has the :func:`reversible_orientation` of each reaction; ``keep`` is the
+    first one, and a reaction with another orientation is written in its opposite direction.
+    """
+    values = [
+        (r.lower_bound, r.upper_bound, r.objective_coefficient) if o == orientations[0]
+        else (-r.upper_bound, -r.lower_bound, -r.objective_coefficient)
+        for r, o in zip(group, orientations, strict=True)
+    ]
+    lowers, uppers, objectives = zip(*values, strict=True)
+    if len(set(lowers)) > 1:
         warnings.warn(f"Duplicates of reaction {keep.id} have different lower bounds. "
                       "Uses the lowest.", stacklevel=3)
-    if len({r.upper_bound for r in group}) > 1:
+    if len(set(uppers)) > 1:
         warnings.warn(f"Duplicates of reaction {keep.id} have different upper bounds. "
                       "Uses the highest.", stacklevel=3)
-    if len({r.objective_coefficient for r in group}) > 1:
+    if len(set(objectives)) > 1:
         warnings.warn(f"Duplicates of reaction {keep.id} have different objective coefficients. "
                       "Uses the largest.", stacklevel=3)
-    keep.bounds = (lower, upper)
-    keep.objective_coefficient = objective
+    keep.bounds = (min(lowers), max(uppers))
+    keep.objective_coefficient = max(objectives)
 
 
 def _top_level_or_clauses(gpr: cobra.core.gene.GPR) -> list[str]:

@@ -412,3 +412,12 @@ def test_no_flux_keeps_the_genes_of_removed_reactions():
     m.reactions.get_by_id("R2").bounds = (0, 1000)
     assert sorted(remove_no_flux_reactions(m)) == ["R1", "R2"]
     assert "g2" in m.genes
+
+
+def test_contract_mirrors_the_values_of_a_reaction_in_the_opposite_direction():
+    m = _two_rxn_model("a <=> b", (-10, 1000), "b <=> a", (-1, 20))
+    m.reactions.R2.objective_coefficient = -2
+    with pytest.warns(UserWarning):
+        assert contract_model(m) == ["R2"]
+    assert m.reactions.R1.bounds == (-20, 1000)
+    assert m.reactions.R1.objective_coefficient == 2

@@ -90,8 +90,14 @@ def subsystem_order_scores(model: cobra.Model) -> dict[str, int]:
 
 
 def _flip(rxn: cobra.Reaction) -> None:
+    """Write ``rxn`` in the opposite direction, with its bounds and objective coefficient, so
+    that the model keeps its solutions."""
+    coefficient = rxn.objective_coefficient
     for met, coef in list(rxn.metabolites.items()):
         rxn.add_metabolites({met: -coef}, combine=False)
+    rxn.bounds = (-rxn.upper_bound, -rxn.lower_bound)
+    if coefficient:
+        rxn.objective_coefficient = -coefficient
 
 
 def reversible_orientation(rxn: cobra.Reaction, met_index: dict[str, int]) -> int:
@@ -102,7 +108,7 @@ def reversible_orientation(rxn: cobra.Reaction, met_index: dict[str, int]) -> in
     mets = sorted((m for m, c in rxn.metabolites.items() if c != 0), key=lambda m: met_index[m.id])
     if not mets:
         return 1
-    first = sorted(mets, key=lambda m: f"{m.name}{m.compartment}")[0]
+    first = sorted(mets, key=lambda m: f"{m.name or m.id}{m.compartment}")[0]
     return -1 if rxn.metabolites[first] > 0 else 1
 
 
@@ -185,7 +191,8 @@ def sort_model(
     sort_reversible
         Reverse the stoichiometry of each reversible reaction whose metabolite that is first
         in sorted order of ``name + compartment`` is a product; that metabolite then is a
-        reactant. Bounds are not changed. Ignored when ``sort_reaction_order`` is true.
+        reactant. The bounds and the objective coefficient are mirrored, so the model keeps its
+        solutions. Ignored when ``sort_reaction_order`` is true.
     sort_met_name
         Order the metabolites of the model by ``name[compartment]``.
     sort_reaction_order
@@ -206,7 +213,7 @@ def sort_model(
     reaction lists several subsystems.
     """
     if sort_met_name:
-        model.metabolites.sort(key=lambda m: f"{m.name}[{m.compartment}]")
+        model.metabolites.sort(key=lambda m: f"{m.name or m.id}[{m.compartment}]")
     if sort_reversible and not sort_reaction_order:
         _sort_reversible(model)
     if sort_reaction_order:

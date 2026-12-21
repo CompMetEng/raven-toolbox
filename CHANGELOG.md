@@ -20,6 +20,7 @@
 * Write the metabolites of `equations` and `equations_no_compartments` in `compare_models` by name, as RAVEN does (was: by id)
 * Name the struct in the `.mat` file of `export_for_git` `model`, as RAVEN does (was: the model id)
 * Raise `ValueError` for a lower bound above the upper bound in `set_reaction_bounds` and `apply_condition` (was: stored on the reaction, while the solver kept the previous bounds)
+* Mirror the bounds and the objective coefficient of a reaction that `sort_model` reverses (was: only the stoichiometry was reversed, which changed the solutions of the model)
 
 ### Analysis
 
@@ -79,6 +80,10 @@
 
 * Report an infeasible condition on every solver in `simulate_conditions` (was: `TypeError` with scipy)
 * Set both bounds at once in `apply_flux_data_constraints` and `simulate_conditions` (was: `ValueError` when the new lower bound was above the previous upper bound)
+
+### Manipulation
+
+* Mirror the bounds and the objective coefficient of duplicates written in opposite directions in `contract_model` (was: combined as stored)
 
 ## 3.0.0b3 (2026-11-22)
 
