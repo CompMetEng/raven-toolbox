@@ -596,3 +596,45 @@ def test_command_line_options_of_expand(monkeypatch, tmp_path, options, conditio
     monkeypatch.setattr(expand, "slimer", lambda *a, **k: calls.append((a, k)))
     expand.main(["expand", "in.yml", str(tmp_path / "out.yml"), "config.yml", *options])
     assert calls == [(("model", "config", condition), {"ambiguity": ambiguity})]
+
+
+def test_a_chain_with_abundance_zero_returns_in_another_condition():
+    import copy
+
+    from raven_toolbox.lipids.composition import set_lipid_composition
+    from raven_toolbox.lipids.expand import slimer
+
+    model, config = _toy()
+    config.chain_abundance = {"16:0": {"REF": 0.5, "NO16": 0.0}, "18:1": {"REF": 0.5, "NO16": 1.0}}
+    pool = model.reactions.r_0001
+    set_lipid_composition(model, config, "REF")
+    before = {m.id: c for m, c in pool.metabolites.items()}
+    set_lipid_composition(model, config, "NO16")
+    assert {m.id: c for m, c in pool.metabolites.items()} == {"s_0007": -1, "s_0004": 1}
+    # the SLIME model is expanded over both chains, although one has no coefficient in the pool
+    slime = slimer(model.copy(), copy.deepcopy(config), "REF", log=lambda *_: None)
+    assert len([r for r in slime.reactions if r.id.startswith("slr_") or r.id == "r_0002"]) == 4
+    set_lipid_composition(model, config, "REF")
+    assert {m.id: c for m, c in pool.metabolites.items()} == pytest.approx(before)
+
+
+def test_a_metabolite_that_the_config_does_not_name_is_an_error():
+    from raven_toolbox.lipids.composition import CompositionError, set_lipid_composition
+
+    model, config = _toy()
+    config.chains[0].acyl_coa = []
+    with pytest.raises(CompositionError, match="s_0006"):
+        set_lipid_composition(model, config, "REF")
+
+
+def test_chain_balance_counts_the_chains_and_not_the_positions():
+    """Monolysocardiolipin has four positions and three chains."""
+    from raven_toolbox.lipids import chain_balance
+    from raven_toolbox.lipids.species import Chain
+
+    chains = [Chain("16:0", "C16H32O2")]
+    config = LipidConfig(chains=chains, chain_abundance={"16:0": {"REF": 0.1}},
+                         classes=[LipidClass("MLCL", 4, "positional", "C12H19O16P2R3", biomass_met="s_1")])
+    mass = F.mass(F.parse(F.to_specific("C12H19O16P2R3", ["16:0"] * 3))) / 1000
+    config.class_abundance = {"MLCL": {"REF": mass}}
+    assert chain_balance(config, "REF")[1] == pytest.approx(3.0)

@@ -50,7 +50,7 @@ from pathlib import Path
 import cobra
 
 from . import formula as F
-from .composition import chain_balance
+from .composition import chain_balance, pool_members
 from .config import LipidConfig, ReactionRow, read_config
 from .species import (
     Chain,
@@ -188,7 +188,6 @@ class _Builder:
 
     # --- step 2: pools ---------------------------------------------------------------------
     def read_pools(self) -> None:
-        model = self.model
         label_of: dict[str, dict[str, str]] = {"acyl_coa": {}, "fatty_acid": {}}
         for chain in self.config.chains:
             for m in chain.acyl_coa:
@@ -200,10 +199,7 @@ class _Builder:
         self.fixed: dict[str, str] = {}                              # chain-specific met -> label
         for kind, by_comp in self.config.pools.items():
             for comp, entry in by_comp.items():
-                rxn = model.reactions.get_by_id(entry["rxn"])
-                members = {label_of[kind][m.id]: m.id for m, c in rxn.metabolites.items()
-                           if c < 0 and m.id in label_of[kind]}
-                self.pool[entry["met"]] = (kind, comp, members)
+                self.pool[entry["met"]] = (kind, comp, pool_members(self.model, self.config, kind, comp))
                 self.pool_rxns.append(entry["rxn"])
         for kind in label_of:
             for met_id, label in label_of[kind].items():

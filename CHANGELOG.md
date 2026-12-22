@@ -56,6 +56,9 @@
 * Give each expansion of `reactions.tsv` its own row with the `participants` column (was: the row order decided) (#217)
 * Accept `--condition O400` in `python -m raven_toolbox.lipids.expand` (was: only `--condition=O400`, the other form was ignored)
 * Write NumPy abundances as plain numbers in `write_config`
+* Read the members of a pool from the config in `set_lipid_composition` and `slimer` (was: from the pooling reaction, so a chain with abundance 0 in one condition stayed out in the next)
+* Raise `CompositionError` for a pool in which every chain has abundance 0 (was: `ZeroDivisionError`)
+* Count the chains of a class from its formula in `chain_balance` (was: from its positions, which gave monolysocardiolipin 4 chains)
 
 ### Biomass
 
