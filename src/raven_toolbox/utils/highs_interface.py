@@ -383,6 +383,20 @@ class Problem:
             self._con_index[constraint.name] = start + i
         self._invalidate()
 
+    def rows(self):
+        """The coefficients as ``{constraint name: {variable name: coefficient}}``."""
+        rows: dict[str, dict[str, float]] = {name: {} for name in self._con_names}
+        matrix = self.highs.getLp().a_matrix_
+        starts, indices, values = matrix.start_, matrix.index_, matrix.value_
+        by_row = matrix.format_ == highspy.MatrixFormat.kRowwise
+        outer, inner = (self._con_names, self._var_names) if by_row else (self._var_names, self._con_names)
+        for i, name in enumerate(outer):
+            for k in range(starts[i], starts[i + 1]):
+                other = inner[indices[k]]
+                constraint, variable = (name, other) if by_row else (other, name)
+                rows[constraint][variable] = values[k]
+        return rows
+
     def remove_constraints(self, names):
         indices = sorted(self._con_index[name] for name in names)
         if not indices:
@@ -762,6 +776,46 @@ class Model(interface.Model):
 
     def _initialize_configuration(self):
         self.configuration = Configuration(problem=self)
+
+    # copying ----------------------------------------------------------------------------------------
+
+    def __getstate__(self):
+        """The model as names, numbers and the configuration, for ``copy`` and ``pickle``.
+
+        The state of optlang has every expression as text and leaves out the configuration, and with
+        it the tolerances.
+        """
+        self.update()
+        config = self.configuration
+        return {
+            "name": self.name,
+            "variables": [(v.name, v.lb, v.ub, v.type) for v in self._variables],
+            "constraints": [(c.name, c.lb, c.ub) for c in self._constraints],
+            "coefficients": self.problem.rows(),
+            "objective": (self.objective.name, self.problem._objective, self.problem._offset, self.objective.direction),
+            "configuration": {"verbosity": config.verbosity, "timeout": config.timeout, "presolve": config.presolve,
+                              "tolerances": config.tolerances.to_dict()},
+        }
+
+    def __setstate__(self, state):
+        self.__init__(name=state["name"])
+        self.add([Variable(name, lb=lb, ub=ub, type=type_) for name, lb, ub, type_ in state["variables"]])
+        self.update()
+        constraints = [Constraint(symbolics.Zero, name=name, lb=lb, ub=ub, sloppy=True)
+                       for name, lb, ub in state["constraints"]]
+        rows = [state["coefficients"].get(constraint.name, {}) for constraint in constraints]
+        for constraint, row in zip(constraints, rows, strict=True):
+            self._constraints.append(constraint)
+            constraint._problem = self
+            constraint._change_expression({self._variables[name]: value for name, value in row.items()})
+            for name in row:
+                self._variables_to_constraints_mapping[name].add(constraint.name)
+        self.problem.add_rows(constraints, rows)
+        name, coefficients, offset, direction = state["objective"]
+        self.objective = Objective(symbolics.Zero, name=name, direction=direction, sloppy=True)
+        self.problem.update_objective(coefficients)
+        self.problem.set_offset(offset)
+        self.configuration = Configuration(problem=self, **state["configuration"])
 
     # variables --------------------------------------------------------------------------------------
 

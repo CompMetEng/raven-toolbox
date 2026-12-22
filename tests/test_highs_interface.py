@@ -457,3 +457,36 @@ def test_an_optimum_that_stays_imprecise_is_returned(monkeypatch):
     model = textbook("highs")
     assert model.slim_optimize() == pytest.approx(0.8739215069684303)
     assert model.solver.status == "optimal"
+
+
+@pytest.mark.parametrize("how", [copy.deepcopy, lambda m: pickle.loads(pickle.dumps(m)), lambda m: m.copy()])
+def test_a_copy_has_the_configuration_and_the_problem_of_the_model(how):
+    model = textbook("highs")
+    model.tolerance = 1e-9
+    config = model.solver.configuration
+    config.tolerances.optimality = 1e-8
+    config.tolerances.integrality = 1e-7
+    config.presolve = False
+    config.timeout = 100
+    model.add_cons_vars([model.problem.Variable("switch", type="binary")])
+    model.add_cons_vars([model.problem.Constraint(
+        2.5 * model.variables["switch"] + model.reactions.PFK.flux_expression, lb=1, name="extra")])
+    model.solver.objective = model.problem.Objective(3 * model.variables["switch"] + 2, direction="min", name="cost")
+    twin = how(model)
+    assert twin.tolerance == 1e-9
+    after = twin.solver.configuration
+    assert after.tolerances.to_dict() == config.tolerances.to_dict()
+    assert (after.presolve, after.timeout) == (False, 100)
+    assert twin.solver.problem is not model.solver.problem
+    assert twin.solver.problem.highs.getOptionValue("primal_feasibility_tolerance")[1] == 1e-9
+    for old, new in ((model.solver, twin.solver),):
+        assert [v.to_json() for v in old.variables] == [v.to_json() for v in new.variables]
+        assert [c.name for c in old.constraints] == [c.name for c in new.constraints]
+        for a, b in zip(old.constraints, new.constraints, strict=True):
+            assert (a.lb, a.ub, a.coefficient_dict()) == (b.lb, b.ub, b.coefficient_dict())
+        assert str(old.objective) == str(new.objective)
+        assert old.objective.name == new.objective.name
+        assert old._variables_to_constraints_mapping == new._variables_to_constraints_mapping
+    twin.reactions.PFK.remove_from_model()
+    assert "PFK" in model.reactions
+    assert twin.solver.optimize() == "optimal"
