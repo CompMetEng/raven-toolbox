@@ -118,6 +118,7 @@
 * Update the first of several reactions with the same stoichiometry in `batch_curate`, as RAVEN does (was: the last)
 * Keep the formulas of the model in `guess_composition` and copy them to metabolites with the same name (was: a guess from an unbalanced reaction replaced them)
 * Refuse a composition with a negative number of atoms in `guess_composition` (was: the sign was dropped)
+* Write a sequence once per distinct value of `header_col` in `process_protein_fasta_file`, as RAVEN does (was: genes with identical proteins were lost, except the last one)
 
 ### Conditions
 

@@ -83,3 +83,12 @@ def test_numeric_headers_in_a_file_with_an_empty_cell_keep_their_text(faa_file, 
     path.write_text("GenBank_protein\tentrez\nNP_111.1\t5723799\nNP_222.1\t\n")
     out = process_protein_fasta_file(faa_file, path, "entrez", output_dir=tmp_path)
     assert out.read_text().splitlines()[0] == ">5723799"
+
+
+def test_a_protein_of_several_genes_is_written_once_per_header(faa_file, tmp_path):
+    table = pd.DataFrame({"GenBank_protein": ["NP_111.1", "NP_111.1", "NP_111.1"],
+                          "locus_tag": ["LT1", "LT9", "LT1"]})
+    out = process_protein_fasta_file(faa_file, table, "locus_tag", output_dir=tmp_path)
+    headers = [line[1:] for line in out.read_text().splitlines() if line.startswith(">")]
+    assert headers == ["LT1", "LT9", "NP_222.1 protein two", "NP_999.9 unmatched"]
+    assert out.read_text().count("MAAAAAAAAA") == 2

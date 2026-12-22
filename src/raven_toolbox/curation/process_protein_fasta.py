@@ -57,7 +57,8 @@ def process_protein_fasta_file(
 
     Replaces each sequence header with the value from ``header_col``,
     matched via the ``GenBank_protein`` accession present in the original
-    FASTA header (its first whitespace-delimited token). Sequences whose
+    FASTA header (its first whitespace-delimited token). Genes with identical proteins can share
+    an accession: the sequence is then written once for each distinct value. Sequences whose
     accession is not found in ``gene_table``, or has no value in ``header_col``,
     keep their original header.
 
@@ -105,13 +106,13 @@ def process_protein_fasta_file(
         if col not in gene_table.columns:
             raise ValueError(f"gene_table is missing required column: {col!r}.")
 
-    protein_map: dict[str, str] = {}
+    protein_map: dict[str, dict[str, None]] = {}  # the values of an accession, in table order
     for protein_id, header_value in zip(
         gene_table["GenBank_protein"], gene_table[header_col], strict=True
     ):
         if any(pd.isna(v) or not str(v).strip() for v in (protein_id, header_value)):
             continue
-        protein_map[str(protein_id)] = str(header_value)
+        protein_map.setdefault(str(protein_id), {})[str(header_value)] = None
 
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -119,18 +120,19 @@ def process_protein_fasta_file(
 
     records = _read_fasta(faa_file)
     matched = 0
+    renamed: list[dict[str, str]] = []
     for record in records:
         tokens = record["header"].split()
-        protein_acc = tokens[0] if tokens else ""
-        if protein_acc in protein_map:
-            record["header"] = protein_map[protein_acc]
-            matched += 1
+        headers = protein_map.get(tokens[0] if tokens else "")
+        matched += headers is not None
+        renamed.extend({**record, "header": header} for header in headers or [record["header"]])
 
-    _write_fasta(processed_faa_file, records)
+    _write_fasta(processed_faa_file, renamed)
 
     print(f"Processed FASTA written to: {processed_faa_file}")
     print(f"  Total sequences  : {len(records)}")
     print(f"  Renamed          : {matched}")
     print(f"  Kept (no match)  : {len(records) - matched}")
+    print(f"  Sequences written: {len(renamed)}")
 
     return processed_faa_file
