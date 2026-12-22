@@ -40,6 +40,7 @@ def _template():
             {"id": "R_iso", "equation": "b --> d", "gene_reaction_rule": "tg2 or tg3"},
             {"id": "R_cplx", "equation": "a --> d", "gene_reaction_rule": "tg4 and tg5"},
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     return m
 
@@ -105,7 +106,8 @@ def test_complex_policy_drop_removes_reaction():
 def _one_rule_template(model_id, rxn_id, rule):
     m = cobra.Model(model_id)
     m.add_metabolites([cobra.Metabolite(x, name=x, compartment="c") for x in ("a_c", "b_c")])
-    add_reactions_from_equations(m, [{"id": rxn_id, "equation": "a_c --> b_c", "gene_reaction_rule": rule}])
+    add_reactions_from_equations(m, [{"id": rxn_id, "equation": "a_c --> b_c", "gene_reaction_rule": rule}],
+        allow_new_mets=True, allow_new_genes=True)
     return m
 
 
@@ -275,7 +277,8 @@ def test_preferred_order_without_shared_genes_merges_in_given_order():
 def test_preferred_order_retains_the_orphan_subunit_of_a_complex():
     t1 = _one_rule_template("T1", "R_T1", "Y")
     t2 = _one_rule_template("T2", "R_T2", "X or Z")
-    add_reactions_from_equations(t2, [{"id": "R_T3", "equation": "b_c --> a_c", "gene_reaction_rule": "X and Z"}])
+    add_reactions_from_equations(t2, [{"id": "R_T3", "equation": "b_c --> a_c", "gene_reaction_rule": "X and Z"}],
+        allow_new_mets=True, allow_new_genes=True)
     hits = pd.concat(
         [make_ortholog_hits([("Y", "N1")], "T1", "N"),
          make_ortholog_hits([("X", "N1"), ("Z", "N3")], "T2", "N")],
@@ -339,6 +342,7 @@ def _template_with_extras():
     m.add_metabolites(cobra.Metabolite("e", name="E", compartment="c"))
     add_reactions_from_equations(
         m, [{"id": "R_free", "equation": "d --> e"}], allow_new_mets=False,
+        allow_new_genes=True,
     )
     m.reactions.R_single.notes = {"references": "PMID:1", "confidence_score": 4}
     m.notes = {"metaData": {"id": "templateGEM", "version": "9.9.9"}, "version": "9.9.9", "keep": "me"}
@@ -392,7 +396,8 @@ def _one_gene_template(model_id, genes):
     model = cobra.Model(model_id)
     model.add_metabolites([cobra.Metabolite(x, name=x, compartment="c") for x in ("a", *genes)])
     add_reactions_from_equations(
-        model, [{"id": f"R_{g}", "equation": f"a --> {g}", "gene_reaction_rule": g} for g in genes])
+        model, [{"id": f"R_{g}", "equation": f"a --> {g}", "gene_reaction_rule": g} for g in genes],
+        allow_new_mets=True, allow_new_genes=True)
     return model
 
 

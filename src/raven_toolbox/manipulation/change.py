@@ -31,7 +31,7 @@ def change_reaction_equations(
     *,
     mets_by: str = "id",
     compartment: str | None = None,
-    allow_new_mets: bool = True,
+    allow_new_mets: bool = False,
     new_met_prefix: str = "m_",
 ) -> list[Reaction]:
     """Replace the stoichiometry of existing reactions.

@@ -247,8 +247,8 @@ def add_reactions_from_equations(
     *,
     mets_by: str = "id",
     compartment: str | None = None,
-    allow_new_mets: bool = True,
-    allow_new_genes: bool = True,
+    allow_new_mets: bool = False,
+    allow_new_genes: bool = False,
     new_met_prefix: str = "m_",
 ) -> list[Reaction]:
     """Add reactions defined by equation strings, matching metabolites by ID or name.
@@ -278,13 +278,14 @@ def add_reactions_from_equations(
         Default compartment for new metabolites and for name-matched tokens
         without an explicit ``[comp]``.
     allow_new_mets
-        If True (default), metabolites that are not found are created. A new metabolite gets
-        ``compartment`` (id mode) or a generated ID ``m_0001``, ``m_0002``, ... (name mode).
-        If False, an unknown metabolite raises ``ValueError``.
+        If False (default, as in RAVEN's ``addRxns``), an unknown metabolite raises
+        ``ValueError``, so a misspelt identifier is reported. If True, metabolites that are not
+        found are created. A new metabolite gets ``compartment`` (id mode) or a generated ID
+        ``m_0001``, ``m_0002``, ... (name mode).
     allow_new_genes
-        If True (default), genes of a GPR that are not in the model are created and added to the
-        model in sorted order, independent of the hash seed. If False, a GPR that references a
-        gene not in the model raises ``ValueError``.
+        If False (default, as in ``addRxns``), a GPR that references a gene not in the model
+        raises ``ValueError``. If True, genes of a GPR that are not in the model are created and
+        added to the model in sorted order, independent of the hash seed.
     new_met_prefix
         Prefix of the generated metabolite IDs in name mode (default ``"m_"``, as in RAVEN's
         ``addMets``). The numbers continue from the highest one with this prefix.

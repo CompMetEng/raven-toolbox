@@ -39,8 +39,8 @@ def test_parse_name_comp(token, expected):
 
 def test_add_by_id_basic_and_reversibility(model):
     (rxn,) = add_reactions_from_equations(
-        model, [{"id": "R1", "equation": "atp_c + h2o_c <=> adp_c + pi_c"}]
-    )
+        model, [{"id": "R1", "equation": "atp_c + h2o_c <=> adp_c + pi_c"}],
+        allow_new_mets=True, allow_new_genes=True)
     assert rxn.id == "R1"
     assert rxn.reversibility is True
     assert {m.id: rxn.get_coefficient(m.id) for m in rxn.metabolites} == {
@@ -58,6 +58,7 @@ def test_irreversible_arrows(model):
             {"id": "R1", "equation": "atp_c --> adp_c"},
             {"id": "R2", "equation": "atp_c => adp_c"},
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     for r in rxns:
         assert r.lower_bound == 0.0
@@ -66,8 +67,8 @@ def test_irreversible_arrows(model):
 
 def test_coefficients(model):
     (rxn,) = add_reactions_from_equations(
-        model, [{"id": "R1", "equation": "2 atp_c + 1.5 h2o_c --> adp_c"}]
-    )
+        model, [{"id": "R1", "equation": "2 atp_c + 1.5 h2o_c --> adp_c"}],
+        allow_new_mets=True, allow_new_genes=True)
     assert rxn.get_coefficient("atp_c") == -2.0
     assert rxn.get_coefficient("h2o_c") == -1.5
 
@@ -77,6 +78,7 @@ def test_id_mode_creates_new_met_in_compartment(model):
         model,
         [{"id": "R1", "equation": "atp_c --> amp_c"}],
         compartment="c",
+        allow_new_mets=True, allow_new_genes=True,
     )
     assert "amp_c" in model.metabolites
     assert model.metabolites.get_by_id("amp_c").compartment == "c"
@@ -84,7 +86,8 @@ def test_id_mode_creates_new_met_in_compartment(model):
 
 def test_id_mode_new_met_without_compartment_errors(model):
     with pytest.raises(ValueError, match="no compartment"):
-        add_reactions_from_equations(model, [{"id": "R1", "equation": "atp_c --> amp_c"}])
+        add_reactions_from_equations(model, [{"id": "R1", "equation": "atp_c --> amp_c"}],
+            allow_new_mets=True, allow_new_genes=True)
 
 
 # --- name mode (eqnType 2) -------------------------------------------------
@@ -95,6 +98,7 @@ def test_name_mode_matches_existing_by_name(model):
         [{"id": "R1", "equation": "ATP + H2O <=> ADP + phosphate"}],
         mets_by="name",
         compartment="c",
+        allow_new_mets=True, allow_new_genes=True,
     )
     # resolved to the existing _c metabolites, not new ones
     assert {m.id for m in rxn.metabolites} == {"atp_c", "h2o_c", "adp_c", "pi_c"}
@@ -107,6 +111,7 @@ def test_name_mode_creates_new_met_with_auto_id(model):
         [{"id": "R1", "equation": "ATP --> AMP"}],
         mets_by="name",
         compartment="c",
+        allow_new_mets=True, allow_new_genes=True,
     )
     new = [m for m in model.metabolites if m.name == "AMP"]
     assert len(new) == 1
@@ -126,6 +131,7 @@ def test_name_mode_dedups_new_met_across_reactions(model):
         ],
         mets_by="name",
         compartment="c",
+        allow_new_mets=True, allow_new_genes=True,
     )
     amp = [m for m in model.metabolites if m.name == "AMP"]
     assert len(amp) == 1                 # created once, not duplicated
@@ -136,8 +142,8 @@ def test_name_mode_dedups_new_met_across_reactions(model):
 def test_name_mode_requires_compartment(model):
     with pytest.raises(ValueError, match="needs a compartment"):
         add_reactions_from_equations(
-            model, [{"id": "R1", "equation": "ATP --> ADP"}], mets_by="name"
-        )
+            model, [{"id": "R1", "equation": "ATP --> ADP"}], mets_by="name",
+            allow_new_mets=True, allow_new_genes=True)
 
 
 # --- name[comp] mode (eqnType 3) -------------------------------------------
@@ -149,6 +155,7 @@ def test_name_comp_syntax(model):
         [{"id": "R1", "equation": "ATP[c] --> ATP[m]"}],
         mets_by="name",
         compartment="c",
+        allow_new_mets=True, allow_new_genes=True,
     )
     # matched ATP in two different compartments by name[comp]
     assert {m.id for m in rxn.metabolites} == {"atp_c", "atp_m"}
@@ -160,6 +167,7 @@ def test_gene_rule_auto_creates_genes(model):
     (rxn,) = add_reactions_from_equations(
         model,
         [{"id": "R1", "equation": "atp_c --> adp_c", "gene_reaction_rule": "G1 and G2"}],
+        allow_new_mets=True, allow_new_genes=True,
     )
     assert {g.id for g in rxn.genes} == {"G1", "G2"}
     assert {g.id for g in model.genes} == {"G1", "G2"}
@@ -171,6 +179,7 @@ def test_strict_genes_errors_on_unknown(model):
             model,
             [{"id": "R1", "equation": "atp_c --> adp_c", "gene_reaction_rule": "G1"}],
             allow_new_genes=False,
+            allow_new_mets=True,
         )
 
 
@@ -180,6 +189,7 @@ def test_strict_genes_ok_when_present(model):
         model,
         [{"id": "R1", "equation": "atp_c --> adp_c", "gene_reaction_rule": "G1"}],
         allow_new_genes=False,
+        allow_new_mets=True,
     )
     assert rxn.gene_reaction_rule == "G1"
 
@@ -189,7 +199,8 @@ def test_strict_genes_ok_when_present(model):
 def test_duplicate_reaction_id_errors(model):
     model.add_reactions([cobra.Reaction("R1")])
     with pytest.raises(ValueError, match="already exists"):
-        add_reactions_from_equations(model, [{"id": "R1", "equation": "atp_c --> adp_c"}])
+        add_reactions_from_equations(model, [{"id": "R1", "equation": "atp_c --> adp_c"}],
+            allow_new_mets=True, allow_new_genes=True)
 
 
 def test_strict_mets_errors(model):
@@ -199,6 +210,7 @@ def test_strict_mets_errors(model):
             [{"id": "R1", "equation": "atp_c --> amp_c"}],
             compartment="c",
             allow_new_mets=False,
+            allow_new_genes=True,
         )
 
 
@@ -206,6 +218,7 @@ def test_explicit_bounds_override_arrow(model):
     (rxn,) = add_reactions_from_equations(
         model,
         [{"id": "R1", "equation": "atp_c <=> adp_c", "bounds": (0, 50), "name": "myrxn"}],
+        allow_new_mets=True, allow_new_genes=True,
     )
     assert rxn.bounds == (0, 50)
     assert rxn.name == "myrxn"
@@ -214,20 +227,22 @@ def test_explicit_bounds_override_arrow(model):
 def test_net_zero_metabolite_dropped(model):
     # atp_c on both sides nets to zero and is removed.
     (rxn,) = add_reactions_from_equations(
-        model, [{"id": "R1", "equation": "atp_c + h2o_c --> atp_c + adp_c"}]
-    )
+        model, [{"id": "R1", "equation": "atp_c + h2o_c --> atp_c + adp_c"}],
+        allow_new_mets=True, allow_new_genes=True)
     assert "atp_c" not in {m.id for m in rxn.metabolites}
     assert {m.id for m in rxn.metabolites} == {"h2o_c", "adp_c"}
 
 
 def test_missing_equation_errors(model):
     with pytest.raises(ValueError, match="missing required 'equation'"):
-        add_reactions_from_equations(model, [{"id": "R1"}])
+        add_reactions_from_equations(model, [{"id": "R1"}],
+            allow_new_mets=True, allow_new_genes=True)
 
 
 def test_no_arrow_errors(model):
     with pytest.raises(ValueError, match="No reaction arrow"):
-        add_reactions_from_equations(model, [{"id": "R1", "equation": "atp_c + h2o_c"}])
+        add_reactions_from_equations(model, [{"id": "R1", "equation": "atp_c + h2o_c"}],
+            allow_new_mets=True, allow_new_genes=True)
 
 
 # --- regression: leading-number metabolite name -------
@@ -248,6 +263,7 @@ def test_name_mode_preserves_leading_number_name(model):
         [{"id": "R1", "equation": "ATP + 2 oxoglutarate --> ADP"}],
         mets_by="name",
         compartment="c",
+        allow_new_mets=True, allow_new_genes=True,
     )
     assert rxn.get_coefficient("akg_c") == -1.0  # not -2.0
     assert rxn.get_coefficient("atp_c") == -1.0
@@ -260,6 +276,7 @@ def test_name_mode_coefficient_still_works_without_collision(model):
         [{"id": "R1", "equation": "2 ATP + H2O --> ADP + phosphate"}],
         mets_by="name",
         compartment="c",
+        allow_new_mets=True, allow_new_genes=True,
     )
     assert rxn.get_coefficient("atp_c") == -2.0
 
@@ -270,8 +287,8 @@ def test_empty_stoichiometry_warns(model):
     """All-terms-cancel reaction warns instead of silently shipping an empty rxn."""
     with pytest.warns(UserWarning, match="no net metabolites"):
         (rxn,) = add_reactions_from_equations(
-            model, [{"id": "R1", "equation": "atp_c --> atp_c"}]
-        )
+            model, [{"id": "R1", "equation": "atp_c --> atp_c"}],
+            allow_new_mets=True, allow_new_genes=True)
     assert len(rxn.metabolites) == 0
 
 
@@ -285,6 +302,7 @@ def test_id_mode_unknown_compartment_warns(model):
             model,
             [{"id": "R1", "equation": "atp_c --> amp_c"}],
             compartment="cyto",  # typo for 'c'
+            allow_new_mets=True, allow_new_genes=True,
         )
 
 
@@ -295,6 +313,7 @@ def test_name_comp_unknown_compartment_warns(model):
             model,
             [{"id": "R1", "equation": "ATP[c] --> AMP[mito]"}],
             mets_by="name",
+            allow_new_mets=True, allow_new_genes=True,
         )
 
 
@@ -308,7 +327,7 @@ def test_new_genes_are_added_in_sorted_order_whatever_the_hash_seed():
         "from raven_toolbox.manipulation import add_reactions_from_equations\n"
         "m = cobra.Model('t')\n"
         "add_reactions_from_equations(m, [{'id': 'PX', 'equation': 'a[c] --> b[c]', "
-        "'gene_reaction_rule': 'YPROBE2 and YPROBE1 and YPROBE10'}], mets_by='name', compartment='c')\n"
+        "'gene_reaction_rule': 'YPROBE2 and YPROBE1 and YPROBE10'}], mets_by='name', compartment='c', allow_new_mets=True, allow_new_genes=True)\n"
         "print('GENES:' + ','.join(g.id for g in m.genes))\n"
     )
     def genes_line(seed):
@@ -331,7 +350,8 @@ def test_new_genes_are_added_in_sorted_order_whatever_the_hash_seed():
 def test_a_rejected_specification_leaves_the_model_unchanged(model, bad):
     specs = [{"id": "R1", "equation": "atp_c --> other_c"}, bad]
     with pytest.raises(ValueError):
-        add_reactions_from_equations(model, specs, compartment="c", allow_new_genes=False)
+        add_reactions_from_equations(model, specs, compartment="c", allow_new_genes=False,
+            allow_new_mets=True)
     assert len(model.reactions) == 0
     assert len(model.metabolites) == 4
 
@@ -339,5 +359,20 @@ def test_a_rejected_specification_leaves_the_model_unchanged(model, bad):
 def test_generated_metabolite_ids_continue_the_numbers_of_the_model(model):
     model.add_metabolites([cobra.Metabolite("m_0041", name="Z", compartment="c")])
     add_reactions_from_equations(model, [{"id": "R1", "equation": "ATP --> AMP + IMP"}],
-                                 mets_by="name", compartment="c")
+                                 mets_by="name", compartment="c",
+        allow_new_mets=True, allow_new_genes=True)
     assert [m.id for m in model.metabolites][-2:] == ["m_0042", "m_0043"]
+
+
+@pytest.mark.parametrize("wrong, match", [
+    ({"equation": "atp_c --> apd_c"}, "apd_c"),
+    ({"equation": "atp_c --> adp_c", "gene_reaction_rule": "new_gene"}, "new_gene"),
+])
+def test_an_unknown_metabolite_or_gene_is_refused_by_default(model, wrong, match):
+    """As in RAVEN addRxns. The model stays as it was, also with a valid reaction before the error."""
+    before = [[x.id for x in xs] for xs in (model.reactions, model.metabolites, model.genes)]
+    with pytest.raises(ValueError, match=match):
+        add_reactions_from_equations(
+            model, [{"id": "R_ok", "equation": "atp_c --> adp_c"}, {"id": "R_wrong", **wrong}],
+            compartment="c")
+    assert [[x.id for x in xs] for xs in (model.reactions, model.metabolites, model.genes)] == before

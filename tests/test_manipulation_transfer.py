@@ -12,7 +12,8 @@ def draft():
         [cobra.Metabolite("glc_c", name="Glucose", formula="C6H12O6", compartment="c")]
     )
     # an existing reaction so glc_c is in use and we have an id to test skipping
-    add_reactions_from_equations(m, [{"id": "R_existing", "equation": "glc_c <=>"}])
+    add_reactions_from_equations(m, [{"id": "R_existing", "equation": "glc_c <=>"}],
+        allow_new_mets=True, allow_new_genes=True)
     return m
 
 
@@ -40,6 +41,7 @@ def source():
             },
             {"id": "R_existing", "equation": "glucose_c <=>"},  # id already in draft
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     return m
 
@@ -144,9 +146,11 @@ def test_duplicate_names_resolve_to_the_first_metabolite():
     src = cobra.Model("s")
     src.add_metabolites([cobra.Metabolite("xs", name="x", compartment="c"),
                          cobra.Metabolite("ys", name="y", compartment="c")])
-    add_reactions_from_equations(src, [{"id": "S1", "equation": "xs --> ys"}])
+    add_reactions_from_equations(src, [{"id": "S1", "equation": "xs --> ys"}],
+        allow_new_mets=True, allow_new_genes=True)
     add_reactions_from_model(model, src, ["S1"])
-    add_reactions_from_equations(model, [{"id": "E1", "equation": "x[c] --> y[c]"}], mets_by="name")
+    add_reactions_from_equations(model, [{"id": "E1", "equation": "x[c] --> y[c]"}], mets_by="name",
+        allow_new_mets=True, allow_new_genes=True)
     assert model.reactions.S1.metabolites == model.reactions.E1.metabolites
     assert "x1" in {m.id for m in model.reactions.S1.metabolites}
 
@@ -154,7 +158,8 @@ def test_duplicate_names_resolve_to_the_first_metabolite():
 def test_coefficients_of_source_metabolites_with_one_name_are_summed(draft):
     src = cobra.Model("s")
     src.add_metabolites([cobra.Metabolite(i, name="Glucose", compartment="c") for i in ("g1", "g2")])
-    add_reactions_from_equations(src, [{"id": "S1", "equation": "g1 + 2 g2 --> "}])
+    add_reactions_from_equations(src, [{"id": "S1", "equation": "g1 + 2 g2 --> "}],
+        allow_new_mets=True, allow_new_genes=True)
     add_reactions_from_model(draft, src, ["S1"])
     assert {m.id: c for m, c in draft.reactions.S1.metabolites.items()} == {"glc_c": -3}
 

@@ -32,6 +32,8 @@
 * Reward each detected metabolite with 5 in `ftinit`, as RAVEN does (`prod_weight`, was: 0.5)
 * Raise `ValueError` in `run_ftinit` and `ftinit` for a reaction score that is NaN or infinite (was: an error of the solver), and in `run_ftinit` for an essential reaction whose bounds allow no flux in the forced direction (was: the flux was fixed at 0)
 * Test the current bounds of the exchange reactions by default in `remove_no_flux_reactions` and `simplify_model(delete_no_flux=True)`, as RAVEN does (`open_exchanges=False`, was: `True`); `prep_init_model` still opens them, because a task sets its own uptake
+* Raise `ValueError` for an unknown metabolite in `add_reactions_from_equations` and `change_reaction_equations` by default, as RAVEN does (`allow_new_mets=False`, was: `True`)
+* Raise `ValueError` for an unknown gene in `add_reactions_from_equations` by default, as RAVEN does (`allow_new_genes=False`, was: `True`)
 
 ### Analysis
 

@@ -26,6 +26,7 @@ def test_dead_end_removed():
             {"id": "R_out", "equation": "b --> "},
             {"id": "R_dead", "equation": "a --> dead"},  # 'dead' only produced
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     removed_rxns, removed_mets = remove_dead_end_reactions(m)
     assert "R_dead" in removed_rxns
@@ -38,8 +39,8 @@ def test_dead_end_respects_reserved():
     m = cobra.Model("t")
     m.add_metabolites([cobra.Metabolite(x, compartment="c") for x in ("a", "dead")])
     add_reactions_from_equations(
-        m, [{"id": "R_in", "equation": " --> a"}, {"id": "R_dead", "equation": "a --> dead"}]
-    )
+        m, [{"id": "R_in", "equation": " --> a"}, {"id": "R_dead", "equation": "a --> dead"}],
+        allow_new_mets=True, allow_new_genes=True)
     removed_rxns, _ = remove_dead_end_reactions(m, reserved=["R_dead"])
     assert "R_dead" not in removed_rxns
     assert "R_dead" in {r.id for r in m.reactions}
@@ -65,6 +66,7 @@ def test_dead_end_ignores_bounds_on_its_own_matching_raven():
             {"id": "R_locked", "equation": "b --> c", "bounds": (0.0, 0.0)},
             {"id": "R_out", "equation": "c --> "},
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     removed_rxns, removed_mets = remove_dead_end_reactions(m)
     assert removed_rxns == []
@@ -83,6 +85,7 @@ def _two_rxn_model(eq1, b1, eq2, b2, c2=0.0):
             {"id": "R1", "equation": eq1, "bounds": b1},
             {"id": "R2", "equation": eq2, "bounds": b2},
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     m.reactions.R2.objective_coefficient = c2
     return m
@@ -137,6 +140,7 @@ def test_duplicates_ignore_reserved_like_contract_model():
             {"id": "R2", "equation": "a --> b", "bounds": (0, 1000), "gene_reaction_rule": "g2"},
             {"id": "R3", "equation": "a --> b", "bounds": (0, 10), "gene_reaction_rule": "g3"},
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     with pytest.warns(UserWarning, match="upper bounds"):
         simplify_model(m, delete_duplicates=True, reserved=["R2"])
@@ -170,6 +174,7 @@ def test_forward_only_reversible_constrained():
             {"id": "R1", "equation": "a <=> b", "bounds": (-1000, 1000)},  # can only go fwd
             {"id": "R_out", "equation": "b --> ", "bounds": (0, 1000)},
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     changed = constrain_reversible_reactions(m)
     assert "R1" in changed
@@ -186,6 +191,7 @@ def test_truly_reversible_unchanged():
             {"id": "R1", "equation": "a <=> b", "bounds": (-1000, 1000)},
             {"id": "R_out", "equation": "b <=> ", "bounds": (-1000, 1000)},
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     changed = constrain_reversible_reactions(m)
     assert "R1" not in changed  # can go both ways
@@ -202,6 +208,7 @@ def test_linear_chain_merged():
             {"id": "R1", "equation": "a --> b"},  # b: single producer
             {"id": "R2", "equation": "b --> c"},  # b: single consumer
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     n_before = len(m.reactions)
     group_linear_reactions(m)
@@ -219,6 +226,7 @@ def test_group_linear_discards_genes():
             {"id": "R1", "equation": "a --> b", "gene_reaction_rule": "G1"},
             {"id": "R2", "equation": "b --> c", "gene_reaction_rule": "G2"},
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     group_linear_reactions(m)
     assert len(m.genes) == 0
@@ -241,6 +249,7 @@ def test_group_linear_merges_long_chain_in_one_pass():
             {"id": "R5", "equation": "e --> f"},
             {"id": "R_out", "equation": "f --> "},
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     group_linear_reactions(m)
     # All the chain's internal metabolites are gone.
@@ -299,6 +308,7 @@ def _chain_model():
             {"id": "R3", "equation": "M2 --> M3"},
             {"id": "OUT", "equation": "M3 --> "},
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     return m
 
@@ -310,7 +320,7 @@ def test_group_linear_keeps_the_first_reaction_of_a_chain():
     eqs = [{"id": "IN", "equation": " --> M0"}]
     eqs += [{"id": f"R{i}", "equation": f"M{i - 1} --> M{i}"} for i in range(1, n + 1)]
     eqs += [{"id": "OUT", "equation": f"M{n} --> "}]
-    add_reactions_from_equations(m, eqs)
+    add_reactions_from_equations(m, eqs, allow_new_mets=True, allow_new_genes=True)
     group_linear_reactions(m, reserved=["IN", "OUT"])
     assert [r.id for r in m.reactions] == ["IN", "R1", "OUT"]
     assert {mm.id for mm in m.reactions.get_by_id("R1").metabolites} == {"M0", f"M{n}"}
@@ -327,6 +337,7 @@ def test_group_linear_leaves_no_residue_for_non_representable_ratios():
             {"id": "R2", "equation": "0.3 B --> C"},
             {"id": "OUT", "equation": "C --> "},
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     group_linear_reactions(m, reserved=["IN", "OUT"])
     assert {mm.id for mm in m.reactions.get_by_id("R1").metabolites} == {"A", "C"}
@@ -343,6 +354,7 @@ def test_constrain_reversible_runs_before_group_linear():
             {"id": "R1", "equation": "A <=> B", "bounds": (-1000, 1000)},
             {"id": "OUT", "equation": "B --> ", "bounds": (0, 1000)},
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     simplify_model(m, constrain_reversible=True, group_linear=True)
     assert len(m.reactions) == 0 and len(m.metabolites) == 0
@@ -378,6 +390,7 @@ def _zero_model():
             {"id": "R1", "equation": "A --> B", "bounds": (0, 1000)},
             {"id": "R2", "equation": "A --> B", "bounds": (0, 0), "gene_reaction_rule": "g2"},
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     return m
 
@@ -413,7 +426,7 @@ def test_no_flux_uses_the_bounds_of_the_medium(open_exchanges, removed):
         {"id": "EX_a", "equation": "a --> ", "bounds": (0, 1000)},  # no uptake of a
         {"id": "R", "equation": "a --> b", "bounds": (0, 1000)},
         {"id": "EX_b", "equation": "b --> ", "bounds": (0, 1000)},
-    ])
+    ], allow_new_mets=True, allow_new_genes=True)
     options = {} if open_exchanges is None else {"open_exchanges": open_exchanges}
     assert remove_no_flux_reactions(m, **options) == removed
 
@@ -461,6 +474,7 @@ def test_group_linear_removes_a_cofactor_that_cancels_up_to_rounding():
             {"id": "OUT", "equation": "C --> "},
             {"id": "Z2", "equation": "Z --> "},
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     group_linear_reactions(m, reserved=["IN", "OUT", "Z1", "Z2"])
     assert {x.id for x in m.reactions.get_by_id("R1").metabolites} == {"A", "C"}

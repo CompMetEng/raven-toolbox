@@ -8,7 +8,7 @@ from raven_toolbox.manipulation import add_reactions_from_equations, merge_model
 def _model(mid, mets, reactions):
     m = cobra.Model(mid)
     m.add_metabolites(mets)
-    add_reactions_from_equations(m, reactions)
+    add_reactions_from_equations(m, reactions, allow_new_mets=True, allow_new_genes=True)
     return m
 
 
@@ -223,7 +223,8 @@ def test_order_does_not_depend_on_the_reactions():
     m = cobra.Model("O")
     m.add_metabolites([cobra.Metabolite("p_c", name="P", compartment="c"),
                        cobra.Metabolite("q_c", name="Q", compartment="c")])
-    add_reactions_from_equations(m, [{"id": "R", "equation": "q_c --> p_c", "gene_reaction_rule": "G2 or G1"}])
+    add_reactions_from_equations(m, [{"id": "R", "equation": "q_c --> p_c", "gene_reaction_rule": "G2 or G1"}],
+        allow_new_mets=True, allow_new_genes=True)
     merged = merge_models([m, m.copy()])
     assert [x.id for x in merged.metabolites][:2] == ["p_c", "q_c"]
 
