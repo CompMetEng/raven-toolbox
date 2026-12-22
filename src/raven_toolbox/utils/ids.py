@@ -70,7 +70,7 @@ def generate_new_ids(
 def id_sequence(existing_ids: Iterable[str], prefix: str) -> Iterator[str]:
     """New ids one by one, numbered as :func:`next_ids` numbers them and never one of
     ``existing_ids``."""
-    existing = set(existing_ids)
+    existing = dict.fromkeys(existing_ids)  # in order: the first of equal numbers gives the width
     first = next_ids(existing, prefix)[0]
     width = len(first) - len(prefix)
     for number in itertools.count(int(first[len(prefix):])):

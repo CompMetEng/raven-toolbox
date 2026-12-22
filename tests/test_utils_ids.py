@@ -3,6 +3,7 @@ import cobra
 import pytest
 
 from raven_toolbox.utils import generate_new_ids
+from raven_toolbox.utils.ids import id_sequence
 
 
 def _model_with_reactions(ids):
@@ -106,3 +107,9 @@ def test_generate_new_ids_a_number_of_2_to_the_52_or_more_is_not_a_number():
     assert generate_new_ids(m, "reactions", "r_") == ["r_0004"]
     m = _model_with_reactions(["r_4503599627370495"])
     assert generate_new_ids(m, "reactions", "r_") == ["r_4503599627370496"]
+
+
+@pytest.mark.parametrize("ids, new", [(["m_1", "m_01"], "m_2"), (["m_01", "m_1"], "m_02")])
+def test_the_first_of_equal_numbers_gives_the_width(ids, new):
+    """As in RAVEN, and independent of the hash seed."""
+    assert next(id_sequence(ids, "m_")) == new
