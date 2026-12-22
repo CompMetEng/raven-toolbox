@@ -890,8 +890,8 @@ def _metabolomics_producers(prep, metabolomics: Iterable[str]) -> dict[str, set[
 
     A producer is any ``prep.ref_model`` reaction with a positive stoichiometric
     coefficient for a metabolite of that name, or any reversible reaction with a
-    negative one (a producer when run in reverse), which is RAVEN's rule
-    (``ftINIT.m:129-152``). Matching is by metabolite name (case-insensitive), not id,
+    negative one (a producer when run in reverse). The bounds of the reaction have to allow the
+    direction, as in RAVEN's ``ftINIT``. Matching is by metabolite name (case-insensitive), not id,
     and unions across every metabolite that shares the name (for example the same compound in
     several compartments), which is also RAVEN's rule. A merged reaction counts as a producer
     if any of its original members is one.
@@ -924,8 +924,7 @@ def _metabolomics_producers(prep, metabolomics: Iterable[str]) -> dict[str, set[
         for met in mets:
             for rxn in met.reactions:
                 coeff = rxn.get_coefficient(met.id)
-                reversible = rxn.lower_bound < 0 < rxn.upper_bound
-                if coeff > 0 or (coeff < 0 and reversible):
+                if (coeff > 0 and rxn.upper_bound > 0) or (coeff < 0 and rxn.lower_bound < 0):
                     producer_orig_ids.add(rxn.id)
         matched: set[str] = set()
         for r in prep.min_model.reactions:
