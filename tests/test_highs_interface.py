@@ -3,8 +3,10 @@ import copy
 import pickle
 
 import cobra
+import highspy
 import numpy as np
 import pytest
+from cobra.flux_analysis import flux_variability_analysis
 from cobra.io import load_model
 from optlang import Constraint, Model, Objective, Variable  # noqa: F401  (generic classes)
 
@@ -235,3 +237,20 @@ def test_a_reaction_can_be_removed_after_a_metabolite_that_it_lost():
     glpk = model.copy()
     glpk.solver = "glpk"
     assert model.slim_optimize() == pytest.approx(glpk.slim_optimize())
+
+
+def test_a_continued_solve_that_reaches_its_iteration_limit_is_solved_from_scratch(monkeypatch):
+    statuses = []
+
+    class Recorder(highspy.Highs):
+        def run(self):
+            result = super().run()
+            statuses.append(self.getModelStatus())
+            return result
+
+    monkeypatch.setattr(highs_interface.highspy, "Highs", Recorder)
+    monkeypatch.setattr(highs_interface, "_continued_iterations", lambda rows: 1, raising=False)
+    expected = flux_variability_analysis(textbook("glpk"), fraction_of_optimum=0.0, processes=1)
+    found = flux_variability_analysis(textbook("highs"), fraction_of_optimum=0.0, processes=1)
+    assert highspy.HighsModelStatus.kIterationLimit in statuses
+    assert (found - expected).abs().max().max() < 1e-6

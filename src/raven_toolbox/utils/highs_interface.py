@@ -78,6 +78,17 @@ if hasattr(os, "register_at_fork"):
 
 _CHOOSE_SIMPLEX = 0  # values of the HiGHS option simplex_strategy
 _PRIMAL_SIMPLEX = 4
+_NO_LIMIT = highspy.kHighsIInf
+
+
+def _continued_iterations(rows: int) -> int:
+    """Iterations after which a solve that continues from a basis is started again from scratch.
+
+    Of the flux variability analysis of the reversible reactions, 1 of 3274 continued solves of
+    yeast-GEM and 57 of 11054 of Human-GEM take more iterations than the model has rows. Some of
+    those on Human-GEM do not end within 200000 iterations; from scratch each takes less than 2 seconds.
+    """
+    return max(1000, rows)
 
 
 class Problem:
@@ -150,15 +161,20 @@ class Problem:
         # the first solve, leave the choice to HiGHS, which is faster from scratch (Human-GEM).
         only_cost_changed = not self._structure_changed and h.getBasis().valid
         h.setOptionValue("simplex_strategy", _PRIMAL_SIMPLEX if only_cost_changed else _CHOOSE_SIMPLEX)
+        h.setOptionValue("simplex_iteration_limit",
+                         _continued_iterations(h.getNumRow())
+                         if only_cost_changed and not self._integer else _NO_LIMIT)
         if self.presolve_auto:
             # a presolved solve discards the basis, so it only pays when there is none to continue from
             h.setOptionValue("presolve", "off" if only_cost_changed else "choose")
         h.run()
         self._structure_changed = False
         status = _status_of(h.getModelStatus())
-        if only_cost_changed and status in (interface.UNDEFINED, interface.INFEASIBLE) and not self._integer:
+        without_verdict = (interface.UNDEFINED, interface.INFEASIBLE, interface.ITERATION_LIMIT)
+        if only_cost_changed and status in without_verdict and not self._integer:
             # a warm start that ends without a verdict or as infeasible gets one solve from scratch
             h.clearSolver()
+            h.setOptionValue("simplex_iteration_limit", _NO_LIMIT)
             h.setOptionValue("simplex_strategy", _CHOOSE_SIMPLEX)
             h.setOptionValue("presolve", "choose")
             h.run()
