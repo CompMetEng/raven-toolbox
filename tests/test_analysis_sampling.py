@@ -11,6 +11,7 @@ from raven_toolbox.analysis import (
     find_good_reactions,
     random_sampling,
 )
+from raven_toolbox.analysis.crhmc import SamplingError
 
 
 @pytest.fixture
@@ -207,3 +208,41 @@ def test_good_reactions_keeps_reactions_at_default_bound():
     m.objective = "EX_b"
     good = find_good_reactions(m)
     assert {"sup", "conv", "EX_b"} <= set(good)  # all reach 1000 but are real, not loops
+
+
+def _with_infinite_bounds(model):
+    for r in model.reactions:
+        r.bounds = (-np.inf if r.lower_bound == -1000 else r.lower_bound,
+                    np.inf if r.upper_bound == 1000 else r.upper_bound)
+    return model
+
+
+@pytest.mark.parametrize("objective", ["EX_B", "r_f"])  # r_f is unbounded
+def test_random_objective_samples_a_model_with_infinite_bounds(model, objective):
+    model = _with_infinite_bounds(model)
+    model.objective = objective
+    result = random_sampling(model, 5, method="random_objective", seed=1, n_proc=1)
+    assert set(result.good_reactions) == {"sup", "v_b", "v_c", "EX_B", "EX_C"}
+    assert result.samples.abs().to_numpy().max() <= 10 + 1e-6
+
+
+@pytest.mark.parametrize("n_proc", [1, 2])
+def test_an_unbounded_random_objective_is_drawn_again(model, n_proc):
+    """With infinite bounds an objective that contains the loop has no optimum."""
+    good = ["r_f", "sup", "v_b", "v_c", "EX_B", "EX_C"]
+    result = random_sampling(model, 20, method="random_objective", seed=1, n_proc=n_proc,
+                             good_reactions=good, replace_max_bound=True)
+    assert result.samples.abs().to_numpy().max() <= 10 + 1e-6
+
+
+def test_only_unbounded_objectives_raise_the_documented_error(model):
+    for suppress in (False, True):
+        with pytest.raises(cobra.exceptions.OptimizationError, match="bounded solution"):
+            random_sampling(model, 1, method="random_objective", seed=1, n_proc=1, n_objectives=1,
+                            good_reactions=["r_f"], replace_max_bound=True, suppress_errors=suppress)
+
+
+@pytest.mark.parametrize("method", ["achr", "chrr"])
+def test_the_uniform_samplers_name_infinite_bounds(model, method):
+    with pytest.raises(SamplingError, match="finite"):
+        random_sampling(_with_infinite_bounds(model), 5, method=method)

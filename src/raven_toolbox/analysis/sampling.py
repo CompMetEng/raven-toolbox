@@ -52,12 +52,13 @@ from optlang.symbolics import add
 
 from raven_toolbox.analysis._polytope.sampler import SamplingWarning
 from raven_toolbox.analysis._polytope.solver import SolverNotAvailable, load_library
-from raven_toolbox.analysis.crhmc import sample_crhmc
+from raven_toolbox.analysis.crhmc import SamplingError, sample_crhmc
 from raven_toolbox.analysis.flux_sampling import (
     FluxSamplingResult,
     _sample_achr,
     _sample_chrr,
 )
+from raven_toolbox.utils.solver import replace_infinite_bounds
 
 logger = logging.getLogger(__name__)
 
@@ -173,6 +174,12 @@ def random_sampling(
     FluxSamplingResult
         With ``method="crhmc"`` its ``info`` holds the diagnostics of the run (split R-hat, effective
         sample sizes, stop reasons).
+
+    Raises
+    ------
+    SamplingError
+        If a reaction has an infinite bound and ``method`` is not ``"random_objective"``, or if
+        ``"crhmc"`` fails.
     """
     if n_samples <= 0:
         raise ValueError("n_samples must be positive.")
@@ -203,6 +210,11 @@ def random_sampling(
         thinning = 100
     if warmup is None:
         warmup = 1000
+    if chosen in ("achr", "chrr") and not np.isfinite([r.bounds for r in model.reactions]).all():
+        raise SamplingError(
+            f"random_sampling: every reaction needs finite lower and upper bounds with method={chosen!r}. "
+            "Set the unbounded reactions to the largest flux that is possible."
+        )
     if chosen == "achr":
         return _sample_achr(model, n_samples=n_samples, thinning=thinning, seed=seed)
     if chosen == "chrr":
@@ -307,10 +319,13 @@ def find_good_reactions(
     exclude_reactions : Iterable[str] or None
         Identifiers of reactions dropped from the result. The default ``None`` excludes none.
     """
-    fva = flux_variability_analysis(
-        model, fraction_of_optimum=0.0,
-        loopless="cycleFreeFlux" if loopless else None,
-    )
+    with model:
+        model.objective = model.problem.Objective(0)
+        replace_infinite_bounds(model)
+        fva = flux_variability_analysis(
+            model, fraction_of_optimum=0.0,
+            loopless="cycleFreeFlux" if loopless else None,
+        )
     excluded = set(exclude_reactions or ())
     return [
         rxn_id
@@ -367,8 +382,10 @@ def _draw_one_sample(
         # add() (not sum()) builds the symbolic objective in one pass; sum()
         # re-canonicalises the optlang expression on every term (O(n^2)).
         model.objective = model.problem.Objective(add(terms), direction="max")
-        sol = model.optimize()
-        if sol.status == "optimal" and abs(sol.objective_value) > 1e-8:
+        value = model.slim_optimize(error_value=float("nan"))  # NaN when the flux is unbounded
+        solved = model.solver.status == "optimal"
+        if solved and abs(value) > 1e-8:
+            sol = model.optimize()
             fluxes = (pfba(model) if min_flux else sol).fluxes.reindex(reaction_ids)
             if fluxes.isna().any():  # solver returned an unexpected reaction set
                 missing = fluxes.index[fluxes.isna()].tolist()
@@ -378,15 +395,15 @@ def _draw_one_sample(
                 )
             return fluxes.to_numpy()
         if attempt == max_attempts:
-            if not suppress_errors:
+            if not (suppress_errors and solved):
                 raise OptimizationError(
-                    "Could not find a non-zero, loop-free solution after "
+                    "Could not find a non-zero, bounded solution after "
                     f"{max_attempts} attempts for sample {sample_index}. Review the "
                     "model's constraints, or set suppress_errors=True."
                 )
             logger.warning("Sample %d: kept a degenerate solution after %d attempts.",
                            sample_index, max_attempts)
-            return sol.fluxes.reindex(reaction_ids).to_numpy()
+            return model.optimize().fluxes.reindex(reaction_ids).to_numpy()
 
 
 # --------------------------------------------------------------------------- #
@@ -490,7 +507,7 @@ def _random_objective(
         Passed to :func:`find_good_reactions` when ``good_reactions`` is ``None``
         (loopless loop detection is on by default).
     max_attempts, suppress_errors
-        A sample is retried if the random objective is degenerate (zero flux). After
+        A sample is retried if the random objective is degenerate (zero flux) or unbounded. After
         ``max_attempts`` failures this raises, unless ``suppress_errors`` (then the
         degenerate solution is kept with a warning).
     seed
@@ -514,6 +531,7 @@ def _random_objective(
         raise ValueError("n_samples must be positive.")
     model = model.copy()
 
+    model.objective = model.problem.Objective(0)
     if model.slim_optimize(error_value=None) is None:
         raise ValueError(
             "The model has no feasible solution, likely due to incompatible constraints."

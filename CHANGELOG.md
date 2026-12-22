@@ -45,6 +45,8 @@
 * Maximise the target and the growth in `fseof` for a model whose objective is minimised (was: minimised)
 * Accept one metabolite name in `compare_fluxes` (was: each letter was a name)
 * Recognise currency metabolites named with their compartment, as `ATP [cytoplasm]`, in `trace_flux_path`
+* Draw a random objective again in `random_sampling(..., method="random_objective")` when it is unbounded (was: `OptimizationError`, so `replace_max_bound=True` failed on a model with a loop), and accept models with infinite bounds or an unbounded objective
+* Raise `SamplingError` for infinite bounds in `random_sampling` with `"achr"` and `"chrr"`, as with `"crhmc"` (was: `TypeError` or `OptimizationError`)
 
 ### Solvers
 
