@@ -298,9 +298,12 @@ def test_the_added_reactions_do_not_depend_on_the_interface_of_the_model(draft_a
 
 @pytest.mark.parametrize("bounds,carries", [((0, 10), True), ((-10, 0), True), ((-5, -2), True),
                                             ((0, 1e-7), False), ((0, float("inf")), True)])
-def test_carrying_flux_agrees_with_the_flux_ranges(bounds, carries):
+def test_carrying_flux_agrees_with_flux_variability_analysis(bounds, carries):
     """R1 with the given bounds is one of two routes from a to b; X is a dead end."""
-    from raven_toolbox.gapfilling.fill import carrying_flux, flux_ranges
+    from cobra.flux_analysis import flux_variability_analysis
+
+    from raven_toolbox.gapfilling.fill import carrying_flux
+    from raven_toolbox.utils.solver import replace_infinite_bounds
 
     m = cobra.Model("routes")
     a, b, x = (cobra.Metabolite(i, compartment="c") for i in "abx")
@@ -313,8 +316,10 @@ def test_carrying_flux_agrees_with_the_flux_ranges(bounds, carries):
     m.objective = "EX_b"
     ids, optimum = [r.id for r in m.reactions], m.slim_optimize()
     found = carrying_flux(m, ids, threshold=1e-6)
-    ranges = flux_ranges(m, ids)
-    assert found == {i for i, (low, high) in ranges.items() if max(-low, high) > 1e-6}
+    with m:
+        replace_infinite_bounds(m)
+        ranges = flux_variability_analysis(m, ids, fraction_of_optimum=0.0, processes=1)
+    assert found == {i for i, low, high in ranges.itertuples() if max(-low, high) > 1e-6}
     assert ("R1" in found) is carries and "X" not in found
     assert optimum > 0 and m.slim_optimize() == pytest.approx(optimum)  # the model is unchanged
     assert m.reactions.R1.bounds == bounds

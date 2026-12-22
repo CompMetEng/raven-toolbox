@@ -213,6 +213,9 @@
 * Set the objective of `fill_gaps_fast_lp` once instead of for every blocked reaction (was: more than 2000 s for iJO1366 without 200 of its reactions)
 * Widen the bounds to find and connect blocked reactions in `connect_blocked_reactions`, as RAVEN does (was: a reaction with a largest flux below `threshold` counted as blocked on a growth medium)
 * Add a needed template reaction with a small flux in `fill_gaps_fast_lp`, as RAVEN does (was: left out below half of `epsilon`)
+* Leave out the LP of a blocked reaction in `fill_gaps_fast_lp` that already carries flux in the solution for an earlier one, as RAVEN does (iIT341 without 20 reactions, HiGHS: 1.5 s with 25 LPs, was: 5.0 s with 200)
+* Try the forward direction of a blocked reaction first in `fill_gaps_fast_lp`, and the reverse direction when that has no solution, as RAVEN does (was: a flux variability analysis of the blocked reactions to choose the direction)
+* Give a reaction without its own LP in `candidates_per_reaction` of `fill_gaps_fast_lp` the template reactions of the first solution that connects it
 
 ### Reconstruction
 
