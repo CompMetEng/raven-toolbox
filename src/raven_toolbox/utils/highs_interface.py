@@ -191,8 +191,9 @@ class Problem:
                 h.setOptionValue("presolve", "choose")
             h.run()
             status = _status_of(h.getModelStatus())
-        if (status in (interface.INFEASIBLE, interface.UNDEFINED, interface.ITERATION_LIMIT)
-                and not self._integer):
+        second_opinion = not self._integer and status in (
+            interface.INFEASIBLE, interface.UNDEFINED, interface.ITERATION_LIMIT)
+        if second_opinion:
             # a second opinion from the interior-point method, which does not depend on the basis
             h.setOptionValue("solver", "ipm")
             try:
@@ -201,9 +202,11 @@ class Problem:
             finally:
                 h.setOptionValue("solver", "choose")
         self._status = status
-        # an unbounded problem leaves a primal feasible basis, an infeasible one a dual feasible basis
-        self._primal_lost = status not in (interface.OPTIMAL, interface.UNBOUNDED)
-        self._dual_lost = status not in (interface.OPTIMAL, interface.INFEASIBLE)
+        # An unbounded problem leaves a primal feasible basis, an infeasible one a dual feasible basis.
+        # HiGHS 1.16.1 can crash when the simplex method continues from the basis that the
+        # interior-point method leaves (loop removal in Human-GEM), so that one is not used.
+        self._primal_lost = second_opinion or status not in (interface.OPTIMAL, interface.UNBOUNDED)
+        self._dual_lost = second_opinion or status not in (interface.OPTIMAL, interface.INFEASIBLE)
         n_col, n_row = h.getNumCol(), h.getNumRow()
         nan_cols, nan_rows = np.full(n_col, np.nan), np.full(n_row, np.nan)
         if n_col == 0 and n_row == 0:

@@ -340,6 +340,29 @@ def test_a_solve_after_an_unbounded_one_and_new_bounds_starts_from_scratch(monke
     assert model.objective.value == pytest.approx(7)
 
 
+def test_a_solve_after_the_interior_point_method_starts_from_scratch(monkeypatch):
+    """HiGHS can crash when it continues, so only the basis that a solve starts from is tested."""
+    runs = []
+
+    class Recorder(highspy.Highs):
+        def run(self):
+            runs.append((self.getOptionValue("solver")[1], self.getBasis().valid))
+            return super().run()
+
+    monkeypatch.setattr(highs_interface.highspy, "Highs", Recorder)
+    model = textbook("highs")
+    model.solver.problem.presolve_auto = False
+    model.solver.problem.set_option("presolve", "off")
+    monkeypatch.setattr(highs_interface, "_iteration_limit", lambda rows, continued: 1)
+    assert model.slim_optimize() == pytest.approx(0.8739215069684303)
+    assert runs[-1][0] == "ipm"
+    monkeypatch.setattr(highs_interface, "_iteration_limit", lambda rows, continued: 10**6)
+    runs.clear()
+    model.reactions.PGI.knock_out()  # the bounds alone
+    assert model.slim_optimize() == pytest.approx(0.8631595522084156)
+    assert runs == [("choose", False)]
+
+
 def test_a_solve_after_a_change_of_the_bounds_has_an_iteration_limit(monkeypatch):
     monkeypatch.setattr(highs_interface, "_iteration_limit", lambda rows, continued: 1 if continued else 10**6,
                         raising=False)
