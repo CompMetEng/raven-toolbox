@@ -119,6 +119,7 @@
 * Keep the formulas of the model in `guess_composition` and copy them to metabolites with the same name (was: a guess from an unbalanced reaction replaced them)
 * Refuse a composition with a negative number of atoms in `guess_composition` (was: the sign was dropped)
 * Write a sequence once per distinct value of `header_col` in `process_protein_fasta_file`, as RAVEN does (was: genes with identical proteins were lost, except the last one)
+* Raise `ValueError` in `batch_curate` for a metabolite that `mets_df` lists twice, as RAVEN does (was: two metabolites with the same name and compartment)
 
 ### Conditions
 

@@ -1556,3 +1556,13 @@ def test_several_ec_codes_are_stored_as_a_list():
     with pytest.warns(UserWarning, match="overwritten"):
         batch_curate(m, rxns_df=rxns_df, rxns_coeffs_df=coeffs_df, rxn_id_prefix="r_")
     assert m.reactions.get_by_id("r_0001").annotation["ec-code"] == ["3.6.1.3", "3.6.1.-"]
+
+
+@pytest.mark.parametrize("name", ["NADH", "ATP"])
+def test_a_metabolite_listed_twice_is_refused_before_any_change(name):
+    m = _base_model()
+    before = _snapshot(m)
+    mets_df = pd.DataFrame([{"metNames": name, "comps": "c", "charge": c} for c in (-1, -2)])
+    with pytest.raises(ValueError, match=rf"metabolites are listed more than once.*{name}\[c\]"):
+        batch_curate(m, mets_df=mets_df)
+    assert _snapshot(m) == before
