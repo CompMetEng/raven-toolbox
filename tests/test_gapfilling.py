@@ -293,3 +293,28 @@ def test_carrying_flux_agrees_with_the_flux_ranges(bounds, carries):
     assert ("R1" in found) is carries and "X" not in found
     assert optimum > 0 and m.slim_optimize() == pytest.approx(optimum)  # the model is unchanged
     assert m.reactions.R1.bounds == bounds
+
+
+@pytest.mark.parametrize("wrong,n_found", [((4,), 3), ((4, 6), 2)])
+def test_carrying_flux_continues_after_a_wrong_infeasible_verdict(monkeypatch, wrong, n_found):
+    """R1 and R2 compete for a, so the reaction without flux in the maximum of the sum is solved on
+    its own (solve 4). Solves 5 and 6 reset the objective and repeat it."""
+    from raven_toolbox.gapfilling.fill import carrying_flux
+
+    m = cobra.Model("competition")
+    a = cobra.Metabolite("a", compartment="c")
+    for rid, coefficient, ub in (("S", 1, 10), ("R1", -1, 1000), ("R2", -1, 1000)):
+        r = cobra.Reaction(rid, lower_bound=0, upper_bound=ub)
+        r.add_metabolites({a: coefficient})
+        m.add_reactions([r])
+    solves, optimize, status = [], cobra.Model.slim_optimize, type(m.solver).status
+
+    def counted(model, *args, **kwargs):
+        solves.append(1)
+        return optimize(model, *args, **kwargs)
+
+    monkeypatch.setattr(cobra.Model, "slim_optimize", counted)
+    monkeypatch.setattr(type(m.solver), "status", property(
+        lambda solver: "infeasible" if len(solves) in wrong else status.fget(solver)))
+    assert len(carrying_flux(m, ["S", "R1", "R2"], threshold=1e-6)) == n_found
+    assert len(solves) == 6

@@ -97,7 +97,8 @@ def carrying_flux(
 
     Every solution shows the flux of all reactions, so a reaction is maximised and minimised only
     when no earlier solution has a flux in it, as in RAVEN's ``haveFlux``. See :func:`_flux_space`
-    for the bounds.
+    for the bounds. The flux space is not empty, so a problem that the solver calls infeasible is
+    solved once more from a feasible solution; the same verdict then shows no flux.
     """
     if not reaction_ids:
         return set()
@@ -108,6 +109,13 @@ def carrying_flux(
             m.solver.objective.set_linear_coefficients(objective)
             m.solver.objective.direction = direction
             m.slim_optimize()
+            if m.solver.status == "infeasible":
+                m.solver.objective.set_linear_coefficients(dict.fromkeys(objective, 0.0))
+                m.slim_optimize()
+                m.solver.objective.set_linear_coefficients(objective)
+                m.slim_optimize()
+                if m.solver.status == "infeasible":
+                    return
             assert_optimal(m)
             values = m.solver.primal_values
             for rid, (forward, reverse) in list(open_ids.items()):
