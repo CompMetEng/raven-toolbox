@@ -219,9 +219,10 @@ def test_parallel_flux_variability_analysis_gives_the_serial_result():
 
 def test_a_model_can_be_copied_after_reactions_lose_a_metabolite():
     model = textbook("highs")
-    for rxn in list(model.metabolites.atp_c.reactions)[:3]:
+    for rxn in model.reactions.get_by_any(["ACKr", "ADK1", "PFK"]):
         rxn.subtract_metabolites({model.metabolites.atp_c: rxn.get_coefficient("atp_c")})
     optimum = model.slim_optimize()
+    assert optimum > 0
     assert model.copy().slim_optimize() == pytest.approx(optimum)
 
 
