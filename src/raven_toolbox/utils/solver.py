@@ -225,8 +225,11 @@ if _scipy_interface is not None:
         _feasibility = None
         _optimality = None
 
-        def optimize(self, method="highs", verbosity=False, tolerance=1e-9, **kwargs):
-            """``linprog`` on the problem, with the tolerances that were set on the model."""
+        def optimize(self, method="highs", verbosity=False, tolerance=None, **kwargs):
+            """``linprog`` on the problem, with the tolerances that were set on the model.
+
+            ``tolerance`` is unused; optlang passes it.
+            """
             c = np.array([self.objective.get(name, 0) for name in self._variables], dtype=float)
             if self.direction == "max":
                 c *= -1

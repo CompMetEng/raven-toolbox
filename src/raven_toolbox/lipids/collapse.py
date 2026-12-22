@@ -155,7 +155,7 @@ def _read_inventory(model, layer, excluded, chain_names, lookup_classes) -> _Inv
             backbone = {m for r in splits for m, c in r.metabolites.items()
                         if c > 0 and (m.name or "").endswith(" backbone")}
             (backbone,) = backbone
-            biomass_met = _biomass_end(model, backbone, in_biomass)
+            biomass_met = _biomass_end(backbone, in_biomass)
             if biomass_met:
                 lipid_class.split_comp = backbone.compartment
                 lipid_class.backbone_met = backbone.id
@@ -191,7 +191,7 @@ def _transport(source, target) -> cobra.Reaction | None:
     return None
 
 
-def _biomass_end(model, backbone, in_biomass):
+def _biomass_end(backbone, in_biomass):
     """The backbone in the lipid backbone pseudoreaction that ``backbone`` reaches, if any."""
     if backbone.id in in_biomass:
         return backbone

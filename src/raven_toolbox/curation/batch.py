@@ -223,7 +223,7 @@ def batch_curate(
         mets_df = _prepare_mets(mets_df)
     if genes_df is not None:
         genes_df = _prepare_genes(genes_df)
-        _check_genes(model, genes_df)
+        _check_genes(genes_df)
     plan = None
     if rxns_df is not None:
         rxns_df, rxns_coeffs_df = _prepare_reaction_tables(rxns_df, rxns_coeffs_df)
@@ -450,7 +450,7 @@ def _prepare_genes(df: pd.DataFrame) -> pd.DataFrame:
     return df.astype(object)
 
 
-def _check_genes(model: cobra.Model, genes_df: pd.DataFrame) -> None:
+def _check_genes(genes_df: pd.DataFrame) -> None:
     """Raise :class:`ValueError` for a gene id that the table lists more than once.
 
     This holds for a gene the model has as well as for a new one: two rows for one gene would

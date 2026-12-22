@@ -349,7 +349,7 @@ class _Builder:
             chosen += [m for m in matches if m not in chosen]
         return chosen
 
-    def expand(self, rxn: cobra.Reaction, parts, assignment, rows_by_key) -> dict:
+    def expand(self, rxn: cobra.Reaction, parts, assignment) -> dict:
         """The data of one expanded reaction."""
         stoich: dict[str, float] = {m.id: c for m, c in rxn.metabolites.items()
                                     if m not in {p.met for p in parts}}
@@ -409,7 +409,7 @@ class _Builder:
                 self.errors.append(str(err))
                 continue
             parents.append(rxn)
-            expansions = [self.expand(rxn, parts, a, by_key) for a in chosen]
+            expansions = [self.expand(rxn, parts, a) for a in chosen]
             used: Counter = Counter()
             for e in expansions:
                 # a row with participants belongs to the expansion with those participants; the

@@ -276,7 +276,7 @@ def _touch_map(reactions, base):
 
 
 def _diagnose_confinement(
-    movable, pinned_comp, placements, touches, transp, compartments, protected=frozenset(),
+    movable, pinned_comp, placements, touches, transp, protected=frozenset(),
 ):
     """Find non-transportable metabolites that a placement splits across compartments.
 
@@ -385,7 +385,7 @@ def _certify(applied, biomass_id, min_growth, conditions) -> tuple[bool, dict[st
     return ok, growths
 
 
-def _usable_transports(applied, proposal, biomass_id, min_growth, conditions, default_compartment):
+def _usable_transports(applied, proposal, biomass_id, conditions):
     """Drop transports that can carry no flux in any certification medium. Removing a blocked
     reaction does not change the FBA of that medium. Returns the pruned transport list."""
     from cobra.flux_analysis import find_blocked_reactions
@@ -705,7 +705,7 @@ def assign_compartments(
         # structural confinement fixpoint: re-solve until no confined metabolite is split. Growth-gap
         # pins are protected so confinement relaxes (transports) rather than overwriting them.
         new_forced, new_groups, relaxed = _diagnose_confinement(
-            movable, pinned_comp, placements, touches, transp, compartments, protected=gap_pinned)
+            movable, pinned_comp, placements, touches, transp, protected=gap_pinned)
         added_forced = {k: v for k, v in new_forced.items()
                         if forced.get(k) != v and k not in gap_pinned}
         group_keys = {tuple(g) for g in groups}
@@ -741,8 +741,7 @@ def assign_compartments(
         if ok:
             if prune_transports and transports:
                 proposal.added_transports = _usable_transports(
-                    applied, proposal, biomass_reaction, min_growth, conditions,
-                    default_compartment)
+                    applied, proposal, biomass_reaction, conditions)
             proposal.certified = True
             proposal.status = "certified"
             if multi_localize:
@@ -760,7 +759,7 @@ def assign_compartments(
 
         # placement-gap feedback: pin the sole producer of a stranded biomass precursor
         fb = _diagnose_growth_gap(applied, proposal, biomass_reaction, movable_ids,
-                                  pinned_comp, touches, base, compartments)
+                                  touches, base)
         if fb and forced.get(fb[0]) != fb[1]:
             forced[fb[0]] = fb[1]
             gap_pinned.add(fb[0])  # protect from confinement so the two diagnosers cannot oscillate
@@ -822,8 +821,8 @@ def _gapfill(applied, universal, biomass_reaction, min_growth, base=_base_met) -
         return []
 
 
-def _diagnose_growth_gap(applied, proposal, biomass_reaction, movable_ids, pinned_comp,
-                         touches, base, compartments) -> tuple[str, str] | None:
+def _diagnose_growth_gap(applied, proposal, biomass_reaction, movable_ids, touches,
+                         base) -> tuple[str, str] | None:
     """Select a blocked movable reaction that touches a biomass precursor and return its pin.
 
     Returns ``(reaction_id, compartment)``, where ``compartment`` is the compartment of the biomass

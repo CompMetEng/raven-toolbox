@@ -311,7 +311,6 @@ def _sample_chrr(
     thinning: int,
     warmup: int,
     seed: int | None,
-    tol: float,
     fixed_width_tol: float,
 ) -> FluxSamplingResult:
     rng = np.random.default_rng(seed)

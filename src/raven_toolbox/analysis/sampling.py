@@ -212,7 +212,6 @@ def random_sampling(
             thinning=thinning,
             warmup=warmup,
             seed=seed,
-            tol=1e-9,
             fixed_width_tol=fixed_width_tol,
         )
     if chosen in ("random_objective", "objective"):
