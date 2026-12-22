@@ -165,6 +165,7 @@
 * Apply the tolerance of RAVEN in `constrain_reversible_reactions` on every solver and restore that of the model (was: Gurobi only, and it stayed on the model)
 * `contract_model` sorts the clauses of a merged gene rule, as RAVEN does (was: in the order of the duplicates); `merge_compartments` and `replace_metabolite` use it
 * `contract_model` keeps the EC codes of all duplicates (was: of the first one)
+* Count a reaction that only runs backwards in that direction alone in `remove_dead_end_reactions` (was: in both directions, so metabolites that nothing consumes were kept)
 
 ### Gap filling
 

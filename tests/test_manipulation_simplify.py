@@ -74,6 +74,25 @@ def test_dead_end_ignores_bounds_on_its_own_matching_raven():
     assert {"R_in", "R1", "R_locked", "R_out"} == {r.id for r in m.reactions}
 
 
+def test_dead_end_reads_the_direction_of_a_reaction_that_only_runs_backwards():
+    m = cobra.Model("t")
+    m.add_metabolites([cobra.Metabolite(x, compartment="c") for x in ("a", "p")])
+    add_reactions_from_equations(
+        m,
+        [
+            {"id": "R_in", "equation": " --> a"},
+            {"id": "R_out", "equation": "a --> "},
+            # Both reactions run backwards only and produce p, which nothing consumes.
+            {"id": "R1", "equation": "p <=> a", "bounds": (-1000.0, 0.0)},
+            {"id": "R2", "equation": "2 p <=> a", "bounds": (-1000.0, 0.0)},
+        ],
+    )
+    removed_rxns, removed_mets = remove_dead_end_reactions(m)
+    assert sorted(removed_rxns) == ["R1", "R2"]
+    assert removed_mets == ["p"]
+    assert {r.id for r in m.reactions} == {"R_in", "R_out"}
+
+
 # --- contract_model -------------------------------------------
 
 def _two_rxn_model(eq1, b1, eq2, b2, c2=0.0):

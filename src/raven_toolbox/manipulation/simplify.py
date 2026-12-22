@@ -54,24 +54,24 @@ def _prune_orphan_metabolites(model: cobra.Model) -> list[str]:
 def _can_produce_and_consume(met) -> tuple[bool, bool]:
     """Whether the network can both produce and consume ``met``, by direction alone.
 
-    The check is topological, as RAVEN ``deleteInaccessible``: the forward direction of a
-    reaction always counts (whatever its bounds), and its reverse direction
-    counts when the reaction is reversible (``lower_bound < 0``). The check ignores
-    ``upper_bound`` and does not test whether a reaction can carry flux; the bounds-aware
-    test is ``remove_no_flux_reactions`` (RAVEN ``deleteMinMax``, by FVA). A reaction locked at
-    zero flux (``lb == ub == 0``) therefore still counts as a producer or consumer here, as in
-    RAVEN.
+    The check is topological, as RAVEN ``deleteInaccessible``: the reverse direction of a
+    reaction counts when ``lower_bound < 0``, and its forward direction counts unless the
+    reaction only runs backwards (``lower_bound < 0`` and ``upper_bound <= 0``). The check does
+    not test whether a reaction can carry flux; that test is ``remove_no_flux_reactions``
+    (RAVEN ``deleteMinMax``, by FVA). A reaction locked at zero flux (``lb == ub == 0``) counts
+    as if it were open forwards, as in RAVEN.
     """
     produce = consume = False
     for rxn in met.reactions:
         coef = rxn.get_coefficient(met)
-        reversible = rxn.lower_bound < 0
+        backward = rxn.lower_bound < 0
+        forward = not (backward and rxn.upper_bound <= 0)
         if coef > 0:
-            produce = True
-            consume |= reversible
+            produce |= forward
+            consume |= backward
         elif coef < 0:
-            consume = True
-            produce |= reversible
+            consume |= forward
+            produce |= backward
     return produce, consume
 
 
