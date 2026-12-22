@@ -61,7 +61,7 @@ class Options:
     implicit_tol: float = 1e-5
 
     # termination
-    max_time: float = 3600.0
+    max_time: float = 28800.0
     broadcast_interval: float = 0.5  # seconds between the updates that workers send each other
     max_step: float = math.inf
 

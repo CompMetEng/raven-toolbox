@@ -682,7 +682,7 @@ def sample_crhmc(
     n_samples: int = 1000,
     *,
     seed: int | None = None,
-    max_time: float = 3600.0,
+    max_time: float = 28800.0,
     n_workers: int = 1,
     min_flux_width: float = 1e-6,
     flux_bounds=None,
@@ -729,7 +729,7 @@ def sample_crhmc(
         the same samples with the same solver files on the same processor; with several workers the number of draws
         depends on when the workers stop, so the samples vary. They are never the samples of MATLAB.
     max_time : float, optional
-        Longest run time of the sampler in seconds (default 3600). If the effective sample size has not reached
+        Longest run time of the sampler in seconds (default 28800, 8 hours). If the effective sample size has not reached
         ``n_samples`` by then, the draws made so far are returned with a warning.
     n_workers : int, optional
         Number of processes, each with four chains (default 1). The samples come from all chains.
