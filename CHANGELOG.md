@@ -79,10 +79,13 @@
 * Solve a linear program in the HiGHS interface with the interior-point method when the simplex method from scratch takes more than ten iterations per row, and more than 10000 (was: no limit)
 * Start from scratch in the HiGHS interface when both the objective or a coefficient and the bounds or constraints changed since the last solve, when that solve gave no optimum and left no usable basis, or when the interior-point method made it (was: continued from the previous basis, which crashed HiGHS 1.16.1 in the removal of loops from Human-GEM)
 * Use HiGHS as the default solver when Gurobi has only the licence that `pip install gurobipy` includes, which is limited to 2000 variables (was: Gurobi, so a genome-scale model failed with "Model too large for size-limited license")
-* Solve again without presolve in the HiGHS interface when a linear program ends without a verdict, before the interior-point method (was: status `undefined` in a flux variability analysis of ecYeastGEM)
+* Solve again without presolve in the HiGHS interface when a linear program ends without a verdict, or with presolve when the model has it switched off, before the interior-point method (was: status `undefined` in a flux variability analysis of ecYeastGEM)
 * Do not solve a problem without an optimum a second time with presolve on the highs interface (was: twice, by optlang)
 * Solve again in the HiGHS interface when the optimum exceeds the feasibility tolerance in the units of the model, because HiGHS applies the tolerance to the scaled problem (was: the growth of yeast-GEM stayed the same after the deletion of the heme gene YOR278W, with a violation of 8e-8 at a tolerance of 1e-9)
 * Keep the tolerances, the time limit and the presolve setting in a copy of a model on the highs interface (was: the copy was solved at 1e-7, and 1e-6 for integers, while `model.tolerance` gave the value of the original)
+* Keep the options that `solver.problem.set_option` has set in a copy of a model on the highs interface, and in the model after a solve of an infeasible problem (was: the defaults of HiGHS)
+* Keep the status `infeasible` of the simplex method in the HiGHS interface when the interior-point method ends without a verdict (was: `undefined`)
+* Solve models with different numbers of threads in turn on the highs interface (was: status `undefined` for the model with a set number)
 * Copy a model on the highs interface without rewriting its expressions (Human-GEM takes 1.9 s, was: 11.4 s)
 * Solve again in the HiGHS interface when the row values of HiGHS differ from those of the variables by more than the feasibility tolerance (was: fluxes that violated the mass balances by 3e-3 in a flux variability analysis of iJO1366, for which HiGHS reported no violation)
 
@@ -185,7 +188,7 @@
 * Let `sort_model(sort_reaction_order=True)` reverse the reversible reaction of a subsystem with only one (was: only in subsystems with two or more)
 * Keep the gene rule when an empty rule is appended with `change_gene_reaction_rules(..., replace=False)` (was: the rule was removed)
 * Keep a forced export in `set_exchange_bounds(..., close_others=True)` (was: its bound was set to 0)
-* Reverse the sign of the `deltaG` note of a reaction that `sort_model`, `constrain_reversible_reactions` or `prep_init_model` reverses and of the reverse reactions of `convert_to_irreversible`, as RAVEN does (was: the value of the original direction)
+* Reverse the sign of the `deltaG` note of a reaction that `sort_model` or `constrain_reversible_reactions` reverses and of the reverse reactions of `convert_to_irreversible`, as RAVEN does (was: the value of the original direction)
 * Count a flux below 1e-7 as zero by default in `constrain_reversible_reactions` (`eps`, was: 1e-10), so that HiGHS and Gurobi constrain the same reactions of Human-GEM (was: 18 differed)
 * Keep reactions with a trace flux in `remove_no_flux_reactions` and `simplify_model(delete_no_flux=True)`, as RAVEN does: the bounds are widened for the test (was: the reactions of a nutrient with an uptake near the tolerance of the solver were removed)
 

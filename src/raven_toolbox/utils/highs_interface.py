@@ -123,6 +123,7 @@ class Problem:
         self._primal_lost = True  # whether the basis can have lost primal and dual feasibility
         self._dual_lost = True
         self.presolve_auto = True  # presolve only a solve that starts from scratch
+        self.options: set[str] = set()  # names of the options set with set_option
         self.highs.changeObjectiveSense(highspy.ObjSense.kMaximize)
 
     # solution handling --------------------------------------------------------------------------
@@ -133,6 +134,7 @@ class Problem:
             highspy.Highs.resetGlobalScheduler(True)
         if self.highs.setOptionValue(name, value) != highspy.HighsStatus.kOk:
             raise ValueError(f"HiGHS does not accept {name} = {value}")
+        self.options.add(name)
 
     def forget_solves(self):
         """Move the problem to a new HiGHS object, so that the next solve starts from scratch.
@@ -172,7 +174,11 @@ class Problem:
         variables violated the constraints by 3e-3.
         """
         h = self.highs
-        h.run()
+        if h.run() == highspy.HighsStatus.kError and h.getOptionValue("threads")[1]:
+            # HiGHS refuses a thread count that differs from that of the scheduler, which all
+            # models share
+            highspy.Highs.resetGlobalScheduler(True)
+            h.run()
         status = _status_of(h.getModelStatus())
         if status == interface.OPTIMAL and not self._integer:
             tolerance = h.getOptionValue("primal_feasibility_tolerance")[1]
@@ -201,13 +207,12 @@ class Problem:
         return float((difference - 1e-12 * np.bincount(rows, np.abs(terms), n)).max())
 
     def _run_from_scratch(self, presolve):
-        """Run HiGHS without a basis; ``presolve`` None keeps the setting."""
+        """Run HiGHS without a basis and with a value for its option ``presolve``."""
         h = self.highs
         h.clearSolver()
         h.setOptionValue("simplex_iteration_limit", _iteration_limit(h.getNumRow(), False))
         h.setOptionValue("simplex_strategy", _CHOOSE_SIMPLEX)
-        if presolve:
-            h.setOptionValue("presolve", presolve)
+        h.setOptionValue("presolve", presolve)
         return self._run()
 
     def optimize(self):
@@ -233,7 +238,9 @@ class Problem:
         status = self._run()
         # Solve again from scratch, and then without presolve: on an enzyme-constrained model
         # (ecYeastGEM), a presolved solve can end without a verdict where one without presolve does not.
-        presolves = ["choose", "off"] if self.presolve_auto else [None]
+        # A model that sets presolve starts with that setting.
+        setting = h.getOptionValue("presolve")[1]
+        presolves = ["choose", "off"] if self.presolve_auto else [setting, "choose" if setting == "off" else "off"]
         imprecise = [] if continued or status != _IMPRECISE else presolves[:1]
         # the primal simplex can also end as infeasible
         failed = _NO_VERDICT | {interface.INFEASIBLE} if only_cost_changed else _NO_VERDICT
@@ -248,13 +255,19 @@ class Problem:
             interface.INFEASIBLE, interface.UNDEFINED, interface.ITERATION_LIMIT)
         if second_opinion:
             # a second opinion from the interior-point method, which does not depend on the basis
+            simplex, solver = status, h.getOptionValue("solver")[1]
             h.setOptionValue("solver", "ipm")
             try:
                 status = self._run()
             finally:
-                h.setOptionValue("solver", "choose")
-            if status in (interface.UNDEFINED, interface.ITERATION_LIMIT) and imprecise:
-                status = self._run_from_scratch(imprecise[0])
+                h.setOptionValue("solver", solver)
+            if status in (interface.UNDEFINED, interface.ITERATION_LIMIT):
+                if simplex == interface.INFEASIBLE:
+                    status = simplex
+                elif imprecise:
+                    status = self._run_from_scratch(imprecise[0])
+        if not self.presolve_auto:
+            h.setOptionValue("presolve", setting)
         if status == _IMPRECISE:
             status = interface.OPTIMAL  # no solve gave a more precise one
         self._status = status
@@ -270,7 +283,7 @@ class Problem:
             self._objective_value = self._offset if status == interface.OPTIMAL else float("nan")
             return status
         feasible = status == interface.OPTIMAL or (
-            h.getInfo().primal_solution_status == highspy.kSolutionStatusFeasible
+            status != interface.INFEASIBLE and h.getInfo().primal_solution_status == highspy.kSolutionStatusFeasible
         )
         if not feasible:
             # cobra reads the values of every solve, also one without an optimum
@@ -824,6 +837,7 @@ class Model(interface.Model):
             "objective": (self.objective.name, self.problem._objective, self.problem._offset, self.objective.direction),
             "configuration": {"verbosity": config.verbosity, "timeout": config.timeout, "presolve": config.presolve,
                               "tolerances": config.tolerances.to_dict()},
+            "options": {name: self.problem.highs.getOptionValue(name)[1] for name in self.problem.options},
         }
 
     def __setstate__(self, state):
@@ -845,6 +859,8 @@ class Model(interface.Model):
         self.problem.update_objective(coefficients)
         self.problem.set_offset(offset)
         self.configuration = Configuration(problem=self, **state["configuration"])
+        for name, value in state["options"].items():
+            self.problem.set_option(name, value)
 
     # variables --------------------------------------------------------------------------------------
 

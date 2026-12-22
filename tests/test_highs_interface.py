@@ -515,3 +515,65 @@ def test_the_check_of_the_optimum_follows_changes_of_the_model(change):
         model.reactions.PFK.bounds = (0, 5)
     model.slim_optimize()
     assert model.solver.problem._residual() < 1e-9
+
+
+def _statuses(monkeypatch, *statuses):
+    """Let the runs of HiGHS end with ``statuses``; return the settings of the runs."""
+    runs, left = [], list(statuses)
+
+    def run(problem):
+        runs.append(tuple(problem.highs.getOptionValue(o)[1] for o in ("solver", "presolve")))
+        problem.highs.run()
+        return left.pop(0)
+
+    monkeypatch.setattr(highs_interface.Problem, "_run", run)
+    return runs
+
+
+@pytest.mark.parametrize("second", ["undefined", "iteration_limit"])
+def test_an_infeasible_verdict_stays_when_the_interior_point_method_gives_none(monkeypatch, second):
+    model = textbook("highs")
+    model.reactions.ATPM.bounds = (1000, 1000)
+    runs = _statuses(monkeypatch, "infeasible", second)
+    assert model.solver.optimize() == "infeasible"
+    assert [solver for solver, _ in runs] == ["choose", "ipm"]
+    assert all(value != value for value in model.solver.primal_values.values())
+
+
+@pytest.mark.parametrize("presolve, others", [(False, "choose"), (True, "off")])
+def test_a_solve_without_a_verdict_is_repeated_with_the_other_presolve_setting(monkeypatch, presolve, others):
+    model = textbook("highs")
+    model.solver.configuration.presolve = presolve
+    setting = "on" if presolve else "off"
+    runs = _statuses(monkeypatch, "undefined", "optimal")
+    assert model.slim_optimize() == pytest.approx(0.8739215069684303)
+    assert runs == [("choose", setting), ("choose", others)]
+    assert model.solver.problem.highs.getOptionValue("presolve")[1] == setting
+
+
+def test_a_solve_keeps_the_solver_option():
+    model = textbook("highs")
+    model.solver.problem.set_option("solver", "simplex")
+    model.reactions.ATPM.bounds = (1000, 1000)
+    assert model.solver.optimize() == "infeasible"
+    assert model.solver.problem.highs.getOptionValue("solver")[1] == "simplex"
+
+
+@pytest.mark.parametrize("how", [copy.deepcopy, lambda m: pickle.loads(pickle.dumps(m)), lambda m: m.copy()])
+def test_a_copy_has_the_options_of_highs(how):
+    model = textbook("highs")
+    problem = model.solver.problem
+    problem.set_option("mip_rel_gap", 0.1)
+    problem.set_option("time_limit", 50.0)
+    model.solver.configuration.timeout = 100
+    twin = how(model).solver.problem
+    assert twin.highs.getOptionValue("mip_rel_gap")[1] == 0.1
+    assert twin.highs.getOptionValue("time_limit")[1] == 100
+
+
+def test_models_with_different_numbers_of_threads_are_solved_in_turn():
+    one, two = textbook("highs"), textbook("highs")
+    one.solver.problem.set_option("threads", 1)
+    for model in (two, one, two, one):
+        model.reactions.PFK.bounds = (0, 1000)  # HiGHS starts from scratch
+        assert model.slim_optimize() == pytest.approx(0.8739215069684303)
