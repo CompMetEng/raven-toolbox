@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from textwrap import dedent
 
-import pandas as pd
 import pytest
 
 from raven_toolbox.init import (
@@ -132,22 +131,24 @@ def test_hpa_level_none_scores_minus_eight(tmp_path):
     assert hpa_gene_scores(parse_hpa(p), "liver") == {"ENSG9": -8.0}
 
 
-def test_hpa_gene_scores_refuses_a_level_missing_from_the_table(tmp_path):
-    """Any level in the data that the table lacks raises, also when the scored tissue does not use it."""
+def test_hpa_gene_scores_leaves_out_levels_missing_from_the_table(tmp_path):
+    """HPA files contain levels such as N/A and Not representative. As in RAVEN scoreModel."""
     p = tmp_path / "hpa_mixed.tsv"
     p.write_text("Gene\tGene name\tTissue\tCell type\tLevel\tReliability\n"
                  "G1\tA\tliver\thepatocytes\tHigh\tApproved\n"
-                 "G3\tC\tkidney\ttubules\tMixed\tUncertain\n")
-    with pytest.raises(ValueError, match="Mixed"):
+                 "G2\tB\tliver\thepatocytes\tN/A\tUncertain\n"
+                 "G1\tA\tliver\tbile duct cells\tNot representative\tUncertain\n"
+                 "G3\tC\tkidney\ttubules\tAscending\tUncertain\n")
+    with pytest.warns(UserWarning, match="2 rows of tissue 'liver'.*N/A, Not representative"):
+        assert hpa_gene_scores(parse_hpa(p), "liver", multiple_celltype="average") == {"G1": 20.0}
+
+
+def test_hpa_gene_scores_refuses_data_without_any_level_of_the_table(tmp_path):
+    p = tmp_path / "hpa_levels.tsv"
+    p.write_text("Gene\tGene name\tTissue\tCell type\tLevel\tReliability\n"
+                 "G1\tA\tliver\thepatocytes\t3\tApproved\n")
+    with pytest.raises(ValueError, match="None of the expression levels has a score: 3"):
         hpa_gene_scores(parse_hpa(p), "liver")
-
-
-def test_a_blank_level_is_named_in_the_error_message():
-    from raven_toolbox.init.hpa import check_levels
-
-    df = pd.DataFrame({"level": ["High", "", "Mixed"]})
-    with pytest.raises(ValueError, match="<blank>, Mixed"):
-        check_levels(df, {"HIGH": 20.0})
 
 
 def test_hpa_gene_scores_unknown_celltype_returns_empty(hpa_tsv):
@@ -171,8 +172,8 @@ def test_hpa_gene_scores_compare_level_names_case_insensitively(tmp_path):
     hpa = parse_hpa(p)
     assert hpa_gene_scores(hpa, "liver") == {"G1": 20.0, "G2": -8.0}
     assert hpa_gene_scores(hpa, "liver", level_scores={"STRONG": 1.0, "not detected": 2.0}) == {"G1": 1.0, "G2": 2.0}
-    with pytest.raises(ValueError, match="NOT DETECTED"):
-        hpa_gene_scores(hpa, "liver", level_scores={"STRONG": 1.0})
+    with pytest.warns(UserWarning, match="NOT DETECTED"):
+        assert hpa_gene_scores(hpa, "liver", level_scores={"STRONG": 1.0}) == {"G1": 1.0}
 
 
 def test_hpa_gene_scores_use_the_first_of_level_names_that_differ_in_case(hpa_tsv):

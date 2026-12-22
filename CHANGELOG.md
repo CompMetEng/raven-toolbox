@@ -49,8 +49,8 @@
 * Recognise currency metabolites named with their compartment, as `ATP [cytoplasm]`, in `trace_flux_path`
 * Draw a random objective again in `random_sampling(..., method="random_objective")` when it is unbounded (was: `OptimizationError`, so `replace_max_bound=True` failed on a model with a loop), and accept models with infinite bounds or an unbounded objective
 * Raise `SamplingError` for infinite bounds in `random_sampling` with `"achr"` and `"chrr"`, as with `"crhmc"` (was: `TypeError` or `OptimizationError`)
-* * Give a p-value of 0 the Z-score of the smallest double in `reporter_metabolites`, 37.5 (was: 15, below the Z-score of a p-value of 1e-60)
-* * Leave out reactions in `fseof` whose flux changes by less than 1e-5 of its maximum (was: a constant flux was reported as a target because of the tolerance of the pFBA)
+* Give a p-value of 0 the Z-score of the smallest double in `reporter_metabolites`, 37.5 (was: 15, below the Z-score of a p-value of 1e-60)
+* Leave out reactions in `fseof` whose flux changes by less than 1e-5 of its maximum (was: a constant flux was reported as a target because of the tolerance of the pFBA)
 
 ### Solvers
 
@@ -228,6 +228,7 @@
 * Count a gene that a rule names twice once in `score_reactions_from_genes` and `remove_low_score_genes`
 * Merge the metabolites of a linear pathway in the order of the model in `merge_linear`, as RAVEN does (was: in the order in which the reactions name them, so another reaction of a group could remain; on yeast-GEM the result equals that of RAVEN)
 * Keep the objective in `merge_linear`: a merged reaction has the summed coefficients of its reactions (was: no objective)
+* Leave out rows with a level that has no score in `hpa_gene_scores` with a warning, for example `N/A` and `Not representative` in HPA files, as RAVEN does (was: `ValueError`, also for a level of another tissue)
 
 ## 3.0.0b3 (2026-11-22)
 

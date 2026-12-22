@@ -83,10 +83,9 @@ def test_one_tissue_needs_a_threshold():
     assert score_for_init(_model(), None, t, "liver")[1]["G1"] == 0.0
 
 
-def test_unknown_hpa_level_in_another_tissue_is_an_error():
+def test_unknown_hpa_level_in_another_tissue_is_ignored():
     rows = [["G1", "g1", "liver", "", "High", ""], ["G1", "g1", "kidney", "", "Mixed", ""]]
-    with pytest.raises(ValueError):
-        score_for_init(_model(), _hpa(rows), None, "liver")
+    assert score_for_init(_model(), _hpa(rows), None, "liver")[1]["G1"] == 20.0
 
 
 def test_hpa_levels_that_differ_in_case_use_the_first_table_entry():
@@ -96,7 +95,7 @@ def test_hpa_levels_that_differ_in_case_use_the_first_table_entry():
     assert scores["G1"] == 1.0
 
 
-def test_unknown_hpa_level_is_an_error():
+def test_hpa_data_without_a_known_level_is_an_error():
     with pytest.raises(ValueError):
         score_for_init(_model(), _hpa([["G1", "g1", "liver", "", "Mixed", ""]]), None, "liver")
 

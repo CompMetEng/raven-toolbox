@@ -160,19 +160,6 @@ def level_score_table(level_scores: Mapping[str, float]) -> dict[str, float]:
     return table
 
 
-def check_levels(df: pd.DataFrame, table: Mapping[str, float]) -> None:
-    """Raise :class:`ValueError` for a level in ``df`` that the upper-cased ``table`` lacks.
-
-    All rows count, whichever tissue is scored, as RAVEN's ``scoreModel`` checks every level of
-    ``hpaData.levels``.
-    """
-    unknown = sorted({str(level) or "<blank>" for level in df["level"]
-                      if str(level).upper() not in table})
-    if unknown:
-        raise ValueError("There are expression level categories that do not match the level scores: "
-                         + ", ".join(unknown))
-
-
 def hpa_gene_scores(
     hpa: HPAData,
     tissue: str,
@@ -188,8 +175,9 @@ def hpa_gene_scores(
     are compared case-insensitively, and when the table has several names that differ only in
     case, the first one is used. Genes absent from the tissue are omitted from the output;
     :func:`score_reactions_from_genes` then assigns ``no_gene_score`` to a reaction whose genes
-    are all absent. A level that occurs anywhere in ``hpa`` and is not in the score table raises
-    :class:`ValueError`, whichever tissue is scored. A tissue or cell type that ``hpa`` does not
+    are all absent. Rows with a level that is not in the score table (HPA files contain, for
+    example, ``N/A`` and ``Not representative``) are left out with a warning; when no level of
+    ``hpa`` is in the table, :class:`ValueError` is raised. A tissue or cell type that ``hpa`` does not
     contain gives an empty result. RAVEN raises only when neither the HPA nor the RNA data
     contain it; that check needs both data sets and is not made here.
 
@@ -215,12 +203,20 @@ def hpa_gene_scores(
     if agg is None:
         raise ValueError(f"multiple_celltype must be 'max' or 'average'; got {multiple_celltype!r}")
     scores_table = level_score_table(level_scores or HPA_LEVEL_SCORES)
-    check_levels(hpa.df, scores_table)
+    scores = hpa.df["level"].astype(str).str.upper().map(scores_table).astype(float)
+    if len(scores) and scores.isna().all():
+        raise ValueError("None of the expression levels has a score: "
+                         + ", ".join(sorted(set(hpa.df["level"].astype(str)))))
 
-    sub = hpa.df.loc[hpa.df["tissue"].astype(str).str.upper() == tissue.upper()].copy()
+    selected = hpa.df["tissue"].astype(str).str.upper() == tissue.upper()
     if celltype:
-        sub = sub.loc[sub["celltype"].astype(str).str.upper() == celltype.upper()]
-    sub["score"] = sub["level"].map(lambda level: scores_table[str(level).upper()]).astype(float)
+        selected &= hpa.df["celltype"].astype(str).str.upper() == celltype.upper()
+    sub = hpa.df.loc[selected].assign(score=scores[selected])
+    left_out = sub.loc[sub["score"].isna(), "level"].astype(str)
+    if len(left_out):
+        warnings.warn(f"{len(left_out)} rows of tissue {tissue!r} have an expression level without a "
+                      f"score and are left out: {', '.join(sorted(set(left_out)))}", stacklevel=2)
+        sub = sub.dropna(subset=["score"])
     if sub.empty:
         return {}
     return sub.groupby("gene_id")["score"].agg(agg).to_dict()
