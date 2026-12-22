@@ -239,6 +239,11 @@
 * Keep the metabolites that the tasks use in the model of `ftinit`, as RAVEN does, so that `check_tasks` finds them (was: removed when no reaction was left)
 * Raise `ValueError` in `prep_init_model` for an external compartment that is not in the model, as RAVEN does (was: no reaction was classified as import or extracellular)
 
+### Comparison
+
+* Compare gene rules by logic in `diff_models`: `a or (a and b)` equals `a` (was: reported as a difference)
+* Show coefficients with 15 digits in `diff_models` (was: 6, so a small difference was shown as `A=1 B=1`)
+
 ## 3.0.0b3 (2026-11-22)
 
 Third beta toward 3.0, with the `experiments` package, scipy solver support and a closer match of `export_for_git`, `get_model_from_homology` and `contract_model` to RAVEN. Changes are relative to 3.0.0b2.
