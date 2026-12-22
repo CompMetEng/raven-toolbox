@@ -48,3 +48,9 @@ def test_batch(model):
 def test_unknown_reaction_errors(model):
     with pytest.raises(ValueError, match="not found"):
         change_gene_reaction_rules(model, {"NOPE": "G1"})
+
+
+@pytest.mark.parametrize("rule", ["", " "])
+def test_appending_an_empty_rule_keeps_the_rule(model, rule):
+    change_gene_reaction_rules(model, {"R1": rule}, replace=False)
+    assert model.reactions.R1.gene_reaction_rule == "G1"

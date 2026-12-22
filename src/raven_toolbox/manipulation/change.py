@@ -127,6 +127,8 @@ def change_gene_reaction_rules(
 
         if replace or not rxn.gene_reaction_rule:
             new_rule = rule
+        elif not rule.strip():
+            new_rule = rxn.gene_reaction_rule
         else:
             new_rule = f"({rxn.gene_reaction_rule}) or ({rule})"
 
