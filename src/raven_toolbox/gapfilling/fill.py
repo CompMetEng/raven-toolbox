@@ -98,12 +98,14 @@ def carrying_flux(
     Every solution shows the flux of all reactions, so a reaction is maximised and minimised only
     when no earlier solution has a flux in it, as in RAVEN's ``haveFlux``. See :func:`_flux_space`
     for the bounds. The flux space is not empty, so a problem that the solver calls infeasible is
-    solved once more from a feasible solution; the same verdict then shows no flux.
+    solved once more from a feasible solution. After the same verdict the reaction counts as one
+    without a flux, unless another solution has a flux in it, and a warning gives the number.
     """
     if not reaction_ids:
         return set()
     # reactions without a flux so far, with the names of their forward and reverse variables
     open_ids = {r.id: (r.id, r.reverse_id) for r in map(model.reactions.get_by_id, reaction_ids)}
+    undecided: list[dict] = []
     with _flux_space(model, net_production) as m:
         def solve(objective: dict, direction: str) -> None:
             m.solver.objective.set_linear_coefficients(objective)
@@ -115,6 +117,7 @@ def carrying_flux(
                 m.solver.objective.set_linear_coefficients(objective)
                 m.slim_optimize()
                 if m.solver.status == "infeasible":
+                    undecided.append(objective)
                     return
             assert_optimal(m)
             values = m.solver.primal_values
@@ -135,6 +138,11 @@ def carrying_flux(
                 if rid in open_ids and reachable > threshold:
                     solve(coefficients(rid, 1.0), direction)
                     m.solver.objective.set_linear_coefficients(coefficients(rid, 0.0))
+    if undecided and open_ids:
+        warnings.warn(
+            f"The solver called {len(undecided)} problem(s) infeasible although the model has a solution, "
+            "so some reactions can be reported as blocked that are not. Another solver can avoid this.",
+            stacklevel=2)
     return set(reaction_ids) - open_ids.keys()
 
 

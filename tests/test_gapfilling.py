@@ -1,4 +1,6 @@
 """Tests for connectivity gap-filling (gapfilling/fill.py, Phase 4b)."""
+import warnings
+
 import cobra
 import pytest
 
@@ -316,5 +318,8 @@ def test_carrying_flux_continues_after_a_wrong_infeasible_verdict(monkeypatch, w
     monkeypatch.setattr(cobra.Model, "slim_optimize", counted)
     monkeypatch.setattr(type(m.solver), "status", property(
         lambda solver: "infeasible" if len(solves) in wrong else status.fget(solver)))
-    assert len(carrying_flux(m, ["S", "R1", "R2"], threshold=1e-6)) == n_found
+    with warnings.catch_warnings(record=True) as shown:
+        warnings.simplefilter("always")
+        assert len(carrying_flux(m, ["S", "R1", "R2"], threshold=1e-6)) == n_found
+    assert [str(w.message)[:30] for w in shown] == ["The solver called 1 problem(s)"] * (n_found == 2)
     assert len(solves) == 6
