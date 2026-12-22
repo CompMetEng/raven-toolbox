@@ -26,6 +26,9 @@
 * Name new metabolites `m_0001`, `m_0002`, ... in `add_reactions_from_equations`, `change_reaction_equations`, `add_reactions_from_model` and `add_transport_reactions`, as RAVEN does (was: `m1`, `m2`)
 * Raise `ValueError` in `get_model_from_homology` for a template of which less than 5 % of the genes are in its hits, as in RAVEN (was: a warning and an empty draft)
 * Raise `ValueError` in `get_model_from_homology` for a template that `preferred_order` leaves out (was: the template contributed nothing) and for two templates with the same id (was: the first was ignored)
+* Name the metabolites that `apply_assignment` and `relocate_reactions` add `<base id>_<compartment>` (was: `<id>__<compartment>`, for example `A_c__m`) and the transports `tr_<key>_<compartment>` (was: `tr_<number>_<compartment>`)
+* Count a transport in `predict_localization` for a metabolite that the placement uses in several compartments (was: for every metabolite outside the default compartment, so a pathway with evidence for one compartment was moved to the default compartment)
+* Assign a gene in `predict_localization` only to compartments with one of its reactions (was: the score of a compartment counted without a reaction there)
 
 ### Analysis
 
@@ -163,6 +166,18 @@
 ### Localization
 
 * Maximise the growth in `assign_compartments` and `relocate_reactions` for a model whose objective is minimised (was: minimised)
+* Solve the MILPs of `predict_localization` and `assign_compartments` with `solve_milp`, on every solver interface (was: `ValueError` on scipy; `mip_gap` was used by Gurobi only; a time limit below 1 s became 0)
+* New: argument `base_metabolite` in `predict_localization` and `apply_localization` for models with a different metabolite id per compartment
+* Add the transports of a pathway that `predict_localization` splits (was: not added when the metabolite was already in the other compartment)
+* Keep a reaction in its compartment in `predict_localization` when another placement has the same score
+* Accept a numpy number as `transport_cost` in `predict_localization` (was: `AttributeError`)
+* Copy annotation, notes and subsystem to the metabolites and reactions that `apply_assignment` adds
+* Skip a transport reaction in `relocate_reactions`, with a warning (was: turned into a source of the metabolite)
+* Add no transport in `relocate_reactions` for a metabolite that a reaction of the model transports
+* Match the gap-filling candidates of `assign_compartments` to the model by `base_metabolite` (was: by metabolite id)
+* Keep the first of several rows with one gene id in `LocalizationScores`, with a warning, as in RAVEN (was: `ValueError` in `predict_localization`)
+* Read numeric gene ids as text in `load_deeploc` and `load_mulocdeep` (was: numbers that match no gene of the model)
+* Keep the raw confidence and join columns that get the same name in `LocalizationScores.with_compartments`
 
 ### Tasks
 

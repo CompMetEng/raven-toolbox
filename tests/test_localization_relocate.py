@@ -6,6 +6,7 @@ old one removed, gene-linked reactions co-moved (but isozyme-shared ones left), 
 about, and the materialised model re-certified for growth.
 """
 import cobra
+import pytest
 
 from raven_toolbox.localization import (
     AssignmentProposal,
@@ -157,3 +158,32 @@ def test_summary_is_readable_ascii():
     s = res.summary()
     assert s.isascii()
     assert "r2" in s and "->" in s
+
+
+def _model_with_transport():
+    model = cobra.Model("t")
+    mets = {m: cobra.Metabolite(m, name=m[0], compartment=m[-1]) for m in ("A_c", "A_m", "B_c", "B_m")}
+    for rid, stoich, bounds in (
+        ("EX_A", {"A_c": -1}, (-10, 1000)), ("T", {"A_c": -1, "A_m": 1}, (0, 1000)),
+        ("R", {"A_m": -1, "B_m": 1}, (0, 1000)), ("R2", {"A_c": -1, "B_c": 1}, (0, 1000)),
+        ("BIO", {"B_m": -1}, (0, 1000)),
+    ):
+        rxn = cobra.Reaction(rid, lower_bound=bounds[0], upper_bound=bounds[1])
+        rxn.add_metabolites({mets[m]: c for m, c in stoich.items()})
+        model.add_reactions([rxn])
+    model.objective = "BIO"
+    return model
+
+
+def test_relocate_skips_a_transport_reaction():
+    """Moving A[c] -> A[m] to m would leave a source of A[m]."""
+    model = _model_with_transport()
+    result = relocate_reactions(model, AssignmentProposal(), {"T": "m"})
+    assert result.moved == {}
+    assert result.warnings == ["T: transport between compartments; skipped"]
+    assert result.growth_after == pytest.approx(10)
+
+
+def test_relocate_adds_no_transport_next_to_one_of_the_model():
+    result = relocate_reactions(_model_with_transport(), AssignmentProposal(), {"R2": "m"})
+    assert ("A", "m") not in result.transports_added

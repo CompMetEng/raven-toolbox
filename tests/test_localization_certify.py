@@ -584,3 +584,35 @@ def test_two_metabolites_with_one_key_in_a_compartment_raise():
     scores = LocalizationScores(pd.DataFrame({"c": [0.1], "m": [0.9]}, index=["g1"]))
     with pytest.raises(ValueError, match="same key"):
         assign_compartments(m, scores, ["R"], biomass_reaction="R")
+
+
+def test_apply_assignment_adds_to_its_own_result():
+    """The ids of added metabolites and transports are those that a later call recognises."""
+    model = cobra.Model("m")
+    a, b = (cobra.Metabolite(f"{x}_c", name=x, compartment="c") for x in "AB")
+    a.annotation = {"chebi": "CHEBI:1"}
+    rxn = cobra.Reaction("R1", lower_bound=0, upper_bound=1000)
+    rxn.add_metabolites({a: -1, b: 1})
+    rxn.annotation, rxn.subsystem = {"ec-code": "1.1.1.1"}, "S"
+    model.add_reactions([rxn])
+
+    first = apply_assignment(model, AssignmentProposal(
+        placements={"R1": ["c", "m"]}, added_transports=[("A", "m")]))
+    second = apply_assignment(first, AssignmentProposal(added_transports=[("A", "m"), ("B", "m")]))
+    assert {r.id: r.reaction for r in second.reactions} == {
+        "R1": "A_c --> B_c", "R1_m": "A_m --> B_m", "tr_A_m": "A_c <=> A_m", "tr_B_m": "B_c <=> B_m"}
+    assert second.metabolites.A_m.annotation == {"chebi": "CHEBI:1"}
+    assert second.reactions.R1_m.annotation == {"ec-code": "1.1.1.1"}
+    assert second.reactions.R1_m.subsystem == "S"
+
+
+def test_apply_assignment_with_names_as_keys():
+    """A key with a space gives a transport id that the solver interfaces accept."""
+    model = cobra.Model("m")
+    a = cobra.Metabolite("s_1", name="fatty acid", compartment="c")
+    rxn = cobra.Reaction("R1")
+    rxn.add_metabolites({a: -1})
+    model.add_reactions([rxn])
+    out = apply_assignment(model, AssignmentProposal(added_transports=[("fatty acid", "m")]),
+                           base_metabolite=lambda m: m.name)
+    assert out.reactions.tr_fatty_acid_m.reaction == "s_1 <=> s_1_m"
