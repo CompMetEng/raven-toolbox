@@ -97,3 +97,16 @@ def test_an_unknown_metabolite_is_refused_by_default(model):
     with pytest.raises(ValueError, match="misspelt_c"):
         change_reaction_equations(model, {"R1": "a_c --> misspelt_c"}, compartment="c")
     assert "misspelt_c" not in model.metabolites
+
+
+def test_an_invalid_equation_leaves_every_reaction_unchanged(model):
+    before = {r.id: r.reaction for r in model.reactions}
+    first = model.reactions[0].id
+    metabolite = model.metabolites[0].id
+    n_mets = len(model.metabolites)
+    with pytest.raises(ValueError):
+        change_reaction_equations(
+            model, {first: f"{metabolite} --> new_c", "no_such_reaction": f"{metabolite} --> "},
+            compartment="c", allow_new_mets=True)
+    assert {r.id: r.reaction for r in model.reactions} == before
+    assert len(model.metabolites) == n_mets

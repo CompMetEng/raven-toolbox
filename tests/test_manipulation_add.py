@@ -356,6 +356,28 @@ def test_a_rejected_specification_leaves_the_model_unchanged(model, bad):
     assert len(model.metabolites) == 4
 
 
+@pytest.mark.parametrize("bad", [
+    {"id": "R2", "equation": "atp_c --> 2"},
+    {"id": "R2", "equation": "atp_c --> adp_c", "bounds": (5, 1)},
+])
+def test_an_error_after_a_new_metabolite_leaves_the_model_unchanged(model, bad):
+    specs = [{"id": "R1", "equation": "atp_c --> other_c"}, bad]
+    with pytest.raises(ValueError):
+        add_reactions_from_equations(model, specs, compartment="c", allow_new_mets=True)
+    assert len(model.reactions) == 0
+    assert "other_c" not in model.metabolites
+
+
+def test_a_new_metabolite_is_shared_by_the_equations_of_one_call(model):
+    specs = [{"id": "R1", "equation": "ATP --> 2 NEW"}, {"id": "R2", "equation": "NEW --> AMP"}]
+    r1, r2 = add_reactions_from_equations(
+        model, specs, mets_by="name", compartment="c", allow_new_mets=True)
+    new = [m for m in model.metabolites if m.name == "NEW"]
+    assert len(new) == 1
+    assert r1.metabolites[new[0]] == 2
+    assert r2.metabolites[new[0]] == -1
+
+
 def test_generated_metabolite_ids_continue_the_numbers_of_the_model(model):
     model.add_metabolites([cobra.Metabolite("m_0041", name="Z", compartment="c")])
     add_reactions_from_equations(model, [{"id": "R1", "equation": "ATP --> AMP + IMP"}],

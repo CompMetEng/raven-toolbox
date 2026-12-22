@@ -146,7 +146,8 @@
 * Keep reaction annotations and gene names in `merge_compartments` and `copy_to_compartment`
 * Match the metabolites of a model only with those of the models before it in `merge_models`, as RAVEN does (was: also with each other)
 * Keep the solver of the first model in `merge_models`
-* Leave the model unchanged when a specification of `add_reactions_from_equations` is invalid
+* Leave the model unchanged when a specification of `add_reactions_from_equations` is invalid (was: the metabolites and reactions of the specifications before it were added)
+* Leave the model unchanged when an equation of `change_reaction_equations` is invalid (was: the reactions before it were changed)
 * Sum the coefficients of metabolites with one name and compartment in `add_reactions_from_model` and `merge_models` (was: the last one)
 * Identify metabolites without a name by their id where metabolites are matched by name (was: all of them were the same metabolite)
 * Continue the transport ids of the model with the same number of digits in `add_transport_reactions`

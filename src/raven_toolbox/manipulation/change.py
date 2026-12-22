@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 import cobra
-from cobra import Reaction
+from cobra import Metabolite, Reaction
 
 from raven_toolbox.manipulation.add import _stoichiometry
 from raven_toolbox.utils.gpr import set_gene_rule
@@ -60,7 +60,9 @@ def change_reaction_equations(
     if mets_by not in ("id", "name"):
         raise ValueError(f"mets_by must be 'id' or 'name', got {mets_by!r}")
 
-    changed: list[Reaction] = []
+    # The model is changed after every equation is read, so that an error leaves it unchanged.
+    pending: list[tuple[Reaction, dict[Metabolite, float]]] = []
+    new_mets: dict[str, Metabolite] = {}
     met_index = name_compartment_index(model)
     new_ids = id_sequence((m.id for m in model.metabolites), new_met_prefix)
     for rxn_id, equation in equations.items():
@@ -76,13 +78,16 @@ def change_reaction_equations(
             allow_new_mets=allow_new_mets,
             new_ids=new_ids,
             met_index=met_index,
+            new_mets=new_mets,
         )
+        pending.append((rxn, coeffs))
 
+    model.add_metabolites(list(new_mets.values()))
+    for rxn, coeffs in pending:
         rxn.subtract_metabolites(dict(rxn.metabolites), combine=True)
         rxn.add_metabolites(coeffs)
-        changed.append(rxn)
 
-    return changed
+    return [rxn for rxn, _coeffs in pending]
 
 
 def change_gene_reaction_rules(

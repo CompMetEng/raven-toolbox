@@ -94,6 +94,7 @@ def _try_existing(
     mets_by: str,
     compartment: str | None,
     met_index: dict[tuple[str, str | None], Metabolite],
+    new_mets: dict[str, Metabolite],
 ) -> Metabolite | None:
     """Look up ``token`` as an existing metabolite (no creation, no side effects).
 
@@ -104,7 +105,9 @@ def _try_existing(
     """
     name, comp = parse_name_comp(token)
     if mets_by == "id" and comp is None:
-        return model.metabolites.get_by_id(token) if token in model.metabolites else None
+        if token in model.metabolites:
+            return model.metabolites.get_by_id(token)
+        return new_mets.get(token)
     target_comp = comp if comp is not None else compartment
     if target_comp is None:
         return None
@@ -120,16 +123,20 @@ def _resolve_metabolite(
     allow_new_mets: bool,
     new_ids: Iterator[str],
     met_index: dict[tuple[str, str | None], Metabolite],
+    new_mets: dict[str, Metabolite],
 ) -> Metabolite:
     """Resolve an equation token to an existing or newly created Metabolite.
 
-    ``met_index`` is updated with the metabolites created, so that later tokens find them."""
+    A metabolite created is added to ``new_mets`` and ``met_index``, where later tokens find it.
+    The caller adds ``new_mets`` to the model."""
     name, comp = parse_name_comp(token)
 
     if mets_by == "id" and comp is None:
         # token is a metabolite ID
         if token in model.metabolites:
             return model.metabolites.get_by_id(token)
+        if token in new_mets:
+            return new_mets[token]
         if not allow_new_mets:
             raise ValueError(
                 f"Unknown metabolite ID {token!r}; pass allow_new_mets=True to create it."
@@ -138,12 +145,12 @@ def _resolve_metabolite(
             raise ValueError(
                 f"Cannot create metabolite {token!r}: no compartment given."
             )
-        _warn_unknown_compartment(model, compartment, token)
+        _warn_unknown_compartment(model, compartment, token, new_mets)
         # name defaults to the id, matching RAVEN's addRxns --- an unnamed
         # metabolite is invisible to anything that keys on name (merge_compartments,
         # add_reactions_from_model, mergeCompartments on the MATLAB side).
         met = Metabolite(token, name=token, compartment=compartment)
-        model.add_metabolites([met])
+        new_mets[met.id] = met
         met_index.setdefault(name_compartment(met), met)
         return met
 
@@ -165,15 +172,17 @@ def _resolve_metabolite(
             f"No metabolite named {name!r} in compartment {target_comp!r}; "
             "pass allow_new_mets=True to create it."
         )
-    _warn_unknown_compartment(model, target_comp, name)
-    new_id = next(i for i in new_ids if i not in model.metabolites)
+    _warn_unknown_compartment(model, target_comp, name, new_mets)
+    new_id = next(i for i in new_ids if i not in model.metabolites and i not in new_mets)
     met = Metabolite(new_id, name=name, compartment=target_comp)
-    model.add_metabolites([met])
+    new_mets[met.id] = met
     met_index.setdefault(name_compartment(met), met)
     return met
 
 
-def _warn_unknown_compartment(model: cobra.Model, compartment: str, identifier: str) -> None:
+def _warn_unknown_compartment(
+    model: cobra.Model, compartment: str, identifier: str, new_mets: Mapping[str, Metabolite]
+) -> None:
     """Warn when a new metabolite is created in a compartment that the model does not list.
 
     A misspelled compartment (``"cyto"`` for ``"c"``) would otherwise create a compartment
@@ -181,6 +190,7 @@ def _warn_unknown_compartment(model: cobra.Model, compartment: str, identifier: 
     first metabolite assigned to it, so the check is a warning and not an error.
     """
     known = set(model.compartments) | set(model._compartments)
+    known.update(met.compartment for met in new_mets.values())
     if compartment not in known:
         warnings.warn(
             f"Creating metabolite {identifier!r} in unregistered compartment "
@@ -199,8 +209,11 @@ def _stoichiometry(
     allow_new_mets: bool,
     new_ids: Iterator[str],
     met_index: dict[tuple[str, str | None], Metabolite],
+    new_mets: dict[str, Metabolite],
 ) -> tuple[dict[Metabolite, float], bool]:
-    """Parse an equation into a {Metabolite: net coefficient} dict + reversibility."""
+    """Parse an equation into a {Metabolite: net coefficient} dict + reversibility.
+
+    The model is not changed: the metabolites created are in ``new_mets``."""
     lhs, rhs, reversible = _split_equation(equation)
     coeffs: OrderedDict[Metabolite, float] = OrderedDict()
     had_terms = False
@@ -215,7 +228,7 @@ def _stoichiometry(
             if fallback is not None:
                 met = _try_existing(
                     model, fallback, mets_by=mets_by, compartment=compartment,
-                    met_index=met_index,
+                    met_index=met_index, new_mets=new_mets,
                 )
                 if met is not None:
                     coeff = 1.0
@@ -228,6 +241,7 @@ def _stoichiometry(
                     allow_new_mets=allow_new_mets,
                     new_ids=new_ids,
                     met_index=met_index,
+                    new_mets=new_mets,
                 )
             coeffs[met] = coeffs.get(met, 0.0) + sign * coeff
     # Drop metabolites that net to zero (present as both substrate and product).
@@ -299,7 +313,7 @@ def add_reactions_from_equations(
         raise ValueError(f"mets_by must be 'id' or 'name', got {mets_by!r}")
 
     known_genes = {gene.id for gene in model.genes}
-    # Check every specification first, so that an error leaves the model unchanged.
+    # The model is changed after every specification is read, so that an error leaves it unchanged.
     pending_ids: set[str] = set()
     for spec in reactions:
         if "id" not in spec:
@@ -326,6 +340,7 @@ def add_reactions_from_equations(
     added: list[Reaction] = []
     pending_coeffs: list[dict[Metabolite, float]] = []
     met_index = name_compartment_index(model)
+    new_mets: dict[str, Metabolite] = {}
     new_ids = id_sequence((m.id for m in model.metabolites), new_met_prefix)
     for spec in reactions:
         coeffs, reversible = _stoichiometry(
@@ -336,6 +351,7 @@ def add_reactions_from_equations(
             allow_new_mets=allow_new_mets,
             new_ids=new_ids,
             met_index=met_index,
+            new_mets=new_mets,
         )
 
         rxn = Reaction(spec["id"], name=spec.get("name", ""))
@@ -351,6 +367,7 @@ def add_reactions_from_equations(
         pending_coeffs.append(coeffs)
         added.append(rxn)
 
+    model.add_metabolites(list(new_mets.values()))
     model.add_reactions(added)  # one batch — per-reaction adds are super-linear at scale
 
     if allow_new_genes:
