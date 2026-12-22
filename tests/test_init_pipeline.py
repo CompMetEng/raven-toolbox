@@ -3,7 +3,10 @@
 Oracles: RAVEN tinitTests T0001/T0002 on testModel with the default '1+1' schedule.
 """
 
+from types import SimpleNamespace
+
 import cobra
+import pytest
 from tinit_oracles import (
     TEST_MODEL_FTINIT_NO_TASKS,
     TEST_MODEL_FTINIT_SPONT_R7_R10,
@@ -23,8 +26,9 @@ from raven_toolbox.init import (
     prep_init_model,
     score_reactions_from_genes,
 )
+from raven_toolbox.init.ftinit import _metabolomics_producers
 from raven_toolbox.init.score import gene_scores_from_expression
-from raven_toolbox.tasks import Task
+from raven_toolbox.tasks import Task, check_tasks
 
 
 def _scores(model):
@@ -490,17 +494,32 @@ def _dead_end_task_model():
     return m
 
 
-def test_ftinit_output_has_no_metabolite_without_a_reaction():
-    # The task keeps U in the reference model although its only reaction is removed by the
-    # first simplification; RAVEN's final removeReactions(..., true, true) drops it again.
+def test_ftinit_output_keeps_the_metabolites_of_the_tasks():
+    # The first simplification removes the only reaction of U. check_tasks needs U in the output.
     task = Task(id="MAKE_U", inputs=[("A[e]", 0.0, 1000.0)], outputs=[("U[c]", 0.0, 1000.0)])
     prep = prep_init_model(_dead_end_task_model(), [task], ext_comp="e", scale=False)
     assert "U[c]" in [f"{m.name}[{m.compartment}]" for m in prep.ref_model.metabolites]
     out = ftinit(prep, rxn_scores={"R1": 1.0, "R2": 1.0})
     assert [t.id for t in prep.tasks] == ["MAKE_U"]
     assert {r.id for r in out.reactions} == {"EXA", "R1", "R2", "EXC"}
-    assert [m.id for m in out.metabolites] == ["A_e", "B_c", "C_c"]
-    assert all(m.reactions for m in out.metabolites)
+    assert [m.id for m in out.metabolites] == ["A_e", "B_c", "C_c", "U_c"]
+    (result,) = check_tasks(out, [task])
+    assert result.error is None
+
+
+@pytest.mark.parametrize("bounds, expected", [
+    ((0, 10), {"R"}), ((-10, 10), {"R"}), ((-10, 0), set()), ((0, 0), set())])
+def test_metabolomics_producers_follow_the_bounds(bounds, expected):
+    """R makes B from A; when it can only run backwards it does not produce B."""
+    m = cobra.Model("m")
+    r = cobra.Reaction("R", lower_bound=bounds[0], upper_bound=bounds[1])
+    r.add_metabolites({cobra.Metabolite("A_c", name="A", compartment="c"): -1,
+                       cobra.Metabolite("B_c", name="B", compartment="c"): 1})
+    m.add_reactions([r])
+    prep = SimpleNamespace(ref_model=m, min_model=m, group_of={}, orig_rxn_ids=[], group_ids=[])
+    assert _metabolomics_producers(prep, ["B"]) == {"B": expected}
+    backward = {"R"} if bounds[0] < 0 else set()
+    assert _metabolomics_producers(prep, ["A"]) == {"A": backward}
 
 
 def test_ftinit_output_has_no_gene_without_a_reaction_also_without_simplification():

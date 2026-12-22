@@ -230,6 +230,7 @@
 * Keep the objective in `merge_linear`: a merged reaction has the summed coefficients of its reactions (was: no objective)
 * Leave out rows with a level that has no score in `hpa_gene_scores` with a warning, for example `N/A` and `Not representative` in HPA files, as RAVEN does (was: `ValueError`, also for a level of another tissue)
 * Count a reaction as a producer of a detected metabolite in `ftinit(..., metabolomics=...)` only in a direction that its bounds allow (was: also the products of a reaction that can only run backwards)
+* Keep the metabolites that the tasks use in the model of `ftinit`, as RAVEN does, so that `check_tasks` finds them (was: removed when no reaction was left)
 
 ## 3.0.0b3 (2026-11-22)
 

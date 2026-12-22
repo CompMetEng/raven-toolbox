@@ -1327,8 +1327,7 @@ def ftinit(
 
     # ref_model carries the template's bounds and directions, so the output does too.
     out = prep.ref_model.copy()
-    out.remove_reactions([r.id for r in out.reactions if r.id not in final_kept],
-                         remove_orphans=True)
+    out.remove_reactions([r.id for r in out.reactions if r.id not in final_kept])
 
     if fill_gaps and prep.tasks:  # add reactions back so every task is feasible
         if verbose:
@@ -1341,10 +1340,10 @@ def ftinit(
         out = fill_tasks(out, prep.ref_model, prep.tasks, rxn_scores=rxn_scores if use_scores_for_tasks else None,
                          resolve_ties=resolve_ties, mutate_in_place=True,
                          verbose=verbose).model
-    # RAVEN removes the reactions with removeReactions(refModel, ..., true, true), which drops
-    # every metabolite that has no reaction left, also one that had none in the reference model
-    # (a metabolite a task names but the first simplification left without a reaction).
-    out.remove_metabolites([m for m in out.metabolites if not m.reactions])
+    # The metabolites that the tasks use stay in the model without a reaction, as in RAVEN, so that
+    # check_tasks finds them.
+    out.remove_metabolites([m for m in out.metabolites
+                            if not m.reactions and m.id not in prep.essential_mets_for_tasks])
     # removeReactions(..., true, true) also drops every gene that has no reaction left, also
     # one that had none in the reference model (prep_init_model with simplify=False keeps those).
     for gene in [g for g in out.genes if not g.reactions]:
