@@ -81,6 +81,11 @@ def test_min_score_ratio_g_keeps_gene_in_best_ko_only():
     assert assigned == {"K1": ["g"]}
 
 
+def test_a_gene_keeps_its_best_ko_by_default():
+    hits = pd.DataFrame({"ko": ["K1", "K2", "K3"], "gene": ["g"] * 3, "evalue": [1e-200, 1e-195, 1e-200]})
+    assert assign_kos(hits) == {"K1": ["g"], "K3": ["g"]}  # K1 and K3 have the same E-value
+
+
 def test_zero_evalue_does_not_crash():
     hits = pd.DataFrame([("K1", "g", 0.0)], columns=["ko", "gene", "evalue"])
     assert assign_kos(hits) == {"K1": ["g"]}
@@ -225,6 +230,6 @@ def test_zero_evalue_is_the_best_hit():
     assert "K_true" in assign_kos(hits)
     # an E-value of 0 counts as 1e-250 otherwise: 240 / 250 is above min_score_ratio_g, 200 / 250 below
     hits["evalue"] = [0.0, 1e-240]
-    assert assign_kos(hits) == {"K_true": ["g1"], "K_related": ["g1"]}
+    assert assign_kos(hits, min_score_ratio_g=0.9) == {"K_true": ["g1"], "K_related": ["g1"]}
     hits["evalue"] = [0.0, 1e-200]
-    assert assign_kos(hits) == {"K_true": ["g1"]}
+    assert assign_kos(hits, min_score_ratio_g=0.9) == {"K_true": ["g1"]}

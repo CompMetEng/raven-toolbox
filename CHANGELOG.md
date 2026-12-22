@@ -38,6 +38,7 @@
 * Leave `proton_met` out of the mass fractions of `sum_biomass` and `scale_biomass`, as RAVEN does (was: each proton that balances the charge counted, with the offset of the strategy, so the fractions of yeast-GEM added up to 1 and now add up to 1.007 until the biomass is scaled again)
 * Convert a metabolite in `metabolite_mass` from mmol/gDW to g/gDW in a component with `mass_strategy="grams"`, as RAVEN does (was: the entry was ignored)
 * Remove the option `variant` of `fill_gaps_fast_lp` with the variant `"swift"`, as RAVEN does (was: `"fast"`, now the only method, or `"swift"`, which maximised the flux of the template reactions and could return a different set in each run)
+* Change the default `min_score_ratio_g` of `assign_kos` and `get_kegg_model_from_sequences` to 1.0, so that a gene keeps its best KO, as in RAVEN (was: 0.9)
 
 ### Analysis
 
