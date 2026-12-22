@@ -88,17 +88,24 @@ def test_not_produced_metabolites(gap_report_model):
 
 
 def test_needed_for_production_and_min_to_connect(gap_report_model):
-    # x connects itself: flipped to a free source, R3 can run and drain it
-    # (y's own excretion reaction absorbs the product), so x's own probe
-    # carries flux too. y and z have no such route -- flipped to a source,
-    # nothing in the network (or, for z, at all) drains them, so neither
-    # connects even itself. z is therefore never reachable through this
-    # analysis at all and gets no min_to_connect entry of its own.
+    # a source of x makes x and y available (R3); y and z make only themselves available
     result = gap_report(gap_report_model)
     assert result.needed_for_production["x"] == ["x", "y"]
-    assert result.needed_for_production["y"] == []
-    assert result.needed_for_production["z"] == []
-    assert result.min_to_connect == [MinToConnect(metabolite="x", connects=2)]
+    assert result.needed_for_production["y"] == ["y"]
+    assert result.needed_for_production["z"] == ["z"]
+    assert result.min_to_connect == [MinToConnect(metabolite="x", connects=2),
+                                     MinToConnect(metabolite="z", connects=1)]
+
+
+def test_every_missing_cosubstrate_has_to_be_connected():
+    """a + b -> c: a source of only a or only b produces nothing, and both are listed."""
+    m = cobra.Model("cosubstrates")
+    a, b, c = (cobra.Metabolite(x, name=x, compartment="c") for x in "abc")
+    r = cobra.Reaction("R", lower_bound=0, upper_bound=1000)
+    m.add_reactions([r])
+    r.add_metabolites({a: -1, b: -1, c: 1})
+    result = gap_report(m)
+    assert [x.metabolite for x in result.min_to_connect] == ["a", "b", "c"]
 
 
 def test_mass_balancing_produce_and_consume(gap_report_model):

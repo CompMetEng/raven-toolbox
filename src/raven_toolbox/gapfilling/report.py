@@ -41,10 +41,7 @@ class MinToConnect:
 
     ``connects`` counts the not-produced metabolites that giving this one a free
     source makes producible, directly or transitively, and that no earlier entry of
-    the set has connected. The count includes the metabolite itself only when the
-    rest of the network can drain it once it has a source (for example, another
-    reaction consumes it on net). A metabolite with no other reaction does not
-    connect itself.
+    the set has connected. The count includes the metabolite itself.
     """
 
     metabolite: str
@@ -69,14 +66,12 @@ class GapReportResult:
         Metabolites that cannot have net production.
     needed_for_production:
         Metabolite id to the ids of the not-produced metabolites that a free
-        source of it makes producible, directly or transitively (see
-        :class:`MinToConnect` on when the list includes the metabolite itself).
+        source of it makes producible, directly or transitively. The list includes the
+        metabolite itself.
     min_to_connect:
         Metabolites to give a free source, chosen greedily (most newly connected
-        metabolites first). The selection stops when no remaining metabolite
-        connects any remaining metabolite (a metabolite whose reach is only itself is
-        still selected), so a not-produced metabolite that no selected metabolite
-        connects is not covered.
+        metabolites first). Every not-produced metabolite is connected by one of them or is
+        one of them.
     can_produce_without_input:
         Metabolites that can be produced with every boundary reaction closed.
     can_consume_without_output:
@@ -194,8 +189,7 @@ def _greedy_min_to_connect(
             reach = _reachable(edges[mid], edges, remaining)
             if len(reach) > len(best_reach):
                 best_reach, best_id = reach, mid
-        if best_id is None or not best_reach:
-            break
+        assert best_id is not None  # each remaining metabolite reaches itself
         result.append(MinToConnect(metabolite=best_id, connects=len(best_reach)))
         remaining -= best_reach
 
@@ -224,17 +218,17 @@ def _check_production(
     # For each not-produced metabolite, flip its own excretion reaction into an
     # uptake (the same reaction, not a parallel one -- checkProduction.m negates
     # the S-matrix column in place) and see which not-produced metabolites'
-    # excretion reactions that unblocks. A metabolite with no other reaction of
-    # its own does *not* unlock itself this way: flipped to pure uptake, nothing
-    # is left to make it carry flux, unlike a parallel uptake alongside the
-    # still-present excretion reaction, which would trivially loop.
+    # excretion reactions that unblocks. The metabolite itself is always available with an
+    # uptake, although its flipped reaction can be blocked: a metabolite that is consumed only
+    # together with other missing metabolites is not used by any reaction.
     needed_for_production: dict[str, list[str]] = {}
     for mid in not_produced:
         target = working.metabolites.get_by_id(mid)
         with working:
             excrete[mid].add_metabolites({target: 2.0})  # -1 (excrete) -> +1 (uptake)
             blocked_now = _blocked_ids(working, not_produced_rxns)
-        needed_for_production[mid] = [other for other in not_produced if excrete[other].id not in blocked_now]
+        needed_for_production[mid] = [other for other in not_produced
+                                      if other == mid or excrete[other].id not in blocked_now]
 
     min_to_connect = _greedy_min_to_connect(not_produced, needed_for_production)
     return not_produced, needed_for_production, min_to_connect
