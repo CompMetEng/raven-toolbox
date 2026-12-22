@@ -29,6 +29,8 @@
 * Name the metabolites that `apply_assignment` and `relocate_reactions` add `<base id>_<compartment>` (was: `<id>__<compartment>`, for example `A_c__m`) and the transports `tr_<key>_<compartment>` (was: `tr_<number>_<compartment>`)
 * Count a transport in `predict_localization` for a metabolite that the placement uses in several compartments (was: for every metabolite outside the default compartment, so a pathway with evidence for one compartment was moved to the default compartment)
 * Assign a gene in `predict_localization` only to compartments with one of its reactions (was: the score of a compartment counted without a reaction there)
+* Reward each detected metabolite with 5 in `ftinit`, as RAVEN does (`prod_weight`, was: 0.5)
+* Raise `ValueError` in `run_ftinit` and `ftinit` for a reaction score that is NaN or infinite (was: an error of the solver), and in `run_ftinit` for an essential reaction whose bounds allow no flux in the forced direction (was: the flux was fixed at 0)
 
 ### Analysis
 
@@ -99,6 +101,8 @@
 * Store EC codes as a list in `batch_curate` (was: one string joined by `;`)
 * Read gene tables as text in `rename_model_genes` and `process_protein_fasta_file` (was: `5723799` could become `5723799.0`)
 * Keep the header of a sequence without a value in `header_col` in `process_protein_fasta_file` (was: an empty header)
+* Raise `ValueError` for a NaN score in `ConfidenceEntry` (was: score 1)
+* Do not count an empty `pubmed` annotation as a citation in `score_gene_association_confidence`
 
 ### Conditions
 
@@ -188,6 +192,14 @@
 * Merge the manifest of `RAVEN_PYTHON_MANIFEST` into the registries of data files and binaries (was: read only when the registry was empty, which it never is)
 * Download a data file in several processes at the same time (was: they wrote to the same partial file, with `SHA256 mismatch` or `FileNotFoundError`)
 * Raise `OSError` in `fetch_kegg_files` for an incomplete download and leave no partial file (was: the partial file was used by the next run)
+
+### Context-specific models
+
+* Continue with the next run of a step in `ftinit` when a run has no solution, as RAVEN does (was: `OptimizationError` when the first run of the last step found none in its 5 s)
+* Warn in `ftinit` about an unproven gap only when the schedule of the step does not accept the gap (was: also for an accepted gap)
+* Leave out reactions with score 0 from `FtInitResult.on_reactions` (was: a producer of a detected metabolite was included and the next step forced it to carry flux)
+* Treat a gene with score NaN as unscored in `remove_low_score_genes` (was: it could be removed)
+* Count a gene or complex that a rule names twice once in `score_reactions_from_genes` and `remove_low_score_genes`
 
 ## 3.0.0b3 (2026-11-22)
 

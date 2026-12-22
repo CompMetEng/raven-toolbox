@@ -513,3 +513,24 @@ def test_thiele_palsson_score_end_to_end():
     m.reactions.r1.annotation["pubmed"] = ["12345"]
     score_gene_association_confidence(m)
     assert thiele_palsson_score(m.reactions.r1) == 3               # GPR + literature
+
+
+def test_nan_score_raises():
+    """A NaN score (missing evidence) is not the highest confidence."""
+    with pytest.raises(ValueError, match="NaN"):
+        ConfidenceEntry(float("nan"))
+
+
+def test_empty_pubmed_annotation_is_no_citation():
+    model = cobra.Model("m")
+    r = cobra.Reaction("R", name="reaction", lower_bound=0, upper_bound=10)
+    a, b = cobra.Metabolite("a_c", compartment="c"), cobra.Metabolite("b_c", compartment="c")
+    r.add_metabolites({a: -1, b: 1})
+    model.add_reactions([r])
+    r.gene_reaction_rule = "g"
+    r.annotation["pubmed"] = []
+    score_gene_association_confidence(model)
+    assert get_confidence(r).facets["gene_association"].basis == "gpr"
+    r.annotation["pubmed"] = ["123"]
+    score_gene_association_confidence(model)
+    assert get_confidence(r).facets["gene_association"].basis == "gpr+literature"

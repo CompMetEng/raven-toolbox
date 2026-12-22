@@ -110,6 +110,8 @@ class ConfidenceEntry:
     updated: str | None = None  # ISO date, passed in by the caller (not generated here, to stay pure)
 
     def __post_init__(self) -> None:
+        if math.isnan(self.score):
+            raise ValueError("The score of a ConfidenceEntry is NaN")
         self.score = float(max(0.0, min(1.0, self.score)))
 
     def to_dict(self) -> dict[str, Any]:
@@ -576,7 +578,7 @@ def _gene_entry(reaction: cobra.Reaction) -> ConfidenceEntry:
         bits.append(f"complex of {complex_size}")
     note = "; ".join(bits) or None
 
-    if "pubmed" in (reaction.annotation or {}):
+    if (reaction.annotation or {}).get("pubmed"):
         return ConfidenceEntry(_GA_GPR_LITERATURE, basis="gpr+literature", note=note)
     return ConfidenceEntry(_GA_GPR, basis="gpr", note=note)
 

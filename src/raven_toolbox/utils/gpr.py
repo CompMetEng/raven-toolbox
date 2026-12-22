@@ -51,6 +51,14 @@ def resolve_aggregators(
     return AGGREGATORS[isozyme_scoring], AGGREGATORS[complex_scoring]
 
 
+def unique_operands(node: ast.BoolOp) -> list[ast.expr]:
+    """The operands of an AND or OR, each once, in the order of the rule.
+
+    A gene or a complex that a rule names twice (``G1 or G1 or G2``) is one operand.
+    """
+    return list({ast.dump(value): value for value in node.values}.values())
+
+
 def _contains_or(node: ast.AST | None) -> bool:
     """True if the subtree of ``node`` contains an OR operator."""
     if isinstance(node, ast.BoolOp):
