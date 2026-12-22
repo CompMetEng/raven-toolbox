@@ -386,10 +386,11 @@ def constrain_reversible_reactions(
 ) -> list[str]:
     """Constrain reversible reactions that can only carry flux in one direction.
 
-    Runs FVA on each reversible reaction. If a reaction can only carry forward flux, its lower bound
-    is set to 0. If it can only carry reverse flux, it is turned into a forward reaction: the
-    stoichiometry and the objective coefficient are negated and the bounds become ``(0,
-    -lower_bound)``. Returns the IDs of the changed reactions. A bound counts as zero when ``|flux|
+    Runs FVA on each reversible reaction. If the minimum is 0 and the maximum is not, the lower bound
+    is set to 0. If the maximum is 0 and the minimum is not, the reaction is turned into a forward
+    reaction: the stoichiometry and the objective coefficient are negated and the bounds become ``(0,
+    -lower_bound)``. A reaction whose flux is forced, so that neither end is 0, is not changed, as in
+    RAVEN. Returns the IDs of the changed reactions. An end counts as zero when ``|flux|
     < eps`` (default 1e-10, the threshold of RAVEN ``simplifyModel`` ``constrainReversible``). The
     FVA uses -10000 and 10000 for infinite bounds. Raises ``RuntimeError`` if the FVA fails or
     returns NaN ranges (an infeasible model).
@@ -443,10 +444,10 @@ def constrain_reversible_reactions(
     for rxn in revs:
         lo = fva.at[rxn.id, "minimum"]
         hi = fva.at[rxn.id, "maximum"]
-        no_reverse, no_forward = lo > -eps, hi < eps
-        if no_reverse == no_forward:  # blocked, or reversible
+        min_zero, max_zero = abs(lo) < eps, abs(hi) < eps
+        if min_zero == max_zero:  # blocked, or both ends differ from 0
             continue
-        if no_forward:  # only reverse flux → flip to a forward reaction
+        if max_zero:  # only reverse flux → flip to a forward reaction
             old_lb = rxn.lower_bound
             rxn.add_metabolites({m: -2 * c for m, c in rxn.metabolites.items()})
             rxn.bounds = (0.0, -old_lb)

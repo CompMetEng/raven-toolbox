@@ -439,20 +439,17 @@ def test_group_linear_removes_a_cofactor_that_cancels_up_to_rounding():
     assert {x.id for x in m.reactions.get_by_id("R1").metabolites} == {"A", "C"}
 
 
-@pytest.mark.parametrize("sign", [1, -1])
-def test_constrain_reversible_when_the_flux_is_forced(sign):
-    """A drain of 2 forces R1 to a flux range of 2 to 10 (or -10 to -2): one direction only."""
+def test_constrain_reversible_keeps_a_forced_uptake():
+    """A maintenance reaction forces the uptake; the exchange keeps its direction, as in RAVEN."""
     m = cobra.Model("forced")
-    a, b = (cobra.Metabolite(x, compartment="c") for x in "ab")
-    for rid, mets, bounds in (("EX", {a: 1}, (0, 10)), ("R1", {a: -sign, b: sign}, (-20, 20)),
-                              ("OUT", {b: -1}, (2, 20))):
+    a = cobra.Metabolite("a", compartment="c")
+    for rid, bounds in (("EX", (-10, 1000)), ("ATPM", (2, 20))):
         r = cobra.Reaction(rid, lower_bound=bounds[0], upper_bound=bounds[1])
-        r.add_metabolites(mets)
+        r.add_metabolites({a: -1})
         m.add_reactions([r])
     before = m.tolerance
-    assert constrain_reversible_reactions(m) == ["R1"]
-    r1 = m.reactions.R1
-    assert r1.bounds == (0, 20) and r1.metabolites == {a: -1, b: 1}
+    assert constrain_reversible_reactions(m) == []
+    assert m.reactions.EX.bounds == (-10, 1000)
     assert m.tolerance == before
 
 
