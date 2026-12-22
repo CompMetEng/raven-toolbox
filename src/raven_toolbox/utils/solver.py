@@ -74,6 +74,7 @@ __all__ = [
     "edit_on_fast_solver",
     "is_scipy_interface",
     "set_default_solver",
+    "set_default_tolerance",
     "constraint_shadow_prices",
     "replace_infinite_bounds",
     "optimize_model",
@@ -913,6 +914,26 @@ def _gurobi_works() -> bool:
     except Exception:  # not installed, no licence, or a licence for small problems only
         return False
     return True
+
+
+def set_default_tolerance() -> float:
+    """Set the tolerance of the models that cobra creates from now on to :data:`RAVEN_TOLERANCE`.
+
+    ``raven_toolbox`` calls this function when it is imported. At the tolerance of cobra (1e-7), the
+    accepted error can cover the demand for a trace component of the biomass, so that a deletion of
+    an essential gene keeps its growth. A tolerance that differs from the one of cobra is kept, and
+    ``cobra.Configuration().tolerance = 1e-7`` changes it afterwards. A model that already exists
+    keeps its tolerance.
+
+    Returns
+    -------
+    float
+        The tolerance that is set.
+    """
+    config = cobra.Configuration()
+    if config.tolerance == 1e-7:
+        config.tolerance = RAVEN_TOLERANCE
+    return config.tolerance
 
 
 def set_default_solver(solver: str | None = None) -> str:
