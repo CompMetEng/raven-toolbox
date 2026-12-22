@@ -48,8 +48,9 @@ from raven_toolbox.utils.milp import (
     solve_milp,
 )
 
-# Weight in the MILP of keeping a reaction in its compartment. It decides between placements with the
-# same score and is not part of the reported objective.
+# Weight in the MILP of keeping every reaction in its compartment, divided over the reactions. It
+# decides between placements whose scores differ by less than this and is not part of the reported
+# objective.
 _STAY_WEIGHT = 1e-3
 
 
@@ -284,12 +285,14 @@ def predict_localization(
     weights = {var: score[g][c] - multi_compartment_penalty for (g, c), var in y.items()}
     costs = {key: cost(key) for key, _c in t}
     weights.update({var: -costs[key] for (key, _c), var in t.items()})
-    stay = {x[r.id, current[r.id]]: _STAY_WEIGHT for r in placeable}
+    stay = {x[r.id, current[r.id]]: _STAY_WEIGHT / len(placeable) for r in placeable}
     opt.add([*x.values(), *y.values(), *alone.values(), *t.values(), *cons])
     terms = [mul([Real(w), var]) for var, w in {**weights, **stay}.items() if w]
     opt.objective = prob.Objective(add(terms), direction="max")
 
-    settings = replace(RAVEN_MILP_SETTINGS, time_limit=time_limit)
+    # The absolute gap is below the weight of one reaction, so that ties are decided.
+    settings = replace(RAVEN_MILP_SETTINGS, time_limit=time_limit,
+                       mip_gap_abs=0.1 * _STAY_WEIGHT / len(placeable))
     if mip_gap is not None:
         settings = replace(settings, mip_gap=mip_gap)
     solution = solve_milp(opt, settings)

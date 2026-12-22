@@ -711,6 +711,23 @@ def test_predict_adds_no_transport_next_to_one_of_the_model():
     assert _placed(model, _scores(g_r1=[0.0, 1.0]), ["r1"]) == ({"r1": "m"}, {("B_c", "m")})
 
 
+def test_predict_moves_many_reactions_of_one_gene_for_a_small_score_difference():
+    """Preferring the current compartment decides ties only, whatever the number of reactions."""
+    model = _linear(*[(f"r{i}", f"A{i}_c", f"B{i}_c") for i in range(30)])
+    for i in range(30):
+        model.reactions.get_by_id(f"r{i}").gene_reaction_rule = "g"
+    ids = [f"r{i}" for i in range(30)]
+    moved, _ = _placed(model, _scores(g=[0.30, 0.32]), ids, transport_cost=0)
+    assert moved == dict.fromkeys(ids, "m")
+
+
+def test_predict_keeps_every_reaction_of_many_at_equal_scores():
+    model = _linear(*[(f"r{i}", f"A{i}_c", f"B{i}_c") for i in range(300)])
+    scores = _scores(**{f"g_r{i}": [0.5, 0.5] for i in range(300)})
+    ids = [f"r{i}" for i in range(300)]
+    assert _placed(model, scores, ids, transport_cost=0) == ({}, set())
+
+
 def test_predict_keeps_a_reaction_without_evidence_for_another_compartment():
     model = _linear(("r1", "A_m", "B_m"), ("r2", "D_m", "E_m"))
     model.reactions.r1.gene_reaction_rule = ""
