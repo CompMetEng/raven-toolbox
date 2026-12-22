@@ -410,11 +410,13 @@ def test_an_infeasible_problem_is_not_solved_again_with_presolve(monkeypatch):
     assert runs == ["choose", "ipm"]  # the second is the confirmation by the interior-point method
 
 
-def test_an_optimum_that_exceeds_the_tolerance_is_solved_again_from_scratch(monkeypatch):
-    """HiGHS applies the tolerance to the scaled problem.
+@pytest.mark.parametrize("where", ["info", "rows"])
+def test_an_optimum_that_exceeds_the_tolerance_is_solved_again_from_scratch(monkeypatch, where):
+    """HiGHS applies the tolerance to the scaled problem, and its basis can become inaccurate.
 
     In yeast-GEM, the deletion of a gene of the heme synthesis left the growth unchanged, with a
-    violation of 8e-8 at a tolerance of 1e-9. The violation is imitated here.
+    violation of 8e-8 at a tolerance of 1e-9. In iJO1366, the row values that HiGHS returned differed
+    from those of the fluxes by 3e-3. Both are imitated here.
     """
     runs = []
 
@@ -425,9 +427,15 @@ def test_an_optimum_that_exceeds_the_tolerance_is_solved_again_from_scratch(monk
 
         def getInfo(self):
             info = super().getInfo()
-            if runs[-1]:  # the last solve continued from a basis
+            if where == "info" and runs[-1]:  # the last solve continued from a basis
                 info.max_primal_infeasibility = 8e-8
             return info
+
+        def getSolution(self):
+            solution = super().getSolution()
+            if where == "rows" and runs[-1]:
+                solution.row_value = [value + 8e-8 for value in solution.row_value]
+            return solution
 
     monkeypatch.setattr(highs_interface.highspy, "Highs", Scaled)
     model = textbook("highs")
@@ -490,3 +498,20 @@ def test_a_copy_has_the_configuration_and_the_problem_of_the_model(how):
     twin.reactions.PFK.remove_from_model()
     assert "PFK" in model.reactions
     assert twin.solver.optimize() == "optimal"
+
+
+@pytest.mark.parametrize("change", ["coefficient", "reaction", "metabolite", "bounds"])
+def test_the_check_of_the_optimum_follows_changes_of_the_model(change):
+    """A check against the coefficients of an earlier model would find every optimum imprecise."""
+    model = textbook("highs")
+    model.slim_optimize()
+    if change == "coefficient":
+        model.reactions.PFK.add_metabolites({"h_c": 1})
+    elif change == "reaction":
+        model.reactions.PFK.remove_from_model()
+    elif change == "metabolite":
+        model.metabolites.o2_e.remove_from_model()
+    else:
+        model.reactions.PFK.bounds = (0, 5)
+    model.slim_optimize()
+    assert model.solver.problem._residual() < 1e-9

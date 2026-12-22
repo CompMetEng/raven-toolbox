@@ -84,6 +84,7 @@
 * Solve again in the HiGHS interface when the optimum exceeds the feasibility tolerance in the units of the model, because HiGHS applies the tolerance to the scaled problem (was: the growth of yeast-GEM stayed the same after the deletion of the heme gene YOR278W, with a violation of 8e-8 at a tolerance of 1e-9)
 * Keep the tolerances, the time limit and the presolve setting in a copy of a model on the highs interface (was: the copy was solved at 1e-7, and 1e-6 for integers, while `model.tolerance` gave the value of the original)
 * Copy a model on the highs interface without rewriting its expressions (Human-GEM takes 1.9 s, was: 11.4 s)
+* Solve again in the HiGHS interface when the row values of HiGHS differ from those of the variables by more than the feasibility tolerance (was: fluxes that violated the mass balances by 3e-3 in a flux variability analysis of iJO1366, for which HiGHS reported no violation)
 
 ### Lipids
 

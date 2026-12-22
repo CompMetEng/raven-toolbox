@@ -119,6 +119,7 @@ class Problem:
         self._status = None
         self._solution = None
         self._objective_value = None
+        self._matrix = None  # row indices, column indices and values of the coefficients
         self._primal_lost = True  # whether the basis can have lost primal and dual feasibility
         self._dual_lost = True
         self.presolve_auto = True  # presolve only a solve that starts from scratch
@@ -163,18 +164,41 @@ class Problem:
     def _run(self):
         """Run HiGHS and return the status.
 
-        HiGHS applies the tolerances to the scaled problem. An optimum that exceeds the feasibility
-        tolerance in the units of the model is ``_IMPRECISE``: in yeast-GEM, whose cells need heme at
-        1e-6 mmol/gDW, the deletion of a heme gene left the growth unchanged with a violation of 8e-8.
+        An optimum that exceeds the feasibility tolerance in the units of the model is
+        ``_IMPRECISE``. HiGHS applies the tolerance to the scaled problem: in yeast-GEM, whose cells
+        need heme at 1e-6 mmol/gDW, the deletion of a heme gene left the growth unchanged with a
+        violation of 8e-8. The basis can also become inaccurate over a series of solves: in a flux
+        variability analysis of iJO1366, HiGHS reported no violation where the values of the
+        variables violated the constraints by 3e-3.
         """
         h = self.highs
         h.run()
         status = _status_of(h.getModelStatus())
         if status == interface.OPTIMAL and not self._integer:
             tolerance = h.getOptionValue("primal_feasibility_tolerance")[1]
-            if h.getInfo().max_primal_infeasibility > tolerance:
+            if h.getInfo().max_primal_infeasibility > tolerance or self._residual() > tolerance:
                 return _IMPRECISE
         return status
+
+    def _residual(self) -> float:
+        """Largest difference between a row value of HiGHS and the coefficients times the variables.
+
+        A relative rounding error of 1e-12 is not counted.
+        """
+        if not self._con_names or not self._var_names:
+            return 0.0
+        if self._matrix is None:
+            matrix = self.highs.getLp().a_matrix_
+            starts, inner = np.array(matrix.start_), np.array(matrix.index_, dtype=np.intp)
+            outer = np.repeat(np.arange(len(starts) - 1), np.diff(starts))
+            by_row = matrix.format_ == highspy.MatrixFormat.kRowwise
+            self._matrix = (outer, inner, np.array(matrix.value_)) if by_row else (inner, outer, np.array(matrix.value_))
+        rows, columns, values = self._matrix
+        solution = self.highs.getSolution()
+        terms = values * np.array(solution.col_value)[columns]
+        n = len(self._con_names)
+        difference = np.abs(np.bincount(rows, terms, n) - np.array(solution.row_value))
+        return float((difference - 1e-12 * np.bincount(rows, np.abs(terms), n)).max())
 
     def _run_from_scratch(self, presolve):
         """Run HiGHS without a basis; ``presolve`` None keeps the setting."""
@@ -317,6 +341,7 @@ class Problem:
             self._var_index[variable.name] = start + i
             if variable.type != "continuous":
                 self._set_integrality(variable.name, True)
+        self._matrix = None
         self._invalidate()
 
     def remove_variables(self, names):
@@ -331,6 +356,7 @@ class Problem:
             self._objective.pop(name, None)
             self._integer.discard(name)
         self._reindex(self._var_names, self._var_index, indices[0])
+        self._matrix = None
         self._invalidate()
 
     def set_variable_bounds(self, name, lb, ub):
@@ -381,6 +407,7 @@ class Problem:
         for i, constraint in enumerate(constraints):
             self._con_names.append(constraint.name)
             self._con_index[constraint.name] = start + i
+        self._matrix = None
         self._invalidate()
 
     def rows(self):
@@ -407,6 +434,7 @@ class Problem:
         for name in removed:
             del self._con_index[name]
         self._reindex(self._con_names, self._con_index, indices[0])
+        self._matrix = None
         self._invalidate()
 
     def set_constraint_bounds(self, name, lb, ub):
@@ -418,6 +446,7 @@ class Problem:
         for variable, coefficient in coefficients.items():
             self.highs.changeCoeff(row, self._var_index[variable], float(coefficient))
         self._dual_lost = True
+        self._matrix = None
         self._invalidate()
 
     def change_constraint_name(self, old, new):
