@@ -29,8 +29,19 @@ def _hpa(rows):
     return HPAData(pd.DataFrame(rows, columns=["gene_id", "gene_name", "tissue", "celltype", "level", "reliability"]))
 
 
-def test_expression_scores_use_the_mean_over_tissues():
-    rxn, genes = score_for_init(_model(), None, _transcr(), "liver")
+@pytest.mark.parametrize("levels", [[[2.0, 1.0], [1.0, 1.0]], [[2.0, 90.0], [1.0, 0.0]], [[2.0], [1.0]]])
+@pytest.mark.parametrize("threshold", [{}, {"threshold": None}])
+def test_without_a_threshold_genes_are_compared_with_1_tpm(levels, threshold):
+    """The other samples have no effect, and one sample is enough."""
+    t = TranscrData(["G1", "G2"], ["liver", "brain"][:len(levels[0])], ["", ""][:len(levels[0])],
+                    np.array(levels), **threshold)
+    assert score_for_init(_model(), None, t, "liver")[1] == {"G1": pytest.approx(5 * math.log(2)), "G2": 0.0}
+
+
+def test_expression_scores_relative_to_the_mean_over_tissues():
+    transcr = _transcr()
+    transcr.threshold = np.array([4.5, 1.0, 1.0, np.nan])  # np.nanmean(levels, axis=1)
+    rxn, genes = score_for_init(_model(), None, transcr, "liver")
     assert genes["G1"] == pytest.approx(5 * math.log(8 / 4.5))
     assert genes["G2"] == 0.0
     assert genes["G3"] == -5.0
@@ -41,7 +52,7 @@ def test_expression_scores_use_the_mean_over_tissues():
     assert rxn["R4"] == -2.0 and rxn["R5"] == -2.0
 
 
-def test_threshold_replaces_the_mean_and_tissue_match_ignores_case():
+def test_threshold_is_the_reference_and_tissue_match_ignores_case():
     _, genes = score_for_init(_model(), None, _transcr(threshold=2.0), "LIVER")
     assert genes["G1"] == pytest.approx(5 * math.log(4))
     assert genes["G2"] == pytest.approx(5 * math.log(0.5))
@@ -49,10 +60,10 @@ def test_threshold_replaces_the_mean_and_tissue_match_ignores_case():
 
 def test_hpa_replaces_expression_per_gene_and_per_reaction():
     hpa = _hpa([["G2", "g2", "liver", "hepatocytes", "High", "Supportive"]])
-    rxn, genes = score_for_init(_model(), hpa, _transcr(), "liver")
+    rxn, genes = score_for_init(_model(), hpa, _transcr(4.5), "liver")
     assert genes["G2"] == 20.0
     assert rxn["R2"] == pytest.approx(5 * math.log(8 / 4.5))
-    rxn, _ = score_for_init(_model(), hpa, _transcr(), "liver", data_precedence="reaction")
+    rxn, _ = score_for_init(_model(), hpa, _transcr(4.5), "liver", data_precedence="reaction")
     assert rxn["R2"] == 20.0
     assert rxn["R1"] == pytest.approx(5 * math.log(8 / 4.5))
 
@@ -73,14 +84,6 @@ def test_bad_input_is_an_error(kwargs):
     transcr = _transcr() if kwargs["transcr"] else None
     with pytest.raises(ValueError):
         score_for_init(_model(), kwargs["hpa"], transcr, kwargs["tissue"], kwargs.get("celltype"))
-
-
-def test_one_tissue_needs_a_threshold():
-    t = TranscrData(["G1"], ["liver"], [""], np.array([[3.0]]))
-    with pytest.raises(ValueError):
-        score_for_init(_model(), None, t, "liver")
-    t.threshold = 3.0
-    assert score_for_init(_model(), None, t, "liver")[1]["G1"] == 0.0
 
 
 def test_unknown_hpa_level_in_another_tissue_is_ignored():
@@ -133,7 +136,7 @@ def test_a_cell_type_of_another_tissue_is_refused():
 
 
 def test_two_cell_types_of_one_tissue_can_be_compared():
-    data = TranscrData(["G1"], ["liver", "liver"], ["hepatocytes", "Kupffer cells"], np.array([[3.0, 1.0]]))
+    data = TranscrData(["G1"], ["liver", "liver"], ["hepatocytes", "Kupffer cells"], np.array([[3.0, 1.0]]), 2.0)
     _, genes = score_for_init(_model(), None, data, "liver", "hepatocytes")
     assert genes["G1"] == pytest.approx(5 * math.log(3 / 2))
 
@@ -146,5 +149,5 @@ def test_a_threshold_needs_one_value_per_gene(threshold):
 
 @pytest.mark.parametrize("celltypes", [[], [None, None]])
 def test_cell_types_are_not_needed_to_score_a_tissue(celltypes):
-    data = TranscrData(["G1"], ["liver", "brain"], celltypes, np.array([[3.0, 1.0]]))
+    data = TranscrData(["G1"], ["liver", "brain"], celltypes, np.array([[3.0, 1.0]]), 2.0)
     assert score_for_init(_model(), None, data, "liver")[1]["G1"] == pytest.approx(5 * math.log(3 / 2))

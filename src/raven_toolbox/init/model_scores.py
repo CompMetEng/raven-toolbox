@@ -17,7 +17,13 @@ from dataclasses import dataclass, field
 import cobra
 import numpy as np
 
-from raven_toolbox.init.hpa import HPA_LEVEL_SCORES, HPAData, HPARnaData, hpa_gene_scores
+from raven_toolbox.init.hpa import (
+    DEFAULT_THRESHOLD,
+    HPA_LEVEL_SCORES,
+    HPAData,
+    HPARnaData,
+    hpa_gene_scores,
+)
 from raven_toolbox.init.score import gene_scores_from_expression, score_reactions_from_genes
 
 #: RAVEN's ``hpaLevelScores``, the same table as :data:`~raven_toolbox.init.hpa.HPA_LEVEL_SCORES`.
@@ -30,18 +36,25 @@ class TranscrData:
 
     ``levels`` is genes x samples (NaN where nothing was measured); ``tissues`` and ``celltypes``
     name each column. ``threshold`` is a single value or one value per gene above which a gene
-    counts as expressed; without it the mean over the measured samples is used.
+    counts as expressed. The default 1.0 is for levels in TPM; levels in another unit need another
+    threshold. ``None`` gives the default.
+
+    The default is the standard for ftINIT: the code of the ftINIT publication and the Human-GEM
+    guide use 1 TPM. It has changed in RAVEN 3 and in raven-toolbox. RAVEN 2 used the mean level
+    of each gene over all samples, so that a model depended on the other samples in the data.
+    ``threshold=np.nanmean(levels, axis=1)`` sets that reference.
     """
 
     genes: list[str]
     tissues: list[str]
     celltypes: list[str]
     levels: np.ndarray
-    threshold: float | Sequence[float] | None = None
+    threshold: float | Sequence[float] | None = DEFAULT_THRESHOLD
     extra: dict = field(default_factory=dict)
 
     @classmethod
-    def from_rna(cls, rna: HPARnaData, threshold: float | Sequence[float] | None = None) -> TranscrData:
+    def from_rna(cls, rna: HPARnaData,
+                 threshold: float | Sequence[float] | None = DEFAULT_THRESHOLD) -> TranscrData:
         """Wrap tidy HPA RNA-seq data (one TPM per gene and tissue; no cell types)."""
         wide = rna.df.pivot_table(index="gene_id", columns="tissue", values="tpm", aggfunc="mean")
         return cls(list(wide.index), list(wide.columns), [""] * wide.shape[1],
@@ -60,29 +73,25 @@ def _array_gene_scores(
     cols = _match(data.tissues, tissue)
     if celltype:
         cols &= _match(data.celltypes, celltype)
-    threshold = data.threshold
-    if threshold is not None:
-        threshold = np.asarray(threshold, dtype=float).ravel()
-        if threshold.size == 1:
-            threshold = np.full(len(data.genes), threshold[0])
-        if threshold.size != len(data.genes):
-            raise ValueError("the threshold of transcr must be a single value or have one value per gene "
-                             f"({len(data.genes)}); it has {threshold.size}")
+    threshold = np.asarray(DEFAULT_THRESHOLD if data.threshold is None else data.threshold, dtype=float).ravel()
+    if threshold.size == 1:
+        threshold = np.full(len(data.genes), threshold[0])
+    if threshold.size != len(data.genes):
+        raise ValueError("the threshold of transcr must be a single value or have one value per gene "
+                         f"({len(data.genes)}); it has {threshold.size}")
     keep = np.array([g in model_genes for g in data.genes], dtype=bool)
     keep &= ~np.all(np.isnan(levels[:, cols]), axis=1) if cols.any() else False
     zeroed = np.where(np.isnan(levels), 0.0, levels)
-    n_measured = (~np.isnan(levels)).sum(axis=1)
     n_selected = (~np.isnan(levels[:, cols])).sum(axis=1)
     with np.errstate(divide="ignore", invalid="ignore"):
-        average = (zeroed.sum(axis=1) / n_measured) if threshold is None else threshold
         if multiple_cell_scoring == "max":
             current = zeroed[:, cols].max(axis=1) if cols.any() else np.zeros(len(data.genes))
         else:
             current = zeroed[:, cols].sum(axis=1) / n_selected
     current_d = {g: float(c) for g, c, k in zip(data.genes, current, keep, strict=False) if k}
-    average_d = {g: float(a) for g, a, k in zip(data.genes, average, keep, strict=False) if k}
+    threshold_d = {g: float(t) for g, t, k in zip(data.genes, threshold, keep, strict=False) if k}
     return gene_scores_from_expression(
-        {g: v for g, v in current_d.items() if not math.isnan(v)}, average_d)
+        {g: v for g, v in current_d.items() if not math.isnan(v)}, threshold_d)
 
 
 def score_for_init(
@@ -105,9 +114,8 @@ def score_for_init(
     expression score of the same gene; ``"reaction"`` scores a reaction from HPA alone if any of
     its genes has an HPA score and from expression otherwise. Genes without data are absent
     from the gene scores. Raises ``ValueError`` for missing data, unknown option values, a
-    tissue found in neither dataset, a cell type found in neither dataset for that tissue,
-    expression with fewer than two samples (tissues or cell types) and no threshold, or a
-    threshold that has neither one value nor one value per gene.
+    tissue found in neither dataset, a cell type found in neither dataset for that tissue, or
+    a threshold that has neither one value nor one value per gene.
 
     Parameters
     ----------
@@ -118,8 +126,8 @@ def score_for_init(
         ``hpa`` and ``transcr`` must be given.
     transcr : TranscrData or HPARnaData or None
         Expression data. An :class:`~raven_toolbox.init.hpa.HPARnaData` is converted with
-        :meth:`TranscrData.from_rna` without a threshold. ``None`` scores from ``hpa``
-        alone.
+        :meth:`TranscrData.from_rna` and its default threshold of 1 TPM. ``None`` scores
+        from ``hpa`` alone.
     tissue : str
         Tissue to score, compared case-insensitively. It must occur in ``hpa`` or ``transcr``.
     celltype : str or None
@@ -155,10 +163,6 @@ def score_for_init(
         raise ValueError('data_precedence must be "gene" or "reaction"')
     if isinstance(transcr, HPARnaData):
         transcr = TranscrData.from_rna(transcr)
-    if transcr is not None and len(transcr.tissues) < 2 and transcr.threshold is None:
-        raise ValueError("transcr must contain measurements for at least two celltypes/tissues "
-                         "since the score is calculated based on the expression level compared "
-                         "to the overall average")
     in_hpa = _match(hpa.df["tissue"], tissue) if hpa is not None else np.zeros(0, dtype=bool)
     in_transcr = _match(transcr.tissues, tissue) if transcr is not None else np.zeros(0, dtype=bool)
     if not in_hpa.any() and not in_transcr.any():

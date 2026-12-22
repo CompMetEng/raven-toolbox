@@ -23,7 +23,7 @@ and for RNA-seq data:
 .. code-block:: python
 
     rna = parse_hpa_rna("rna_tissue_consensus.tsv")
-    gene_scores = rna_gene_scores(rna, tissue="liver")   # ref = per-gene cross-tissue mean
+    gene_scores = rna_gene_scores(rna, tissue="liver")   # relative to 1 TPM
     rxn_scores  = score_reactions_from_genes(model, gene_scores)
 """
 from __future__ import annotations
@@ -45,6 +45,9 @@ HPA_LEVEL_SCORES: dict[str, float] = {
     "High": 20.0, "Medium": 15.0, "Low": 10.0, "None": -8.0, "Not detected": -8.0,
     "Strong": 20.0, "Moderate": 15.0, "Weak": 10.0, "Negative": -8.0,
 }
+
+#: Level (TPM) that a gene is compared with when no threshold is given, as in RAVEN's ``scoreModel``.
+DEFAULT_THRESHOLD = 1.0
 
 _HPA_HEADERS = ("Gene", "Gene name", "Tissue", "Cell type", "Level", "Reliability")
 _HPA_LEVEL_ORDER = ("High", "Medium", "Low", "Not detected")
@@ -232,7 +235,7 @@ def rna_gene_scores(
     rna: HPARnaData,
     tissue: str,
     *,
-    reference: Mapping[str, float] | float | None = None,
+    reference: Mapping[str, float] | float | None = DEFAULT_THRESHOLD,
     factor: float = 5.0,
     max_score: float = 10.0,
     min_score: float = -5.0,
@@ -241,8 +244,7 @@ def rna_gene_scores(
 
     Wrapper around :func:`raven_toolbox.init.score.gene_scores_from_expression` (the same
     ``5·ln(TPM/reference)`` scoring with clamping that is used elsewhere). The function selects
-    the tissue, derives a reference if none is given (the per-gene mean TPM over all tissues,
-    RAVEN's default for ``arrayData.threshold``), and returns ``{gene_id: score}``. As in RAVEN's
+    the tissue and returns ``{gene_id: score}``. As in RAVEN's
     ``scoreModel``, the tissue is compared case-insensitively; when ``rna`` has several names
     that differ only in case, the highest TPM of a gene over those names is used (RAVEN's
     default ``multipleCellScoring='max'``). A tissue that is not in ``rna`` raises
@@ -255,8 +257,10 @@ def rna_gene_scores(
     tissue : str
         Tissue to score, compared case-insensitively with the ``tissue`` column of ``rna``.
     reference : Mapping[str, float] or float or None
-        Keyword-only. Per-gene reference TPM, or one threshold for all genes. The default
-        ``None`` uses the mean TPM of each gene over all tissues.
+        Keyword-only. Per-gene reference TPM, or one threshold for all genes. The default is
+        1.0, which ``None`` gives too. It has changed from the mean TPM of each gene over all
+        tissues, to follow the standard for ftINIT (see
+        :class:`~raven_toolbox.init.model_scores.TranscrData`).
     factor : float
         Keyword-only; default 5.0. Multiplies ``ln(TPM/reference)``.
     max_score : float
@@ -268,7 +272,7 @@ def rna_gene_scores(
     if not matches:
         raise ValueError(f"tissue {tissue!r} not in dataset (tissues: {rna.tissues()})")
     if reference is None:
-        reference = rna.df.groupby("gene_id")["tpm"].mean().to_dict()
+        reference = DEFAULT_THRESHOLD
     sub = rna.df.loc[rna.df["tissue"].isin(matches), ["gene_id", "tpm"]]
     expression = sub.groupby("gene_id")["tpm"].max().to_dict()
     return gene_scores_from_expression(expression, reference,
