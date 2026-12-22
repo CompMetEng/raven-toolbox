@@ -24,6 +24,8 @@
 * Merge metabolites with the same name by default in `merge_compartments`, as RAVEN does (was: with the same id without the compartment suffix)
 * Merge duplicates in `merge_compartments` with `contract_model`: the widest bounds and the genes of all of them (was: the values of the first one), and leave out metabolites without a reaction
 * Name new metabolites `m_0001`, `m_0002`, ... in `add_reactions_from_equations`, `change_reaction_equations`, `add_reactions_from_model` and `add_transport_reactions`, as RAVEN does (was: `m1`, `m2`)
+* Raise `ValueError` in `get_model_from_homology` for a template of which less than 5 % of the genes are in its hits, as in RAVEN (was: a warning and an empty draft)
+* Raise `ValueError` in `get_model_from_homology` for a template that `preferred_order` leaves out (was: the template contributed nothing) and for two templates with the same id (was: the first was ignored)
 
 ### Analysis
 
@@ -153,6 +155,10 @@
 
 * Replace an E-value of 0 by 2.2e-308 in `assign_kos` (was: 1e-250, so a related KO with an E-value of 1e-290 replaced the KO with 0)
 * Report up to 500 targets per query in `run_diamond`, as BLAST+ does (was: 25, the default of DIAMOND)
+* Leave a gene to the next template of `preferred_order` in `get_model_from_homology` when the template before it loses the mapping (was: the gene could end in no template)
+* Compare the template gene with the model of its own template for `only_genes_in_models` in `get_model_from_homology` (was: with the genes of all templates)
+* Keep the references of the template reactions in `get_model_from_homology`, as in RAVEN (was: only with `preserve_notes=True`)
+* Replace the characters of a model id that a gene rule cannot hold by `_` in the placeholder genes of `get_model_from_homology`
 
 ### Localization
 
