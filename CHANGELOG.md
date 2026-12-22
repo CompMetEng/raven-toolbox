@@ -47,6 +47,7 @@
 * New: `RAVEN_MILP_SETTINGS`, `integer_model`, `add_indicators` and `backend_interface` in `utils.milp`
 * Copy a model on the highs interface in which reactions lost a metabolite (was: `AssertionError` in `model.copy()`)
 * Remove a reaction from a model on the highs interface after a metabolite that it had lost (was: `KeyError` in the next solve)
+* Change coefficients of a model on the highs interface without rewriting the expression of the metabolite each time (`unslimer` on yeast-GEM takes 2.4 s, was: 23 s)
 
 ### Lipids
 

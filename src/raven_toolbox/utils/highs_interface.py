@@ -505,12 +505,18 @@ class Constraint(interface.Constraint):
             self.problem.problem.change_constraint_name(old, value)
         super(Constraint, Constraint).name.fset(self, value)
 
+    def _change_expression(self, coefficients):
+        # Rewriting the expression of water or protons, with thousands of terms, for each changed
+        # reaction is slow, so the changes are kept until the expression is read.
+        self.__dict__.setdefault("_changes", {}).update(coefficients)
+
     def _get_expression(self):
-        # Removing a variable drops it from many long constraint expressions (water, protons); the
-        # substitution is kept back until the expression is read, which a removal loop never does.
-        removed = self.__dict__.pop("_removed_variables", None)
-        if removed:
-            self._expression = self._expression.xreplace(removed)
+        changes = self.__dict__.pop("_changes", None)
+        if changes:
+            current = _linear_coefficients(self._expression)
+            current.update(changes)
+            # optlang cannot clone an expression with the terms 0 that zero coefficients would leave.
+            self._expression = _sum(v * k for k, v in current.items() if v)
         return self._expression
 
     def coefficient_dict(self, names=True):
@@ -523,10 +529,7 @@ class Constraint(interface.Constraint):
         if self.problem is None:
             raise Exception("Can't change coefficients if constraint is not associated with a model.")
         self.problem.update()
-        current = self.coefficient_dict(names=False)
-        current.update(coefficients)
-        # optlang cannot clone an expression with the terms 0 that zero coefficients would leave.
-        self._expression = _sum(v * k for k, v in current.items() if v)
+        self._change_expression(coefficients)
         for variable, value in coefficients.items():
             linked = self.problem._variables_to_constraints_mapping.setdefault(variable.name, set())
             (linked.add if value else linked.discard)(self.name)
@@ -710,10 +713,9 @@ class Model(interface.Model):
             affected.update(self._variables_to_constraints_mapping.pop(variable.name, ()))
             variable.problem = None
             del self._variables[variable.name]
-        replacements = {variable: 0 for variable in variables}
+        removed = dict.fromkeys(variables, 0)
         for name in affected:
-            constraint = self._constraints[name]
-            constraint.__dict__.setdefault("_removed_variables", {}).update(replacements)
+            self._constraints[name]._change_expression(removed)
         # the objective rebuilds its expression from the problem when it is read
         self.problem.remove_variables(names)
 
