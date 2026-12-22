@@ -295,7 +295,7 @@ def prep_init_model(
     genes that had no reaction in the template. Task ids may repeat (for example as category
     codes) and may be empty; a task that cannot be performed is removed by its position, so a
     task with the same id that can be performed stays. Raises :class:`ValueError` when a task
-    id is not text.
+    id is not text and when ``ext_comp`` is not a compartment of the model.
 
     Parameters
     ----------
@@ -344,6 +344,10 @@ def prep_init_model(
         bad = [t.id for t in tasks if not isinstance(t.id, str)]
         if bad:
             raise ValueError(f"Task ids must be text, got {bad[0]!r} of type {type(bad[0]).__name__}")
+    compartments = sorted({m.compartment for m in template.metabolites if m.compartment})
+    if compartments and ext_comp not in compartments:
+        raise ValueError(f"The external compartment {ext_comp!r} is not in the model. "
+                         f"Set ext_comp to one of {compartments}.")
     ref_model = template.copy()
 
     if simplify:

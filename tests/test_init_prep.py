@@ -33,7 +33,7 @@ def test_prep_init_model_resets_bounds():
     ex.add_metabolites({m.metabolites.A_c: 1})
     r1.add_metabolites({m.metabolites.A_c: -1, m.metabolites.B_c: 1})
     r2.add_metabolites({m.metabolites.B_c: -1, m.metabolites.C_c: 1})
-    prep = prep_init_model(m, [], ext_comp="e", simplify=False, scale=True)
+    prep = prep_init_model(m, [], ext_comp="c", simplify=False, scale=True)
     for r in prep.min_model.reactions:
         assert r.upper_bound in (0.0, 1000.0)
 
@@ -54,7 +54,7 @@ def test_prep_init_model_resets_reversible_lower_bound():
         r = cobra.Reaction(rid, lower_bound=lb, upper_bound=ub)
         m.add_reactions([r])
         r.add_metabolites({m.metabolites.get_by_id(k): v for k, v in stoich.items()})
-    prep = prep_init_model(m, [], ext_comp="e", simplify=False, scale=True)
+    prep = prep_init_model(m, [], ext_comp="c", simplify=False, scale=True)
     assert any(r.lower_bound < 0 for r in prep.min_model.reactions)
     for r in prep.min_model.reactions:
         assert r.lower_bound in (0.0, -1000.0)
@@ -84,14 +84,14 @@ def _gene_model():
 
 def test_first_simplification_removes_every_gene_without_a_reaction():
     m = _gene_model()
-    prep = prep_init_model(m, [], ext_comp="e", simplify=True, scale=False)
+    prep = prep_init_model(m, [], ext_comp="c", simplify=True, scale=False)
     assert "RD" not in prep.ref_model.reactions
     assert sorted(g.id for g in prep.ref_model.genes) == ["g1"]
     assert sorted(g.id for g in m.genes) == ["g1", "gd", "gunused"]
 
 
 def test_prep_init_model_keeps_genes_without_simplification():
-    prep = prep_init_model(_gene_model(), [], ext_comp="e", simplify=False, scale=False)
+    prep = prep_init_model(_gene_model(), [], ext_comp="c", simplify=False, scale=False)
     assert sorted(g.id for g in prep.ref_model.genes) == ["g1", "gd", "gunused"]
 
 
@@ -113,7 +113,7 @@ def test_prep_init_model_accepts_repeated_task_ids_and_drops_failed_tasks_by_pos
 def test_prep_init_model_refuses_task_ids_that_are_not_text(ids):
     tasks = [Task(id=i) for i in ids]
     with pytest.raises(ValueError, match="Task ids must be text"):
-        prep_init_model(_gene_model(), tasks, ext_comp="e", simplify=False, scale=False)
+        prep_init_model(_gene_model(), tasks, ext_comp="c", simplify=False, scale=False)
 
 
 def _task_met_model():
@@ -186,3 +186,9 @@ def test_a_task_can_use_a_metabolite_that_the_medium_lacks():
     prep = prep_init_model(m, [task])
     assert {"ta", "R", "tb"} <= {r.id for r in prep.ref_model.reactions}
     assert prep.essential_rxns
+
+
+def test_an_unknown_external_compartment_is_an_error():
+    """Without it no reaction would be classified as import or extracellular."""
+    with pytest.raises(ValueError, match=r"'s' is not in the model.*\['c', 'e'\]"):
+        prep_init_model(_task_met_model(), None, ext_comp="s")
