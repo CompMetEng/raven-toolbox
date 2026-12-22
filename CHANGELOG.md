@@ -109,6 +109,7 @@
 * Keep the header of a sequence without a value in `header_col` in `process_protein_fasta_file` (was: an empty header)
 * Raise `ValueError` for a NaN score in `ConfidenceEntry` (was: score 1)
 * Do not count an empty `pubmed` annotation as a citation in `score_gene_association_confidence`
+* Update the first of several reactions with the same stoichiometry in `batch_curate`, as RAVEN does (was: the last)
 
 ### Conditions
 

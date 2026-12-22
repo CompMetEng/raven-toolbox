@@ -697,7 +697,8 @@ def _plan_reactions(
     by_index = "rxnIdx" in rxns_df.columns and "rxnIdx" in coeffs_df.columns
     coeffs_by_key = _group_coeffs(coeffs_df, by_index)
     name_index = name_compartment_index(model)
-    by_signature = {_stoich_signature(r): r for r in model.reactions}
+    # the first of several reactions with the same stoichiometry, as in curateModelFromTables
+    by_signature = {_stoich_signature(r): r for r in reversed(model.reactions)}
     default_ub = _stored_default_ub(model)
     known_genes = {g.id for g in model.genes}
     if genes_df is not None:
