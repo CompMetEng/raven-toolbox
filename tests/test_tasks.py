@@ -333,3 +333,18 @@ def test_duplicate_name_comp_warns_and_constrains_all():
     with pytest.warns(UserWarning, match=r"matches 2 model metabolites.*RAVEN constrains only the first"):
         (res,) = check_tasks(m, [task])
     assert res.passed
+
+
+def test_a_task_that_is_short_of_its_input_fails_with_glpk():
+    """1 a gives 0.99999 c, so the task that asks for 1 c cannot be performed."""
+    m = cobra.Model("chain")
+    a, b, c = (cobra.Metabolite(f"{x}_c", name=x, compartment="c") for x in "abc")
+    for rid, mets in {"R1": {a: -1, b: 1}, "R2": {b: -1, c: 0.99999}}.items():
+        r = cobra.Reaction(rid, lower_bound=0, upper_bound=1000)
+        m.add_reactions([r])
+        r.add_metabolites(mets)
+    m.solver = "glpk"
+    m.tolerance = 1e-9
+    m.solver.configuration.presolve = "auto"  # the default of optlang for GLPK
+    task = Task(id="T", inputs=[("a[c]", 0.0, 1.0)], outputs=[("c[c]", 1.0, 1.0)])
+    assert [r.passed for r in check_tasks(m, [task])] == [False]

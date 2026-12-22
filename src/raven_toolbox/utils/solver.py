@@ -90,7 +90,8 @@ def set_raven_tolerance(model: cobra.Model, tolerance: float = RAVEN_TOLERANCE) 
     """Give a model the solver tolerance that RAVEN uses.
 
     The model is changed in place and returned. ``cobra.Model.tolerance`` stays on the model when its
-    solver is replaced and when it is copied.
+    solver is replaced and when it is copied. A model on the glpk interface is also changed by
+    :func:`keep_infeasible`, because the presolver of GLPK does not use the tolerance.
 
     Parameters
     ----------
@@ -113,7 +114,21 @@ def set_raven_tolerance(model: cobra.Model, tolerance: float = RAVEN_TOLERANCE) 
     1e-09
     """
     model.tolerance = tolerance
+    keep_infeasible(model)
     return model
+
+
+def keep_infeasible(model: cobra.Model) -> None:
+    """Let GLPK report a linear program as infeasible when its first solve finds that, in place.
+
+    With ``presolve="auto"``, its default, optlang solves a problem that is not optimal a second
+    time with the presolver of GLPK. The presolver accepts constraints that are violated by up to
+    1e-3, whatever the tolerance of the model, so an infeasible problem is reported as optimal.
+    Models on other interfaces, and a presolve setting other than ``"auto"``, stay as they are.
+    """
+    configuration = model.solver.configuration
+    if model.problem.__name__.endswith("glpk_interface") and configuration.presolve == "auto":
+        configuration.presolve = False
 
 
 def replace_infinite_bounds(model, limit: float = 10000.0) -> None:

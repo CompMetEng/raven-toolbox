@@ -35,7 +35,7 @@ from optlang.symbolics import Zero, add
 from raven_toolbox.manipulation.add import add_reactions_from_equations
 from raven_toolbox.manipulation.boundary import close_model_in_place
 from raven_toolbox.tasks.tasklist import Task, parse_task_list
-from raven_toolbox.utils.solver import set_raven_tolerance
+from raven_toolbox.utils.solver import keep_infeasible, set_raven_tolerance
 
 _CACHE_VERSION = 1
 _ALLMETS = "ALLMETS"
@@ -280,6 +280,7 @@ def _as_tasks(tasks: str | Iterable[Task]) -> list[Task]:
 
 def _prepare_base(model: cobra.Model, close_boundaries: bool):
     base = model.copy()
+    keep_infeasible(base)
     if close_boundaries:
         # Opt-in only: RAVEN's own checkTasks does not close boundary reactions before
         # applying a task's constraints (confirmed directly — a task's inputs/outputs

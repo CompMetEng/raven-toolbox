@@ -77,10 +77,9 @@ def _solve_core(
     """Solve the LP of one blocked reaction and return the template reactions that carry flux.
 
     ``blocked_rid`` is forced to a flux of at least ``epsilon``, in the direction that ``reverse``
-    names. The direction has to be possible: GLPK reports an LP that is infeasible by less than 1e-3
-    as feasible. ``"fast"`` minimises the sum of the absolute
-    fluxes of all other reactions; ``"swift"`` maximises the flux of the irreversible template
-    reactions. A template reaction is returned when its absolute flux is above ``epsilon / 2``.
+    names. The direction has to be possible: the presolver of GLPK reports an LP that is infeasible
+    by less than 1e-3 as feasible. ``"fast"`` minimises the sum of the absolute fluxes of all other
+    reactions; ``"swift"`` maximises the flux of the irreversible template reactions. A template reaction is returned when its absolute flux is above ``epsilon / 2``.
     """
     with working as m:
         core = m.reactions.get_by_id(blocked_rid)
