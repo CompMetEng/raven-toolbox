@@ -408,3 +408,52 @@ def test_an_infeasible_problem_is_not_solved_again_with_presolve(monkeypatch):
     model.solver.optimize()
     assert model.solver.status == "infeasible"
     assert runs == ["choose", "ipm"]  # the second is the confirmation by the interior-point method
+
+
+def test_an_optimum_that_exceeds_the_tolerance_is_solved_again_from_scratch(monkeypatch):
+    """HiGHS applies the tolerance to the scaled problem.
+
+    In yeast-GEM, the deletion of a gene of the heme synthesis left the growth unchanged, with a
+    violation of 8e-8 at a tolerance of 1e-9. The violation is imitated here.
+    """
+    runs = []
+
+    class Scaled(highspy.Highs):
+        def run(self):
+            runs.append(self.getBasis().valid)
+            return super().run()
+
+        def getInfo(self):
+            info = super().getInfo()
+            if runs[-1]:  # the last solve continued from a basis
+                info.max_primal_infeasibility = 8e-8
+            return info
+
+    monkeypatch.setattr(highs_interface.highspy, "Highs", Scaled)
+    model = textbook("highs")
+    model.tolerance = 1e-9
+    model.solver.configuration.presolve = False  # a presolved solve leaves no basis
+    model.slim_optimize()
+    runs.clear()
+    model.reactions.PGI.knock_out()
+    assert model.slim_optimize() == pytest.approx(0.8631595522084156)
+    assert model.solver.status == "optimal"
+    assert runs == [True, False]
+    model.tolerance = 1e-7
+    runs.clear()
+    model.reactions.PGI.bounds = (-1000, 1000)
+    assert model.slim_optimize() == pytest.approx(0.8739215069684303)
+    assert runs == [True]
+
+
+def test_an_optimum_that_stays_imprecise_is_returned(monkeypatch):
+    class Scaled(highspy.Highs):
+        def getInfo(self):
+            info = super().getInfo()
+            info.max_primal_infeasibility = 1e-3
+            return info
+
+    monkeypatch.setattr(highs_interface.highspy, "Highs", Scaled)
+    model = textbook("highs")
+    assert model.slim_optimize() == pytest.approx(0.8739215069684303)
+    assert model.solver.status == "optimal"

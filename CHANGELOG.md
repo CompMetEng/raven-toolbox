@@ -81,6 +81,7 @@
 * Use HiGHS as the default solver when Gurobi has only the licence that `pip install gurobipy` includes, which is limited to 2000 variables (was: Gurobi, so a genome-scale model failed with "Model too large for size-limited license")
 * Solve again without presolve in the HiGHS interface when a linear program ends without a verdict, before the interior-point method (was: status `undefined` in a flux variability analysis of ecYeastGEM)
 * Do not solve a problem without an optimum a second time with presolve on the highs interface (was: twice, by optlang)
+* Solve again in the HiGHS interface when the optimum exceeds the feasibility tolerance in the units of the model, because HiGHS applies the tolerance to the scaled problem (was: the growth of yeast-GEM stayed the same after the deletion of the heme gene YOR278W, with a violation of 8e-8 at a tolerance of 1e-9)
 
 ### Lipids
 

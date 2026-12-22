@@ -50,6 +50,9 @@ _STATUS_NAMES = {
     "kObjectiveTarget": interface.SUBOPTIMAL,
 }
 
+_IMPRECISE = "imprecise"  # an optimum that violates the bounds by more than the tolerance
+_NO_VERDICT = frozenset({interface.ITERATION_LIMIT, interface.UNDEFINED, _IMPRECISE})
+
 
 def _status_of(model_status) -> str:
     for name, status in _STATUS_NAMES.items():
@@ -157,6 +160,32 @@ class Problem:
         self._solution = None
         self._objective_value = None
 
+    def _run(self):
+        """Run HiGHS and return the status.
+
+        HiGHS applies the tolerances to the scaled problem. An optimum that exceeds the feasibility
+        tolerance in the units of the model is ``_IMPRECISE``: in yeast-GEM, whose cells need heme at
+        1e-6 mmol/gDW, the deletion of a heme gene left the growth unchanged with a violation of 8e-8.
+        """
+        h = self.highs
+        h.run()
+        status = _status_of(h.getModelStatus())
+        if status == interface.OPTIMAL and not self._integer:
+            tolerance = h.getOptionValue("primal_feasibility_tolerance")[1]
+            if h.getInfo().max_primal_infeasibility > tolerance:
+                return _IMPRECISE
+        return status
+
+    def _run_from_scratch(self, presolve):
+        """Run HiGHS without a basis; ``presolve`` None keeps the setting."""
+        h = self.highs
+        h.clearSolver()
+        h.setOptionValue("simplex_iteration_limit", _iteration_limit(h.getNumRow(), False))
+        h.setOptionValue("simplex_strategy", _CHOOSE_SIMPLEX)
+        if presolve:
+            h.setOptionValue("presolve", presolve)
+        return self._run()
+
     def optimize(self):
         h = self.highs
         self._reset_solution()
@@ -177,36 +206,33 @@ class Problem:
         if self.presolve_auto:
             # a presolved solve discards the basis, so it only pays when there is none to continue from
             h.setOptionValue("presolve", "off" if only_cost_changed else "choose")
-        h.run()
-        status = _status_of(h.getModelStatus())
-        # the primal simplex can also end without a verdict or as infeasible
-        failed = {interface.ITERATION_LIMIT, interface.UNDEFINED}
-        if only_cost_changed:
-            failed.add(interface.INFEASIBLE)
+        status = self._run()
         # Solve again from scratch, and then without presolve: on an enzyme-constrained model
         # (ecYeastGEM), a presolved solve can end without a verdict where one without presolve does not.
         presolves = ["choose", "off"] if self.presolve_auto else [None]
+        imprecise = [] if continued or status != _IMPRECISE else presolves[:1]
+        # the primal simplex can also end as infeasible
+        failed = _NO_VERDICT | {interface.INFEASIBLE} if only_cost_changed else _NO_VERDICT
         for presolve in presolves if continued else presolves[1:]:
             if status not in failed or self._integer:
                 break
-            h.clearSolver()
-            h.setOptionValue("simplex_iteration_limit", _iteration_limit(h.getNumRow(), False))
-            h.setOptionValue("simplex_strategy", _CHOOSE_SIMPLEX)
-            if presolve:
-                h.setOptionValue("presolve", presolve)
-            h.run()
-            status = _status_of(h.getModelStatus())
-            failed = {interface.ITERATION_LIMIT, interface.UNDEFINED}
+            status = self._run_from_scratch(presolve)
+            if status == _IMPRECISE:
+                imprecise.append(presolve)
+            failed = _NO_VERDICT
         second_opinion = not self._integer and status in (
             interface.INFEASIBLE, interface.UNDEFINED, interface.ITERATION_LIMIT)
         if second_opinion:
             # a second opinion from the interior-point method, which does not depend on the basis
             h.setOptionValue("solver", "ipm")
             try:
-                h.run()
-                status = _status_of(h.getModelStatus())
+                status = self._run()
             finally:
                 h.setOptionValue("solver", "choose")
+            if status in (interface.UNDEFINED, interface.ITERATION_LIMIT) and imprecise:
+                status = self._run_from_scratch(imprecise[0])
+        if status == _IMPRECISE:
+            status = interface.OPTIMAL  # no solve gave a more precise one
         self._status = status
         # An unbounded problem leaves a primal feasible basis, an infeasible one a dual feasible basis.
         # HiGHS 1.16.1 can crash when the simplex method continues from the basis that the
