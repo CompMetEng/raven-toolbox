@@ -20,6 +20,7 @@ import cobra
 from raven_toolbox.init.merge import merge_linear
 from raven_toolbox.manipulation.simplify import simplify_model
 from raven_toolbox.tasks import Task, find_task_essential_reactions
+from raven_toolbox.utils.sort import reverse_reaction
 
 
 @dataclass
@@ -245,8 +246,7 @@ def _orient_forward(rxn: cobra.Reaction, direction: int) -> None:
     ``minModel1.lb(selInd) = 0``). The MILP forces the essential flux again later.
     """
     if direction < 0:  # flip so the forced (reverse) direction becomes forward
-        rxn.add_metabolites({m: -2 * c for m, c in rxn.metabolites.items()})
-        rxn.bounds = (-rxn.upper_bound, -rxn.lower_bound)
+        reverse_reaction(rxn)
     rxn.lower_bound = 0.0
 
 

@@ -536,3 +536,14 @@ def test_constrain_reversible_ignores_the_rounding_errors_of_the_solver(monkeypa
     ranges = pd.DataFrame({"minimum": [-2e-8, -5.0, -1e-3], "maximum": [5.0, 3e-9, 5.0]}, index=["R1", "R2", "R3"])
     monkeypatch.setattr(simplify, "flux_variability_analysis", lambda *args, **kwargs: ranges)
     assert constrain_reversible_reactions(m) == ["R1", "R2"]
+
+
+def test_constrain_reversible_negates_the_delta_g_of_a_reversed_reaction():
+    m = cobra.Model("t")
+    m.add_metabolites([cobra.Metabolite(x, compartment="c") for x in "ab"])
+    add_reactions_from_equations(m, [{"id": "EX_a", "equation": "a --> "}, {"id": "R", "equation": "a <=> b"},
+                                     {"id": "EX_b", "equation": " --> b"}])
+    m.reactions.R.notes["deltaG"] = "-5.0"
+    assert constrain_reversible_reactions(m) == ["R"]
+    assert m.reactions.R.reaction == "b --> a"
+    assert m.reactions.R.notes["deltaG"] == "5.0"

@@ -100,7 +100,7 @@ def negate_delta_g(rxn: cobra.Reaction) -> None:
     rxn.notes["deltaG"] = str(negated) if isinstance(value, str) else negated
 
 
-def _flip(rxn: cobra.Reaction) -> None:
+def reverse_reaction(rxn: cobra.Reaction) -> None:
     """Write ``rxn`` in the opposite direction, with its bounds, objective coefficient and Gibbs
     energy, so that the model keeps its solutions."""
     negate_delta_g(rxn)
@@ -128,7 +128,7 @@ def _sort_reversible(model: cobra.Model) -> None:
     met_index = {m.id: i for i, m in enumerate(model.metabolites)}
     for rxn in model.reactions:
         if reversible_orientation(rxn, met_index) < 0:
-            _flip(rxn)
+            reverse_reaction(rxn)
 
 
 def _sort_subsystem_order(model: cobra.Model, rng: np.random.Generator) -> None:
@@ -176,7 +176,7 @@ def _sort_subsystem_order(model: cobra.Model, rng: np.random.Generator) -> None:
 
         for k, j in enumerate(rev_local):
             if old_rev[k] == -1:
-                _flip(rxns[j])
+                reverse_reaction(rxns[j])
         slots = sorted(indices)
         placed = {rxns[order[k]].id: slots[k] for k in range(n)}
         position = {r.id: i for i, r in enumerate(model.reactions)}

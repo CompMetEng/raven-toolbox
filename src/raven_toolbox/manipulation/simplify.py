@@ -39,7 +39,7 @@ from cobra.flux_analysis import find_blocked_reactions, flux_variability_analysi
 
 from raven_toolbox.manipulation.irreversible import convert_to_irreversible
 from raven_toolbox.utils.solver import replace_infinite_bounds, set_raven_tolerance
-from raven_toolbox.utils.sort import reversible_orientation
+from raven_toolbox.utils.sort import reverse_reaction, reversible_orientation
 
 _EXP_SUFFIX = re.compile(r"_EXP_\d+$")
 
@@ -455,12 +455,8 @@ def constrain_reversible_reactions(
         if min_zero == max_zero:  # blocked, or both ends differ from 0
             continue
         if max_zero:  # only reverse flux → flip to a forward reaction
-            old_lb = rxn.lower_bound
-            rxn.add_metabolites({m: -2 * c for m, c in rxn.metabolites.items()})
-            rxn.bounds = (0.0, -old_lb)
-            rxn.objective_coefficient = -rxn.objective_coefficient
-        else:  # only forward flux
-            rxn.lower_bound = 0.0
+            reverse_reaction(rxn)
+        rxn.lower_bound = 0.0
         changed.append(rxn.id)
     return changed
 

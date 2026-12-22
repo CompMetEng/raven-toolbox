@@ -1,7 +1,7 @@
 import cobra
 import pytest
 
-from raven_toolbox.init.prep import prep_init_model, rescale_for_init
+from raven_toolbox.init.prep import _orient_forward, prep_init_model, rescale_for_init
 from raven_toolbox.tasks import Task
 
 
@@ -192,3 +192,14 @@ def test_an_unknown_external_compartment_is_an_error():
     """Without it no reaction would be classified as import or extracellular."""
     with pytest.raises(ValueError, match=r"'s' is not in the model.*\['c', 'e'\]"):
         prep_init_model(_task_met_model(), None, ext_comp="s")
+
+
+def test_a_reaction_with_a_negative_forced_direction_is_reversed():
+    rxn = cobra.Reaction("R", lower_bound=-1000, upper_bound=500)
+    rxn.add_metabolites({cobra.Metabolite("a", compartment="c"): -1, cobra.Metabolite("b", compartment="c"): 2})
+    rxn.notes["deltaG"] = "-5.0"
+    cobra.Model("m").add_reactions([rxn])
+    _orient_forward(rxn, -1)
+    assert rxn.reaction == "2 b --> a"
+    assert rxn.bounds == (0, 1000)
+    assert rxn.notes["deltaG"] == "5.0"
