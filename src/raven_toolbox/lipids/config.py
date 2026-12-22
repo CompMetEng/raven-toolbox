@@ -209,7 +209,7 @@ def read_config(config_yml: str | Path) -> LipidConfig:
     for row in _read_tsv(tables / "classes.tsv"):
         values: dict[str, Any] = {f.name: row.get("class" if f.name == "name" else f.name, "")
                   for f in fields(LipidClass)}
-        values["positions"] = int(values["positions"] or 0)
+        values["positions"] = int(float(values["positions"] or 0))
         config.classes.append(LipidClass(**values))
     for row in _read_tsv(tables / "species.tsv"):
         config.species.append(Species(

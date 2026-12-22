@@ -75,6 +75,7 @@
 * Read the members of a pool from the config in `set_lipid_composition` and `slimer` (was: from the pooling reaction, so a chain with abundance 0 in one condition stayed out in the next)
 * Raise `CompositionError` for a pool in which every chain has abundance 0 (was: `ZeroDivisionError`)
 * Count the chains of a class from its formula in `chain_balance` (was: from its positions, which gave monolysocardiolipin 4 chains)
+* Accept a number of positions such as `2.0` in `classes.tsv` (was: `ValueError`)
 
 ### Biomass
 

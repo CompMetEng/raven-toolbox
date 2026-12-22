@@ -638,3 +638,15 @@ def test_chain_balance_counts_the_chains_and_not_the_positions():
     mass = F.mass(F.parse(F.to_specific("C12H19O16P2R3", ["16:0"] * 3))) / 1000
     config.class_abundance = {"MLCL": {"REF": mass}}
     assert chain_balance(config, "REF")[1] == pytest.approx(3.0)
+
+
+def test_a_count_with_a_decimal_point_is_read_as_a_whole_number(tmp_path):
+    """A spreadsheet can write the number of acyl positions as 2.0."""
+    config = LipidConfig()
+    config.classes.append(LipidClass("PC", positions=2, name_style="", formula=""))
+    write_config(config, tmp_path / "config.yml")
+    table = next(tmp_path.rglob("classes.tsv"))
+    lines = [line.split("\t") for line in table.read_text().splitlines()]
+    lines[1][lines[0].index("positions")] = "2.0"
+    table.write_text("\n".join("\t".join(line) for line in lines) + "\n")
+    assert [c.positions for c in read_config(tmp_path / "config.yml").classes] == [2]
