@@ -8,7 +8,6 @@ parameterised module that other GEMs can configure via
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
 
 import cobra
 
@@ -42,7 +41,8 @@ def sum_biomass(model: cobra.Model, config: BiomassConfig) -> dict[str, float]:
     config : BiomassConfig
         Biomass components, their pseudoreaction names and their mass strategies. A molar mass
         in ``config.metabolite_mass`` is used instead of the mass from the formula of that
-        metabolite.
+        metabolite. ``config.proton_met`` does not count in the fractions: it balances the charge
+        of the pseudoreactions.
 
     Raises
     ------
@@ -55,7 +55,7 @@ def sum_biomass(model: cobra.Model, config: BiomassConfig) -> dict[str, float]:
     fractions: dict[str, float] = {}
     total = 0.0
     for comp in config.components:
-        f = _component_fraction(model, comp, config.metabolite_mass)
+        f = _component_fraction(model, comp, config)
         fractions[comp.name] = f
         total += f
     fractions["total"] = total
@@ -165,8 +165,7 @@ def scale_biomass(
     A ``ValueError`` is raised, before the model is changed, when the current fraction of the
     component or of ``balance_out`` is 0, or when the fraction of ``balance_out`` would become
     0 or negative. Both rescalings are first applied to a scratch copy of the
-    pseudoreactions, so an error leaves the model unchanged. The H+ rebalance adds to the
-    fractions, so they are not linear in the scaling factor.
+    pseudoreactions, so an error leaves the model unchanged.
 
     Parameters
     ----------
@@ -181,9 +180,7 @@ def scale_biomass(
         Target mass fraction of the component in g/gDW.
     balance_out : str or None
         Name of a second component that is rescaled so the components sum to ``target_total``
-        g/gDW, whatever the total was before. The sum equals ``target_total`` when the
-        rescaled pseudoreaction needs no change of its H+ coefficient; otherwise the H+
-        rebalance adds to its fraction and the total exceeds ``target_total`` by that amount.
+        g/gDW, whatever the total was before.
         Default ``None``, which rescales only ``component_name``.
     target_total : float
         Total mass fraction in g/gDW that ``balance_out`` aims for. Default 1.0. It has no
@@ -261,26 +258,26 @@ def _scratch_copy(model: cobra.Model, config: BiomassConfig) -> cobra.Model:
 
 
 def _component_fraction(
-    model: cobra.Model, comp: BiomassComponent, metabolite_mass: Mapping[str, float]
+    model: cobra.Model, comp: BiomassComponent, config: BiomassConfig
 ) -> float:
     """Compute g/gDW of a single component from its pseudoreaction."""
     try:
         rxn = _find_pseudoreaction(model, comp)
     except KeyError:
         return 0.0  # missing pseudoreaction → contributes 0
-    substrates = [(m, c) for m, c in rxn.metabolites.items() if c < 0]
+    substrates = [(m, c) for m, c in rxn.metabolites.items() if c < 0 and m.id != config.proton_met]
     if not substrates:
         return 0.0
 
     if comp.mass_strategy == "grams":
-        # Stoichiometry already in g/gDW; just sum the (negative) coefs
-        # and flip sign.
-        return -sum(c for _m, c in substrates)
+        # in g/gDW, except the metabolites with a given molar mass, which are in mmol/gDW
+        mass = config.metabolite_mass
+        return -sum(c * mass[m.id] / 1000.0 if m.id in mass else c for m, c in substrates)
 
     offset = _mw_offset(comp.mass_strategy)
     mass_g = 0.0
     for met, coef in substrates:
-        mw = metabolite_mass.get(met.id) or _formula_mw(met.formula or "")
+        mw = config.metabolite_mass.get(met.id) or _formula_mw(met.formula or "")
         if mw == 0:
             raise ValueError(
                 f"Metabolite {met.id} ({met.name!r}) has an empty "

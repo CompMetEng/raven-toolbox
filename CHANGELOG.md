@@ -35,6 +35,8 @@
 * Raise `ValueError` for an unknown metabolite in `add_reactions_from_equations` and `change_reaction_equations` by default, as RAVEN does (`allow_new_mets=False`, was: `True`)
 * Raise `ValueError` for an unknown gene in `add_reactions_from_equations` by default, as RAVEN does (`allow_new_genes=False`, was: `True`)
 * Replace the largest bounds of the model with infinity by default in `random_sampling(..., method="random_objective")`, as RAVEN does (`replace_max_bound=True`, was: `False`); with HiGHS, samples of yeast-GEM had 383 reactions in loops at 900 or more with the finite bounds and none with infinite bounds
+* Leave `proton_met` out of the mass fractions of `sum_biomass` and `scale_biomass`, as RAVEN does (was: each proton that balances the charge counted, with the offset of the strategy, so the fractions of yeast-GEM added up to 1 and now add up to 1.007 until the biomass is scaled again)
+* Convert a metabolite in `metabolite_mass` from mmol/gDW to g/gDW in a component with `mass_strategy="grams"`, as RAVEN does (was: the entry was ignored)
 
 ### Analysis
 

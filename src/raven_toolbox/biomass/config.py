@@ -21,8 +21,10 @@ from typing import Literal
 #:                          18.015 g/mol (one water released per
 #:                          polymerisation step; RNA and DNA).
 #: ``"grams"``              substrate coefficients are already in
-#:                          g/gDW (e.g. the lipid-backbone
-#:                          pseudoreaction). No MW lookup takes place.
+#:                          g/gDW (for example the lipid-backbone
+#:                          pseudoreaction), except those of the metabolites in
+#:                          ``BiomassConfig.metabolite_mass``, which are in
+#:                          mmol/gDW. No MW comes from a formula.
 #:
 #: A molar mass in ``BiomassConfig.metabolite_mass`` replaces the one from the formula in the
 #: first three strategies; the offset of the strategy is still applied to it.
@@ -102,7 +104,8 @@ class BiomassConfig:
     proton_met
         ``model.metabolites[*].id`` of the cytosolic H+ metabolite.
         :func:`rescale_pseudoreaction` sets its coefficient so that each
-        pseudoreaction is charge-balanced after rescaling.
+        pseudoreaction is charge-balanced after rescaling. It does not count in the mass
+        fractions of :func:`sum_biomass`.
     components
         Ordered tuple of :class:`BiomassComponent` describing every
         non-top-level pseudoreaction that contributes to mass.
@@ -110,7 +113,8 @@ class BiomassConfig:
         Molar mass (g/mol) by ``model.metabolites[*].id``, for metabolites whose mass the
         formula does not give, such as a lipid class with R groups in its formula (R counts as
         zero mass). :func:`sum_biomass`, and so :func:`scale_biomass`, use the mass here instead of
-        the one from the formula. A component with the ``"grams"`` strategy does not use it.
+        the one from the formula. In a component with the ``"grams"`` strategy an entry marks a
+        metabolite whose coefficient is in mmol/gDW, such as a sterol among lipid backbones.
         The mapping is copied; every mass must be finite and above zero.
     """
 
