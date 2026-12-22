@@ -187,6 +187,14 @@ def rescale_for_init(model: cobra.Model, max_stoich_diff: float = 25.0) -> None:
         rxn.add_metabolites({m: c * scale for m, c in capped.items()}, combine=False)
 
 
+def _open_exchanges(model: cobra.Model) -> dict[str, tuple[float, float]]:
+    """Open the exchange reactions to at least -1000 and 1000; return the bounds they had."""
+    old = {r.id: r.bounds for r in model.reactions if _is_exchange_reaction(r)}
+    for rid, (lower, upper) in old.items():
+        model.reactions.get_by_id(rid).bounds = (min(lower, -1000.0), max(upper, 1000.0))
+    return old
+
+
 def _restore_reactions(model: cobra.Model, saved: dict) -> None:
     """Put back the bounds, stoichiometry and objective coefficient saved per reaction id."""
     for rid, (lb, ub, stoich, objective) in saved.items():
@@ -290,6 +298,11 @@ def prep_init_model(
     several metabolites share a ``name[compartment]``, only the first in model order is kept).
     RAVEN ``prepINITModel`` does the same.
 
+    The exchange reactions are open to at least -1000 and 1000 in both simplifications and in the
+    merged model on which :func:`ftinit` selects the reactions, as in RAVEN, so the scores and not
+    the medium of the template decide on the reactions of a nutrient. The reference model, and
+    with it the extracted model, has the bounds of the template.
+
     With the first simplification, every gene left without a reaction is removed from the
     reference model afterwards (RAVEN ``prepINITModel`` removes unused genes there), including
     genes that had no reaction in the template. Task ids may repeat (for example as category
@@ -360,14 +373,18 @@ def prep_init_model(
         # flux — zero-interval, topological dead-ends, then FVA-blocked (deleteMinMax).
         # Without the FVA-blocked and zero-interval passes the MILP runs on a ~10% larger
         # model and reaches a different (bypass-heavy) optimum.
-        # The exchanges are open in the last pass: a task sets its own uptake, so it can need a
-        # reaction that is blocked only by the medium of the template.
+        # The exchanges are open meanwhile: the scores decide on a reaction that is blocked only by
+        # the medium of the template, and a task sets its own uptake.
         # prepINITModel removes the reactions but keeps every metabolite through the task check;
         # it removes the unused metabolites afterwards, except those that tasks name (below).
         template_order = {m.id: i for i, m in enumerate(ref_model.metabolites)}
         before = list(ref_model.metabolites)
+        template_bounds = _open_exchanges(ref_model)
         simplify_model(ref_model, delete_zero_interval=True, delete_dead_end=True,
-                       delete_no_flux=True, open_exchanges=True)
+                       delete_no_flux=True)
+        for rid, bounds in template_bounds.items():
+            if rid in ref_model.reactions:
+                ref_model.reactions.get_by_id(rid).bounds = bounds
         lost = [m for m in before if m.id not in ref_model.metabolites]
         if lost and tasks is not None:
             restored = [cobra.Metabolite(m.id, formula=m.formula, name=m.name, charge=m.charge,
@@ -427,14 +444,18 @@ def prep_init_model(
                 [m for m in ref_model.metabolites if not m.reactions and m.id not in keep_ids]
             )
 
-    # Orienting essentials and tightening reversibility change the bounds, the stoichiometry
-    # direction and the objective coefficient of these reactions only. They are restored on
-    # ref_model after the merge, so that the extracted model keeps the bounds of the template.
-    changeable = [r for r in ref_model.reactions if r.id in essential_pre or r.lower_bound < 0]
+    # Opening the exchanges, orienting essentials and tightening reversibility change the bounds,
+    # the stoichiometry direction and the objective coefficient of these reactions only. They are
+    # restored on ref_model after the merge, so that the extracted model keeps the bounds of the
+    # template.
+    changeable = [r for r in ref_model.reactions
+                  if r.id in essential_pre or r.lower_bound < 0 or _is_exchange_reaction(r)]
     saved = {
         r.id: (r.lower_bound, r.upper_bound, dict(r.metabolites), r.objective_coefficient)
         for r in changeable
     }
+
+    _open_exchanges(ref_model)
 
     # Orient essentials irreversibly (forced direction → forward) before merging, so
     # the merge keeps them forward and the MILP forces them with a simple lower bound.

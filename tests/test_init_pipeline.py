@@ -533,3 +533,50 @@ def test_ftinit_output_has_no_gene_without_a_reaction_also_without_simplificatio
     assert "GX" in prep.ref_model.genes
     out = ftinit(prep, rxn_scores={"R1": 1.0, "R2": 1.0})
     assert "GX" not in out.genes
+
+
+def _model_from(equations):
+    from raven_toolbox.manipulation import add_reactions_from_equations
+
+    model = cobra.Model("m")
+    model.compartments = {"e": "extracellular"}
+    add_reactions_from_equations(
+        model, [{"id": rid, "equation": eq, "bounds": bounds} for rid, eq, bounds in equations],
+        allow_new_mets=True, allow_new_genes=True, compartment="e")
+    for met in model.metabolites:
+        met.name = met.id
+    return model
+
+
+@pytest.mark.parametrize("score, kept", [(-5.0, False), (5.0, True)])
+def test_the_scores_decide_on_an_isolated_loop(score, kept):
+    """A loop merges to an empty reaction, so it is not in the model of the MILP."""
+    model = _model_from([
+        ("EX_a", "a <=> ", (-1000, 1000)), ("R", "a --> b", (0, 1000)), ("EX_b", "b --> ", (0, 1000)),
+        ("L1", "p --> q", (0, 1000)), ("L2", "q --> p", (0, 1000)),
+    ])
+    prep = prep_init_model(model)
+    assert prep.group_of["L1"] == prep.group_of["L2"] != 0
+    assert not {"L1", "L2"} & {r.id for r in prep.min_model.reactions}
+    out = ftinit(prep, rxn_scores={"R": 1.0, "L1": 2.0, "L2": score}, fill_gaps=False)
+    assert {r.id for r in out.reactions} == {"EX_a", "R", "EX_b"} | ({"L1", "L2"} if kept else set())
+    assert {"p", "q"} <= {m.id for m in out.metabolites} or not kept
+
+
+@pytest.mark.parametrize("score, kept", [(-5.0, False), (5.0, True)])
+@pytest.mark.parametrize("simplify", [True, False])
+def test_the_scores_decide_on_a_reaction_of_a_nutrient_outside_the_medium(score, kept, simplify):
+    """The exchanges are open while the reactions are selected; the bounds of the template return."""
+    model = _model_from([
+        ("EX_a", "a <=> ", (-10, 1000)), ("R1", "a --> b", (0, 1000)), ("R2", "a --> b", (0, 500)),
+        ("EX_n", "n <=> ", (0, 1000)), ("RN", "n --> b", (0, 1000)), ("EX_c", "c <=> ", (0, 0)),
+        ("EX_b", "b --> ", (0, 1000)),
+    ])
+    template = _bounds_and_stoichiometry(model)
+    prep = prep_init_model(model, simplify=simplify)
+    assert _bounds_and_stoichiometry(prep.ref_model) == {
+        rid: state for rid, state in template.items() if rid in prep.ref_model.reactions}
+    out = ftinit(prep, rxn_scores={"R1": 1.0, "R2": 1.0, "RN": score}, fill_gaps=False)
+    assert ("RN" in out.reactions) is kept
+    assert out.reactions.EX_n.bounds == (0, 1000)
+    assert out.reactions.EX_a.bounds == (-10, 1000)

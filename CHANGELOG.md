@@ -257,6 +257,8 @@
 * Accept expression of several cell types of one tissue without a threshold in `score_for_init` (was: `ValueError`)
 * Raise `ValueError` in `score_for_init` for a per-gene threshold whose length differs from the number of genes (was: the values were read in order and the remaining genes got the lowest score)
 * Keep the highest level of repeated rows of a gene, tissue and cell type in `parse_hpa`, as RAVEN does (was: all rows, which changed the average)
+* Remove reactions that form an isolated loop with a negative summed score in `ftinit`, as RAVEN does (was: every loop was kept)
+* Open the exchange reactions while `prep_init_model` and `ftinit` select reactions, and return the bounds of the template, as RAVEN does (was: the reactions of a nutrient outside the medium of the template were left out of the model or removed whatever their score)
 
 ### Comparison
 

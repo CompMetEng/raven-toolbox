@@ -1061,7 +1061,9 @@ def ftinit(
     steps as essential (in their flux direction) when the step uses ``'essential'``, and
     solves :func:`run_ftinit` on the merged model. Reactions never turned on (and not essential
     or left-in) are removed from the reference model; exchange reactions are always kept (RAVEN
-    re-adds them).
+    re-adds them). Merged reactions that cancel out, such as an isolated loop, are not in the MILP:
+    they are kept when the sum of their scores is not negative, a reaction that the last step
+    ignores counting as 0, as in RAVEN.
 
     If ``fill_gaps`` and ``prep`` carries tasks, reactions are added back to make the tasks
     feasible (:func:`raven_toolbox.init.fill_tasks`); tasks with ``should_fail`` are skipped and
@@ -1322,6 +1324,16 @@ def ftinit(
     removed_groups = {group_of[rid] for rid in deleted_min if group_of[rid] != 0}
     to_remove = {o for o in prep.orig_rxn_ids if group_of[o] and group_of[o] in removed_groups}
     to_remove |= {rid for rid in deleted_min if group_of[rid] == 0}  # unmerged
+    # A group that forms an isolated loop cancels out in the merge, so the MILP does not decide on
+    # it. It is removed when the sum of its scores in the last step is negative.
+    in_min_model = {group_of[r.id] for r in min_model.reactions}
+    loops: dict[int, list[str]] = {}
+    for rid, gid in zip(prep.orig_rxn_ids, prep.group_ids, strict=True):
+        if gid and gid not in in_min_model:
+            loops.setdefault(gid, []).append(rid)
+    for loop in loops.values():
+        if sum(rxn_scores.get(rid, 0.0) for rid in loop if rid not in to_zero) < 0:
+            to_remove.update(loop)
     # Keep the surviving originals plus all exchange reactions (always re-added).
     final_kept = (set(prep.orig_rxn_ids) - to_remove) | prep.masks.exchange
 
