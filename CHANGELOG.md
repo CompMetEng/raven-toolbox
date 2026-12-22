@@ -34,6 +34,7 @@
 * Test the current bounds of the exchange reactions by default in `remove_no_flux_reactions` and `simplify_model(delete_no_flux=True)`, as RAVEN does (`open_exchanges=False`, was: `True`); `prep_init_model` still opens them, because a task sets its own uptake
 * Raise `ValueError` for an unknown metabolite in `add_reactions_from_equations` and `change_reaction_equations` by default, as RAVEN does (`allow_new_mets=False`, was: `True`)
 * Raise `ValueError` for an unknown gene in `add_reactions_from_equations` by default, as RAVEN does (`allow_new_genes=False`, was: `True`)
+* Replace the largest bounds of the model with infinity by default in `random_sampling(..., method="random_objective")`, as RAVEN does (`replace_max_bound=True`, was: `False`); with HiGHS, samples of yeast-GEM had 383 reactions in loops at 900 or more with the finite bounds and none with infinite bounds
 
 ### Analysis
 

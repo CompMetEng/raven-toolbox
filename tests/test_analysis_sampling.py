@@ -246,3 +246,17 @@ def test_only_unbounded_objectives_raise_the_documented_error(model):
 def test_the_uniform_samplers_name_infinite_bounds(model, method):
     with pytest.raises(SamplingError, match="finite"):
         random_sampling(_with_infinite_bounds(model), 5, method=method)
+
+
+def test_the_largest_bounds_do_not_limit_the_random_objective_samples():
+    """As in RAVEN: 1000 stands for no limit, so 900 A can make 1800 B."""
+    a, b = (cobra.Metabolite(i, compartment="c") for i in "ab")
+    m = cobra.Model("m")
+    for rid, mets, ub in (("sup", {a: 1}, 900), ("conv", {a: -1, b: 2}, 1000), ("EX_b", {b: -1}, 1000)):
+        r = cobra.Reaction(rid, lower_bound=0, upper_bound=ub)
+        r.add_metabolites(mets)
+        m.add_reactions([r])
+    options = {"method": "random_objective", "seed": 1, "n_proc": 1, "good_reactions": ["conv", "EX_b"]}
+    assert random_sampling(m, 10, **options).samples["EX_b"].max() == pytest.approx(1800)
+    limited = random_sampling(m, 10, replace_max_bound=False, **options)
+    assert limited.samples["EX_b"].max() == pytest.approx(1000)

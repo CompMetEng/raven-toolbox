@@ -26,8 +26,6 @@ Differences from RAVEN's random-objective method:
   reactions that carry flux only through a loop. RAVEN runs
   ``getAllowedBounds`` and drops reactions that reach 0.999 × the model's
   largest bound, and on GECKO ecModels also the ``usage_prot_`` reactions.
-* **``replace_max_bound``** defaults to False; RAVEN's ``replaceBoundsWithInf``
-  defaults to true.
 * **Output**: a ``samples`` DataFrame shaped samples × reactions (matching
   ``cobra.sampling``), plus the reusable ``good_reactions`` list. RAVEN returns a
   reactions × samples matrix and a vector of reaction indexes.
@@ -78,7 +76,7 @@ def random_sampling(
     fixed_width_tol: float = 1e-7,
     n_objectives: int = 2,
     good_reactions: Iterable[str] | None = None,
-    replace_max_bound: bool = False,
+    replace_max_bound: bool = True,
     min_flux: bool = False,
     loopless_good_reactions: bool = True,
     exclude_reactions: Iterable[str] | None = None,
@@ -150,8 +148,9 @@ def random_sampling(
         can be passed back from a previous result to skip the one-off FVA.
     replace_max_bound:
         ``random_objective`` only: replace the largest upper bound with ``+inf`` and the
-        smallest negative lower bound with ``-inf`` before sampling, so a reaction whose
-        biological maximum exceeds the model's arbitrary cap is not pinned there. Off by default.
+        smallest negative lower bound with ``-inf`` before sampling. On by default, as in RAVEN
+        (``replaceBoundsWithInf``). With finite bounds, HiGHS can return samples in which hundreds
+        of reactions run in loops at their bounds (383 per sample on yeast-GEM).
     min_flux:
         ``random_objective`` only: re-solve each sample parsimoniously to
         minimise total flux at the optimum, which removes residual loop flux.
@@ -465,7 +464,7 @@ def _random_objective(
     *,
     n_objectives: int = 2,
     good_reactions: Iterable[str] | None = None,
-    replace_max_bound: bool = False,
+    replace_max_bound: bool = True,
     min_flux: bool = False,
     loopless_good_reactions: bool = True,
     exclude_reactions: Iterable[str] | None = None,
@@ -493,12 +492,12 @@ def _random_objective(
     replace_max_bound
         RAVEN's ``replaceBoundsWithInf``: replace the largest upper bound with
         ``+inf`` (and the smallest negative lower bound with ``-inf``) before
-        sampling, so a reaction whose biological maximum exceeds the model's
-        arbitrary cap is not pinned at it. Off by default (RAVEN's default is true). It
-        applies only to the sampling phase (``good_reactions`` is always found on
-        the finite bounds), and it can open unbounded directions through loops
-        that show up as large fluxes in non-objective reactions; with ``min_flux`` the
-        loop flux is removed.
+        sampling (default, as in RAVEN), so a reaction whose biological maximum exceeds the
+        model's arbitrary cap is not pinned at it. A loop then has no bounds at which an
+        optimal solution could run: on yeast-GEM, HiGHS gave 383 reactions per sample with a
+        flux of 900 or more with the finite bounds and none with infinite bounds. An objective
+        that contains a loop is unbounded and is drawn again. It applies only to the sampling
+        phase (``good_reactions`` is always found on the finite bounds).
     min_flux
         After maximising the random objective, re-solve parsimoniously
         (:func:`cobra.flux_analysis.pfba`) to minimise total flux at that optimum,
