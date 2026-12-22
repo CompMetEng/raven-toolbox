@@ -146,7 +146,7 @@
 * Keep reaction annotations and gene names in `merge_compartments` and `copy_to_compartment`
 * Match the metabolites of a model only with those of the models before it in `merge_models`, as RAVEN does (was: also with each other)
 * Keep the solver of the first model in `merge_models`
-* Leave the model unchanged when a specification of `add_reactions_from_equations` is invalid (was: the metabolites and reactions of the specifications before it were added)
+* Leave the model unchanged when a specification of `add_reactions_from_equations` is invalid (was: the metabolites of the specifications before it stayed in the model)
 * Leave the model unchanged when an equation of `change_reaction_equations` is invalid (was: the reactions before it were changed)
 * Sum the coefficients of metabolites with one name and compartment in `add_reactions_from_model` and `merge_models` (was: the last one)
 * Identify metabolites without a name by their id where metabolites are matched by name (was: all of them were the same metabolite)
@@ -222,7 +222,7 @@
 * Warn in `ftinit` about an unproven gap only when the schedule of the step does not accept the gap (was: also for an accepted gap)
 * Leave out reactions with score 0 from `FtInitResult.on_reactions` (was: a producer of a detected metabolite was included and the next step forced it to carry flux)
 * Treat a gene with score NaN as unscored in `remove_low_score_genes` (was: it could be removed)
-* Count a gene or complex that a rule names twice once in `score_reactions_from_genes` and `remove_low_score_genes`
+* Count a gene that a rule names twice once in `score_reactions_from_genes` and `remove_low_score_genes`
 * Merge the metabolites of a linear pathway in the order of the model in `merge_linear`, as RAVEN does (was: in the order in which the reactions name them, so another reaction of a group could remain; on yeast-GEM the result equals that of RAVEN)
 * Keep the objective in `merge_linear`: a merged reaction has the summed coefficients of its reactions (was: no objective)
 

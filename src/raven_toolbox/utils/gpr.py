@@ -52,11 +52,20 @@ def resolve_aggregators(
 
 
 def unique_operands(node: ast.BoolOp) -> list[ast.expr]:
-    """The operands of an AND or OR, each once, in the order of the rule.
+    """The operands of an AND or OR in the order of the rule, each gene once.
 
-    A gene or a complex that a rule names twice (``G1 or G1 or G2``) is one operand.
+    ``G1 or G1 or G2`` has two operands, as in RAVEN's ``scoreModel`` and ``removeLowScoreGenes``.
+    A group in parentheses that is repeated is an operand each time, also as in RAVEN.
     """
-    return list({ast.dump(value): value for value in node.values}.values())
+    genes: set[str] = set()
+    operands = []
+    for value in node.values:
+        if isinstance(value, ast.Name):
+            if value.id in genes:
+                continue
+            genes.add(value.id)
+        operands.append(value)
+    return operands
 
 
 def _contains_or(node: ast.AST | None) -> bool:

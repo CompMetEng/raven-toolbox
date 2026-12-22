@@ -87,7 +87,7 @@ def test_nan_gene_score_is_left_out_of_the_rule(gpr_model):
 
 
 def test_gene_named_twice_counts_once():
-    """``G1 or G1 or G2`` has two isozymes, as in RAVEN."""
+    """``G1 or G1 or G2`` has two isozymes, and a repeated complex counts each time, as in RAVEN."""
     m = cobra.Model("twice")
     for rid, rule in {"R": "G1 or G1 or G2", "Q": "(G1 and G2) or (G1 and G2) or G3"}.items():
         r = cobra.Reaction(rid, lower_bound=0, upper_bound=10)
@@ -95,4 +95,4 @@ def test_gene_named_twice_counts_once():
         r.gene_reaction_rule = rule
     scores = score_reactions_from_genes(m, {"G1": 1.0, "G2": 4.0, "G3": 3.0},
                                         isozyme_scoring="average")
-    assert scores == {"R": 2.5, "Q": 2.0}
+    assert scores == {"R": 2.5, "Q": pytest.approx((1 + 1 + 3) / 3)}
