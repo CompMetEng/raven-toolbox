@@ -186,6 +186,7 @@
 ### Tasks
 
 * Report a compartment that the model does not have in `ALLMETSIN[...]` as a task error (was: ignored)
+* Find the essential reactions of a task in a model with infinite bounds in `find_task_essential_reactions` (was: the task was reported as failed)
 
 ### Data
 

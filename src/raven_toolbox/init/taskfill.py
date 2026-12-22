@@ -25,12 +25,7 @@ from optlang.symbolics import add
 
 from raven_toolbox.manipulation.boundary import close_model_in_place
 from raven_toolbox.tasks import Task
-from raven_toolbox.tasks.check import (
-    _metabolite_bounds,
-    _set_constraint_bounds,
-    apply_task_constraints,
-    task_name_maps,
-)
+from raven_toolbox.tasks.check import applied_task, task_name_maps
 from raven_toolbox.utils.gpr import set_gene_rule
 from raven_toolbox.utils.milp import (
     RAVEN_MILP_SETTINGS,
@@ -63,31 +58,14 @@ class TaskFillResult:
 
 
 def _feasible(model: cobra.Model, task: Task, name_to_id, comp_to_ids) -> bool:
-    """Whether ``task`` is feasible in ``model`` (boundaries closed).
-
-    The test runs in place and is reverted. It avoids copying the (genome-scale) model for
-    each feasibility check of the task list, because a model copy per check takes longer than
-    the check.
-    ``with model:`` reverts the closed boundaries and everything ``apply_task_constraints``
-    does through cobra's API; the untracked direct edits of the metabolite mass-balance bounds
-    are saved and restored (as in check_tasks).
-    """
-    bounds, missing = _metabolite_bounds(task, name_to_id, comp_to_ids)
-    if missing:
-        return False
-    saved = {mid: (model.constraints[mid].lb, model.constraints[mid].ub) for mid in bounds}
-    try:
-        with model:
-            for rxn in model.boundary:
-                rxn.bounds = (0.0, 0.0)
-            _, error = apply_task_constraints(model, task, name_to_id, comp_to_ids)
+    """Whether ``task`` is feasible in ``model`` with closed boundaries; ``model`` is unchanged."""
+    with model:
+        close_model_in_place(model)
+        with applied_task(model, task, name_to_id, comp_to_ids) as error:
             if error is not None:
                 return False
             model.slim_optimize()
             return model.solver.status == "optimal"
-    finally:
-        for mid, (lb, ub) in saved.items():
-            _set_constraint_bounds(model.constraints[mid], lb, ub)
 
 
 def _add_reference_reactions(
@@ -195,10 +173,8 @@ def _gap_fill_task(
     expression one at a time, and on a genome-scale reference model that rebuild takes more
     time than the MILP solve itself.
 
-    The closed boundaries, the added binary variables and constraints, and the objective are
-    tracked by cobra and optlang contexts and undone by ``with reference_model:`` on the way
-    out. The metabolite constraint bounds that ``apply_task_constraints`` edits directly are saved
-    and restored by hand (as in :func:`_feasible`). The solver settings are restored by
+    The closed boundaries, the task, the added binary variables and constraints, and the
+    objective are undone on the way out. The solver settings are restored by
     :func:`~raven_toolbox.utils.milp.solve_milp`: ``reference_model`` is ``prep.ref_model``,
     which is shared by every sample built from the same :class:`~raven_toolbox.init.PrepData`.
 
@@ -214,15 +190,7 @@ def _gap_fill_task(
         candidates = [r.id for r in work.reactions if r.id not in present_ids and not r.boundary]
         if not candidates:  # nothing to add → task cannot be made feasible
             raise OptimizationError(f"gap-filling found no candidates for task {task.id!r}.")
-        name_to_id, comp_to_ids = task_name_maps(work)
-        # apply_task_constraints edits these constraint bounds directly, bypassing
-        # cobra's context tracking (same as _feasible) — snapshot before, restore after.
-        met_bounds, _ = _metabolite_bounds(task, name_to_id, comp_to_ids)
-        saved_met_bounds = {
-            mid: (work.constraints[mid].lb, work.constraints[mid].ub) for mid in met_bounds
-        }
-        try:
-            _, error = apply_task_constraints(work, task, name_to_id, comp_to_ids)
+        with applied_task(work, task, *task_name_maps(work)) as error:
             if error is not None:
                 raise OptimizationError(
                     f"task {task.id!r} could not be applied to the reference: {error}"
@@ -243,9 +211,6 @@ def _gap_fill_task(
                 chosen = _resolve_ties_fill(
                     work, indicators, cost_expr, result.objective, settings) or chosen
             return chosen
-        finally:
-            for mid, (lb, ub) in saved_met_bounds.items():
-                _set_constraint_bounds(work.constraints[mid], lb, ub)
 
 
 def fill_tasks(

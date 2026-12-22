@@ -356,3 +356,18 @@ def test_solve_time_limit_and_tolerance_apply_on_glpk():
     assert model.solver.configuration.timeout == 60
     res = find_task_essential_reactions(model, [make_test_task()], solve_time_limit=60)
     assert sorted(res.reactions) == TEST_MODEL_TASK_ESSENTIAL_PREMERGE
+
+
+def test_reactions_with_infinite_bounds():
+    """Forward and reverse reactions without a limit form a cycle, so the sum of their fluxes has
+    no maximum; the task was reported as failed."""
+    m = cobra.Model("inf")
+    a, b, c = (cobra.Metabolite(x, name=x, compartment="c") for x in "abc")
+    for rid, mets in {"R1": {a: -1, b: 1}, "R1b": {b: -1, a: 1}, "R2": {b: -1, c: 1}}.items():
+        r = cobra.Reaction(rid, lower_bound=0, upper_bound=float("inf"))
+        r.add_metabolites(mets)
+        m.add_reactions([r])
+    task = Task(id="t", description="c from a", inputs=[("a[c]", 0, 1)], outputs=[("c[c]", 1, 1)])
+    res = find_task_essential_reactions(m, [task])
+    assert res.reactions == {"R1": 1, "R2": 1}
+    assert not res.failed_tasks

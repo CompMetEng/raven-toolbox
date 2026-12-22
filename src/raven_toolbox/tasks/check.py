@@ -20,7 +20,8 @@ from __future__ import annotations
 import concurrent.futures as cf
 import json
 import warnings
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
@@ -28,6 +29,7 @@ from typing import cast
 import cobra
 from cobra.exceptions import OptimizationError
 from cobra.flux_analysis import pfba
+from cobra.util import assert_optimal
 from optlang.symbolics import Zero, add
 
 from raven_toolbox.manipulation.add import add_reactions_from_equations
@@ -206,6 +208,25 @@ def apply_task_constraints(
     return task_mets, None
 
 
+@contextmanager
+def applied_task(model: cobra.Model, task: Task, name_to_id, comp_to_ids) -> Iterator[str | None]:
+    """Apply ``task`` to ``model`` in place, yield the error of the task or ``None``, and undo it.
+
+    The model is not copied, because on a genome-scale model the copy takes longer than the solve.
+    The context of cobra undoes the reactions, metabolites, reaction bounds and objective of the
+    task. It does not track the bounds of the mass balances, which are saved and restored here.
+    """
+    bounds, _ = _metabolite_bounds(task, name_to_id, comp_to_ids)
+    saved = {mid: (model.constraints[mid].lb, model.constraints[mid].ub) for mid in bounds}
+    try:
+        with model:
+            _, error = apply_task_constraints(model, task, name_to_id, comp_to_ids)
+            yield error
+    finally:
+        for mid, (lb, ub) in saved.items():
+            _set_constraint_bounds(model.constraints[mid], lb, ub)
+
+
 def _build_task_model(
     base: cobra.Model, task: Task, name_to_id, comp_to_ids
 ) -> tuple[cobra.Model | None, set[str], str | None]:
@@ -216,30 +237,12 @@ def _build_task_model(
 
 
 def _run_task(base: cobra.Model, task: Task, name_to_id, comp_to_ids) -> TaskResult:
-    """Test one task by applying its constraints to ``base`` in place, then reverting.
-
-    The model is not copied per task, because the copy would dominate the run time of
-    ``check_tasks``. ``with base:`` reverts everything ``apply_task_constraints`` does
-    through cobra's API (temporary reactions and metabolites for equations, reaction
-    bounds, objective). The direct edits of the metabolite mass-balance bounds
-    (``model.constraints[mid]``) are not tracked by cobra; they are saved and restored
-    explicitly. The result equals that of applying the constraints to a copy of the model.
-    """
-    bounds, missing = _metabolite_bounds(task, name_to_id, comp_to_ids)
-    if missing:
-        return TaskResult(task.id, task.description, False, False,
-                          f"unknown metabolite(s): {sorted(set(missing))}")
-    saved = {mid: (base.constraints[mid].lb, base.constraints[mid].ub) for mid in bounds}
-    try:
-        with base:  # reverts temp reactions/mets, reaction bounds, objective on exit
-            _, error = apply_task_constraints(base, task, name_to_id, comp_to_ids)
-            if error is not None:
-                return TaskResult(task.id, task.description, False, False, error)
-            base.slim_optimize()
-            feasible = base.solver.status == "optimal"
-    finally:  # restore the untracked metabolite-constraint bound edits
-        for mid, (lb, ub) in saved.items():
-            _set_constraint_bounds(base.constraints[mid], lb, ub)
+    """Test one task on ``base``, which is unchanged afterwards."""
+    with applied_task(base, task, name_to_id, comp_to_ids) as error:
+        if error is not None:
+            return TaskResult(task.id, task.description, False, False, error)
+        base.slim_optimize()
+        feasible = base.solver.status == "optimal"
     return TaskResult(task.id, task.description, feasible != task.should_fail, feasible)
 
 
@@ -342,7 +345,7 @@ def _task_essential_reactions(
     2. **Shrink loop** (``getEssentialRxns.m:55-71``): minimise, then maximise, the sum of
        the candidate fluxes, each time keeping only candidates still carrying
        ``|flux| > 1e-8``; repeat within a phase until it stops shrinking, then switch
-       min→max, then stop. This yields a candidate set that does not depend on which
+       min→max, then stop. A phase whose sum has no limit ends there. This yields a candidate set that does not depend on which
        degenerate min-flux vertex the solver happened to pick.
     3. **Exact test** (``:73-79``): constrain each remaining candidate to 0 and re-solve; if
        the task is then infeasible the reaction is essential. A solve that does not report
@@ -364,22 +367,20 @@ def _task_essential_reactions(
         if r.id in original_ids and abs(fluxes.get(r.id, 0.0)) > 1e-12
     ]
 
-    n_to_check = len(candidates)
-    minimize = True
-    while candidates:
-        expr = add([task_model.reactions.get_by_id(rid).flux_expression for rid in candidates])
-        task_model.objective = task_model.problem.Objective(
-            expr, direction="min" if minimize else "max"
-        )
-        sol = task_model.optimize()
-        candidates = [rid for rid in candidates if abs(sol.fluxes[rid]) > 1e-8]
-        if len(candidates) >= n_to_check:   # no reduction this pass
-            if minimize:
-                minimize = False            # switch to the maximise phase
-            else:
-                break                       # maximise also stable → done
-        else:
-            n_to_check = len(candidates)
+    for direction in ("min", "max"):
+        while candidates:
+            expr = add([task_model.reactions.get_by_id(rid).flux_expression for rid in candidates])
+            task_model.objective = task_model.problem.Objective(expr, direction=direction)
+            task_model.slim_optimize()
+            if task_model.solver.status in ("unbounded", "infeasible_or_unbounded"):
+                break  # a cycle of reactions with infinite bounds; the task itself is feasible
+            assert_optimal(task_model)
+            left = [rid for rid in candidates
+                    if abs(task_model.reactions.get_by_id(rid).flux) > 1e-8]
+            stable = len(left) == len(candidates)
+            candidates = left
+            if stable:
+                break
 
     # Pure feasibility for the constrain-to-0 test (RAVEN solveLP with c = 0).
     task_model.objective = task_model.problem.Objective(Zero, direction="max")
