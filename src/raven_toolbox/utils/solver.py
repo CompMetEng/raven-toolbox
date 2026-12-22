@@ -135,12 +135,14 @@ def replace_infinite_bounds(model, limit: float = 10000.0) -> None:
     """Replace infinite reaction bounds with ``-limit`` and ``limit``, in place.
 
     A flux variability analysis raises an error for a reaction whose flux is unbounded. RAVEN's
-    ``haveFlux`` replaces the bounds with the same values.
+    ``haveFlux`` replaces the bounds with the same values. A finite bound stays as it is, and an
+    infinite bound becomes the other bound when that is further from 0 than ``limit``.
     """
     for rxn in model.reactions:
         lower, upper = rxn.bounds
         if math.isinf(lower) or math.isinf(upper):
-            rxn.bounds = (max(lower, -limit), min(upper, limit))
+            rxn.bounds = (min(-limit, upper) if math.isinf(lower) else lower,
+                          max(limit, lower) if math.isinf(upper) else upper)
 
 
 def maximize(model, reaction):
