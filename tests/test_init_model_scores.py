@@ -142,3 +142,9 @@ def test_two_cell_types_of_one_tissue_can_be_compared():
 def test_a_threshold_needs_one_value_per_gene(threshold):
     with pytest.raises(ValueError, match="one value per gene"):
         score_for_init(_model(), None, _transcr(threshold=threshold), "liver")
+
+
+@pytest.mark.parametrize("celltypes", [[], [None, None]])
+def test_cell_types_are_not_needed_to_score_a_tissue(celltypes):
+    data = TranscrData(["G1"], ["liver", "brain"], celltypes, np.array([[3.0, 1.0]]))
+    assert score_for_init(_model(), None, data, "liver")[1]["G1"] == pytest.approx(5 * math.log(3 / 2))

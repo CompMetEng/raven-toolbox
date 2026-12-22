@@ -159,15 +159,17 @@ def score_for_init(
         raise ValueError("transcr must contain measurements for at least two celltypes/tissues "
                          "since the score is calculated based on the expression level compared "
                          "to the overall average")
-    samples: set[tuple[str, str]] = set()
-    if hpa is not None:
-        samples |= {(t.upper(), c.upper()) for t, c in zip(hpa.df["tissue"], hpa.df["celltype"], strict=True)}
-    if transcr is not None:
-        samples |= {(t.upper(), c.upper()) for t, c in zip(transcr.tissues, transcr.celltypes, strict=True)}
-    if tissue.upper() not in {t for t, _ in samples}:
+    in_hpa = _match(hpa.df["tissue"], tissue) if hpa is not None else np.zeros(0, dtype=bool)
+    in_transcr = _match(transcr.tissues, tissue) if transcr is not None else np.zeros(0, dtype=bool)
+    if not in_hpa.any() and not in_transcr.any():
         raise ValueError("The tissue name does not match")
-    if celltype and (tissue.upper(), celltype.upper()) not in samples:
-        raise ValueError(f"The cell type {celltype!r} does not exist for the tissue {tissue!r}")
+    if celltype:
+        if hpa is not None:
+            in_hpa &= _match(hpa.df["celltype"], celltype)
+        if transcr is not None:
+            in_transcr &= _match(transcr.celltypes, celltype)
+        if not in_hpa.any() and not in_transcr.any():
+            raise ValueError(f"The cell type {celltype!r} does not exist for the tissue {tissue!r}")
 
     genes = {g.id for g in model.genes}
     array = (_array_gene_scores(transcr, genes, tissue, celltype, multiple_cell_scoring)
