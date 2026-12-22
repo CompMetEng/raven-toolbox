@@ -216,6 +216,8 @@
 * Report a compartment that the model does not have in `ALLMETSIN[...]` as a task error (was: ignored)
 * Find the essential reactions of a task in a model with infinite bounds in `find_task_essential_reactions` (was: the task was reported as failed)
 * Fail a task in `check_tasks` with GLPK when it is infeasible by less than 1e-3 (was: passed, or failed for a `should_fail` task)
+* Ignore the changed bounds of a reaction that is not in the model, with a warning, as RAVEN does (was: the task failed)
+* Fail a task whose changed bounds exclude each other, for example a lower bound above the upper bound of the model (was: `ValueError`, which ended the whole task list)
 
 ### Data
 

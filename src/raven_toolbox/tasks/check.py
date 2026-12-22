@@ -194,15 +194,22 @@ def apply_task_constraints(
             tmp = model.reactions.get_by_id(f"TASK_TMP_{i}")
             task_mets |= {m.id for m in tmp.metabolites if m.id in existing}
 
+    absent = [rxn_id for rxn_id, _, _ in task.changed if rxn_id not in model.reactions]
+    if absent:
+        warnings.warn(f"Reactions with changed bounds in task {task.id!r} are not in the model and "
+                      f"are ignored: {absent}", stacklevel=2)
     for rxn_id, new_lb, new_ub in task.changed:
-        if rxn_id not in model.reactions:
-            return set(), f"CHANGED RXN not in model: {rxn_id!r}"
+        if rxn_id in absent:
+            continue
         rxn = model.reactions.get_by_id(rxn_id)
         # An empty bound in the task list means "leave this bound as it is".
-        rxn.bounds = (
-            rxn.lower_bound if new_lb is None else new_lb,
-            rxn.upper_bound if new_ub is None else new_ub,
-        )
+        lower = rxn.lower_bound if new_lb is None else new_lb
+        upper = rxn.upper_bound if new_ub is None else new_ub
+        if lower <= upper:
+            rxn.bounds = (lower, upper)
+        else:  # a reaction cannot hold these bounds; the task is infeasible, as in RAVEN
+            rxn.bounds = (upper, upper)
+            model.add_cons_vars(model.problem.Constraint(rxn.flux_expression, lb=lower))
 
     model.objective = model.problem.Objective(Zero, direction="max")  # feasibility only
     return task_mets, None
