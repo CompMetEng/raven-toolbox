@@ -161,7 +161,7 @@ def run_ftinit(
     rank_keys: Mapping[str, str] | None = None,
     _pin_fluxes: bool = True,
     metabolomics: Mapping[str, Iterable[str]] | None = None,
-    prod_weight: float = 0.5,
+    prod_weight: float = 5.0,
     seed: int = _EXTRACT_SEED,
     threads: int = _EXTRACT_THREADS,
     feas_tol: float = _EXTRACT_TOL,
@@ -283,9 +283,8 @@ def run_ftinit(
         trade-off of RAVEN; the mass balance of the rest of the network makes the "on" flag
         meaningful). The default None adds no metabolomics terms.
     prod_weight : float
-        Reward per metabolite in the ``mon`` terms of ``metabolomics``. The default 0.5 is the
-        default of RAVEN's ``ftINITInternalAlg`` when the argument is empty. It is unused when
-        ``metabolomics`` is not given.
+        Reward per metabolite in the ``mon`` terms of ``metabolomics``. The default is 5.0, as in
+        :func:`ftinit`. It is unused when ``metabolomics`` is not given.
     seed : int
         Seed of the solver (default 1234). The MILP is degenerate, so the seed selects which of
         many equal-score optima the solver returns. Varying it measures the dependence of a
@@ -939,7 +938,7 @@ def _metabolomics_producers(prep, metabolomics: Iterable[str]) -> dict[str, set[
 def _solve_step(
     min_model, scores, step, *, essential, directions, ess_force, force_on, big_m,
     mip_gap, mip_gap_abs, time_limit, prove_abs_gap=None, resolve_ties=False,
-    rank_keys=None, pin_fluxes=True, metabolomics=None, prod_weight=0.5,
+    rank_keys=None, pin_fluxes=True, metabolomics=None, prod_weight=5.0,
     seed=_EXTRACT_SEED, threads=_EXTRACT_THREADS,
     feas_tol=_EXTRACT_TOL, opt_tol=_EXTRACT_TOL, int_feas_tol=_EXTRACT_TOL,
     presolve=_EXTRACT_PRESOLVE, backend=None,

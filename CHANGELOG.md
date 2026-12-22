@@ -256,6 +256,7 @@
 
 ### Context-specific models
 
+* Change the default `prod_weight` of `run_ftinit` to 5, as in `ftinit` (was: 0.5)
 * Continue with the next run of a step in `ftinit` when a run has no solution, as RAVEN does (was: `OptimizationError` when the first run of the last step found none in its 5 s)
 * Warn in `ftinit` about an unproven gap only when the schedule of the step does not accept the gap (was: also for an accepted gap)
 * Leave out reactions with score 0 from `FtInitResult.on_reactions` (was: a producer of a detected metabolite was included and the next step forced it to carry flux)
