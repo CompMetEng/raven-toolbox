@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 from raven_toolbox.localization import (
+    COMPARTMENTS_COMPARTMENT_MAP,
     DEFAULT_COMPARTMENT_MAP,
     LocalizationProposal,
     LocalizationResult,
@@ -196,6 +197,30 @@ def test_load_compartments_tsv(tmp_path):
     s2 = load_compartments(p, compartment_map=DEFAULT_COMPARTMENT_MAP, min_confidence=3.0)
     assert "c" not in s2.compartments
     assert s2.df.loc["YGL001C", "m"] == pytest.approx(1.0)
+
+
+def test_load_compartments_text_mining_reads_the_confidence(tmp_path):
+    """The text-mining channel has a web address in the last column."""
+    p = tmp_path / "textmining.tsv"
+    p.write_text(
+        "YGL001C\tERG26\tGO:0005739\tMitochondrion\t6.1\t3.0\thttps://example.org/a\n"
+        "YGL001C\tERG26\tGO:0005829\tCytosol\t4.2\t1.5\thttps://example.org/b\n"
+    )
+    s = load_compartments(p, compartment_map=DEFAULT_COMPARTMENT_MAP)
+    assert s.df.loc["YGL001C", "m"] == pytest.approx(1.0)
+    assert s.df.loc["YGL001C", "c"] == pytest.approx(0.5)
+
+
+def test_compartments_map_has_no_cytoplasm(tmp_path):
+    p = tmp_path / "knowledge.tsv"
+    p.write_text(
+        "g1\tn1\tGO:0005737\tCytoplasm\t5.0\n"
+        "g1\tn1\tGO:0005739\tMitochondrion\t5.0\n"
+        "g2\tn2\tGO:0005829\tCytosol\t5.0\n"
+    )
+    s = load_compartments(p, compartment_map=COMPARTMENTS_COMPARTMENT_MAP)
+    assert s.df.loc["g1"].to_dict() == {"c": 0.0, "m": 1.0}
+    assert s.df.loc["g2"].to_dict() == {"c": 1.0, "m": 0.0}
 
 
 def test_load_uniprot(tmp_path):

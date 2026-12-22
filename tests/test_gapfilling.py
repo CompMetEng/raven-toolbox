@@ -84,6 +84,29 @@ def test_fill_gaps_returns_working_model_that_unblocks(draft_and_template):
     assert "r2" not in {r.id for r in draft.reactions}
 
 
+def test_fill_gaps_connects_reactions_with_a_small_flux(draft_and_template):
+    """The uptake of 0.5 limits every flux to less than ``threshold``; the bounds are kept."""
+    draft, template = draft_and_template
+    draft.reactions.EX_A.upper_bound = 0.5
+    template.reactions.r2.upper_bound = 7
+    res = connect_blocked_reactions(draft, template)
+    assert set(res.added_reactions) == {"r2", "EX_C"}
+    assert res.newly_connected == ["r1"]
+    assert "r1" not in res.cannot_connect
+    assert res.model.reactions.EX_A.upper_bound == draft.reactions.EX_A.upper_bound == 0.5
+    assert res.model.reactions.r2.upper_bound == 7
+
+
+def test_fill_gaps_calls_a_reaction_with_a_small_flux_unblocked(draft_and_template):
+    draft, template = draft_and_template
+    draft.reactions.EX_A.upper_bound = 0.5
+    drain = cobra.Reaction("EX_B", lower_bound=0, upper_bound=1000)
+    drain.add_metabolites({draft.metabolites.B_c: -1})
+    draft.add_reactions([drain])
+    res = connect_blocked_reactions(draft, template)
+    assert res.added_reactions == res.cannot_connect == []
+
+
 def test_fill_gaps_nothing_to_do_when_unblocked(draft_and_template):
     draft, template = draft_and_template
     # give the draft its own drain so r1 is not blocked
@@ -157,12 +180,12 @@ def _chain(exchange_ub, template_specs, draft_extra=()):
     return draft, template
 
 
-def test_flux_limit_below_threshold_counts_as_blocked():
-    # Nothing can carry more than 0.5, so every draft reaction is blocked and none can be connected.
-    draft, template = _chain(0.5, [("T1", ["A"], ["C"]), ("T2", ["B"], ["E"])])
-    res = connect_blocked_reactions(draft, template)
-    assert res.added_reactions == []
-    assert set(res.cannot_connect) == {r.id for r in draft.reactions}
+def test_the_size_of_the_bounds_does_not_decide_what_is_connected():
+    template_reactions = [("T1", ["A"], ["C"]), ("T2", ["B"], ["E"])]
+    small, large = (connect_blocked_reactions(*_chain(limit, template_reactions)) for limit in (0.5, 1000))
+    assert small.added_reactions == large.added_reactions == ["T1", "T2"]
+    assert small.newly_connected == large.newly_connected
+    assert small.cannot_connect == large.cannot_connect
 
 
 def test_forced_flux_is_small_enough_for_a_shared_supply():

@@ -115,7 +115,7 @@ def assign_kos(
     *,
     cutoff: float = 1e-30,
     min_score_ratio_ko: float = 0.3,
-    min_score_ratio_g: float = 0.9,
+    min_score_ratio_g: float = 1.0,
 ) -> dict[str, list[str]]:
     """Assign genes to KOs from HMM hits, applying the cut-off and ratio filters.
 
@@ -135,13 +135,13 @@ def assign_kos(
     negative, the best (smallest) hit has ratio 1, and weaker hits have a smaller
     positive ratio.
 
-    The default cut-off is 1e-30, weaker than RAVEN's ``1e-50``, so that real but divergent
-    hits are kept; the ratio filters then remove weak members. ``min_score_ratio_g`` (default
-    0.9, RAVEN uses 0.8) sets the precision, because it resolves genes with several KOs.
-    ``min_score_ratio_ko`` (default 0.3) is kept as in RAVEN.
+    The defaults are those of RAVEN's ``getKEGGModelForOrganism``. The cut-off of 1e-30 keeps
+    real but divergent hits; the ratio filters then remove weak members. ``min_score_ratio_g``
+    resolves genes with several KOs: at the default 1.0 a gene keeps its best KO, and more than
+    one only when their E-values are equal.
     The `KEGG HMM cut-off calibration study
     <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/kegg-hmm-cutoff-calibration.md>`_
-    on raven-docs compares these settings with the KEGG gene and KO annotation of four organisms.
+    on raven-docs compares these settings with the KEGG gene and KO annotation.
 
     Parameters
     ----------
@@ -157,7 +157,7 @@ def assign_kos(
         stay in a KO. Defaults to 0.3. A value of 0 keeps all genes of a KO.
     min_score_ratio_g : float
         Smallest ratio ``log(evalue)/log(best_evalue_for_gene)`` that a KO must reach to
-        stay assigned to a gene. Defaults to 0.9.
+        stay assigned to a gene. Defaults to 1.0, which keeps the best KO of each gene.
     """
     # The ratio filters compare log(evalue)/log(best_evalue); when best == 1.0
     # the denominator is 0 → ZeroDivisionError. The default cutoff (1e-30) keeps
@@ -216,7 +216,7 @@ def get_kegg_model_from_sequences(
     model_id: str | None = None,
     cutoff: float = 1e-30,
     min_score_ratio_ko: float = 0.3,
-    min_score_ratio_g: float = 0.9,
+    min_score_ratio_g: float = 1.0,
     keep_spontaneous: bool = True,
     keep_undefined_stoich: bool = True,
     keep_incomplete: bool = True,
@@ -254,7 +254,7 @@ def get_kegg_model_from_sequences(
         to 0.3.
     min_score_ratio_g : float
         Minimum score ratio of a KO within a gene, passed to :func:`assign_kos`. Defaults
-        to 0.9.
+        to 1.0.
     keep_spontaneous : bool
         If True (default), reactions flagged ``spontaneous`` in ``rxn_flags`` are kept
         without genes.

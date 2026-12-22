@@ -211,13 +211,16 @@ def test_rna_gene_scores_use_the_highest_tpm_over_tissue_names_differing_in_case
     assert rna_gene_scores(rna, "LIVER", reference=10.0) == {"G1": pytest.approx(5 * 1.3862943611)}
 
 
-def test_rna_gene_scores_against_per_gene_mean(rna_tsv):
-    """Default reference is per-gene cross-tissue mean (RAVEN arrayData.threshold default).
+def test_rna_gene_scores_default_reference_is_1_tpm(rna_tsv):
+    """ENSG2 has 5 TPM in liver, below its mean over the tissues of 27.5."""
+    rna = parse_hpa_rna(rna_tsv)
+    g = rna_gene_scores(rna, "liver")
+    assert g == rna_gene_scores(rna, "liver", reference=1.0) == rna_gene_scores(rna, "liver", reference=None)
+    assert g["ENSG2"] == pytest.approx(5 * 1.6094379124)
 
-    ENSG1 liver TPM=100, mean across tissues=55 → log(100/55) > 0 → positive score.
-    ENSG2 liver TPM=5,   mean=27.5            → log(5/27.5) < 0 → negative score.
-    """
-    g = rna_gene_scores(parse_hpa_rna(rna_tsv), "liver")
+
+def test_rna_gene_scores_per_gene_reference(rna_tsv):
+    g = rna_gene_scores(parse_hpa_rna(rna_tsv), "liver", reference={"ENSG1": 55.0, "ENSG2": 27.5})
     assert g["ENSG1"] > 0
     assert g["ENSG2"] < 0
 

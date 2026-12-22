@@ -38,6 +38,8 @@
 * Leave `proton_met` out of the mass fractions of `sum_biomass` and `scale_biomass`, as RAVEN does (was: each proton that balances the charge counted, with the offset of the strategy, so the fractions of yeast-GEM added up to 1 and now add up to 1.007 until the biomass is scaled again)
 * Convert a metabolite in `metabolite_mass` from mmol/gDW to g/gDW in a component with `mass_strategy="grams"`, as RAVEN does (was: the entry was ignored)
 * Remove the option `variant` of `fill_gaps_fast_lp` with the variant `"swift"`, as RAVEN does (was: `"fast"`, now the only method, or `"swift"`, which maximised the flux of the template reactions and could return a different set in each run)
+* Change the default `min_score_ratio_g` of `assign_kos` and `get_kegg_model_from_sequences` to 1.0, so that a gene keeps its best KO, as in RAVEN (was: 0.9)
+* Compare expression with 1 TPM in `ftinit`, `score_for_init` and `rna_gene_scores` when no threshold or reference is given, the standard for ftINIT, as in RAVEN (was: the mean of each gene over all samples)
 
 ### Analysis
 
@@ -209,6 +211,8 @@
 * Repeat a problem that the solver calls infeasible in the search for blocked reactions, and continue with a warning when the verdict stays (was: `Infeasible`, although the model has a solution; GLPK on ecYeastGEM)
 * List every metabolite that cannot be produced in `needed_for_production` (each includes itself) and cover all of them in `min_to_connect` of `gap_report` (was: a metabolite that is consumed only with other missing metabolites was left out)
 * Set the objective of `fill_gaps_fast_lp` once instead of for every blocked reaction (was: more than 2000 s for iJO1366 without 200 of its reactions)
+* Widen the bounds to find and connect blocked reactions in `connect_blocked_reactions`, as RAVEN does (was: a reaction with a largest flux below `threshold` counted as blocked on a growth medium)
+* Add a needed template reaction with a small flux in `fill_gaps_fast_lp`, as RAVEN does (was: left out below half of `epsilon`)
 
 ### Reconstruction
 
@@ -236,6 +240,8 @@
 * Keep the raw confidence and join columns that get the same name in `LocalizationScores.with_compartments`
 * Test the copies of a reaction in several compartments in `assign_compartments(..., multi_localize=True)` for models with infinite bounds (was: a loop with an unlimited flux ended the test, and every copy was left out)
 * Read every name of a UniProt entry in `load_uniprot` and `fetch_uniprot_localization` (was: `b0720 JW0710` was one gene, which matched no gene of a model)
+* Read the text-mining files of COMPARTMENTS in `load_compartments`, as RAVEN does (was: no scores, because the last column is a web address)
+* New: `COMPARTMENTS_COMPARTMENT_MAP`, the compartment map for `load_compartments` without "cytoplasm", which ties proteins of organelles with the cytosol
 
 ### Tasks
 
@@ -253,6 +259,7 @@
 
 ### Context-specific models
 
+* Change the default `prod_weight` of `run_ftinit` to 5, as in `ftinit` (was: 0.5)
 * Continue with the next run of a step in `ftinit` when a run has no solution, as RAVEN does (was: `OptimizationError` when the first run of the last step found none in its 5 s)
 * Warn in `ftinit` about an unproven gap only when the schedule of the step does not accept the gap (was: also for an accepted gap)
 * Leave out reactions with score 0 from `FtInitResult.on_reactions` (was: a producer of a detected metabolite was included and the next step forced it to carry flux)

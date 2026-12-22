@@ -27,6 +27,7 @@ from raven_toolbox.localization.predict import (
 )
 from raven_toolbox.localization.relocate import RelocationResult, relocate_reactions
 from raven_toolbox.localization.scores import (
+    COMPARTMENTS_COMPARTMENT_MAP,
     DEFAULT_COMPARTMENT_MAP,
     LocalizationScores,
     combine_scores,
@@ -60,6 +61,7 @@ from raven_toolbox.localization.triage import (
 __all__ = [
     "AssignmentProposal",
     "GrowthCondition",
+    "COMPARTMENTS_COMPARTMENT_MAP",
     "DEFAULT_COMPARTMENT_MAP",
     "DEEPLOC_COMPARTMENT_TRUST",
     "LocalizationProposal",
