@@ -45,6 +45,7 @@ from raven_toolbox.localization.assign import (
     apply_assignment,
 )
 from raven_toolbox.localization.scores import LocalizationScores
+from raven_toolbox.utils.solver import maximize
 
 __all__ = ["assign_compartments"]
 
@@ -84,7 +85,7 @@ def _prepare_scope(model, scores, reactions_to_relocate, *, transportable, base_
         biomass_reaction = max(obj, key=lambda r: obj[r]).id
     if min_growth is None:
         with model:
-            model.objective = biomass_reaction
+            maximize(model, biomass_reaction)
             base_opt = model.slim_optimize(error_value=0.0)
         if not base_opt or base_opt <= 0:
             raise ValueError(
@@ -390,7 +391,7 @@ def _apply_medium(applied: cobra.Model, medium: Mapping[str, float] | None) -> N
 def _grow_on(applied: cobra.Model, biomass_id: str, medium: Mapping[str, float] | None) -> float:
     with applied:
         _apply_medium(applied, medium)
-        applied.objective = biomass_id
+        maximize(applied, biomass_id)
         return applied.slim_optimize(error_value=0.0) or 0.0
 
 
@@ -418,7 +419,7 @@ def _usable_transports(applied, proposal, biomass_id, min_growth, conditions, de
     for medium in media:
         with applied:
             _apply_medium(applied, medium)
-            applied.objective = biomass_id
+            maximize(applied, biomass_id)
             blocked_now = set(find_blocked_reactions(applied, processes=1))
             unblocked = set(applied.reactions.list_attr("id")) - blocked_now
         for trid, bc in tr_of.items():
@@ -442,7 +443,7 @@ def _minimize_transports(model, proposal, sc, conditions, default_compartment, u
 
     applied = apply_assignment(model, proposal, default_compartment=default_compartment,
                                base_metabolite=sc.base, universal=universal)
-    applied.objective = sc.biomass_reaction
+    maximize(applied, sc.biomass_reaction)
     tr_ids = {f"tr_{n}_{c}": (b, c)  # transport reaction id -> (base, compartment)
               for n, (b, c) in enumerate(proposal.added_transports)}
     try:
@@ -846,7 +847,7 @@ def _gapfill(applied, universal, biomass_reaction, min_growth) -> list[str]:
                 "id with the model — a likely namespace mismatch; gap-fill will find little or nothing.",
                 stacklevel=2)
 
-        work.objective = biomass_reaction
+        maximize(work, biomass_reaction)
         if (work.slim_optimize(error_value=0.0) or 0.0) < floor - 1e-9:
             return []  # unfixable even with every candidate present
         work.reactions.get_by_id(biomass_reaction).lower_bound = floor

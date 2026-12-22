@@ -45,6 +45,7 @@ The scipy interface of optlang differs from the others in ways that matter for l
 from __future__ import annotations
 
 import contextlib
+import inspect
 import math
 import os
 import warnings
@@ -54,6 +55,7 @@ from typing import Any
 
 import cobra
 import numpy as np
+from cobra.util.solver import linear_reaction_coefficients
 from scipy import sparse
 
 try:
@@ -126,6 +128,33 @@ def replace_infinite_bounds(model, limit: float = 10000.0) -> None:
             rxn.bounds = (max(lower, -limit), min(upper, limit))
 
 
+def maximize(model, reaction):
+    """Make the maximisation of one reaction the objective of a cobra model.
+
+    ``model.objective = reaction`` keeps the direction of the previous objective, which is a
+    minimisation for a model that minimises, for example, its protein use.
+
+    Parameters
+    ----------
+    model : cobra.Model
+        The model, changed in place. Inside ``with model:`` the change is undone.
+    reaction : str or cobra.Reaction
+        The reaction to maximise.
+    """
+    model.objective = reaction
+    model.objective_direction = "max"
+
+
+def maximized_coefficients(model) -> dict[str, float]:
+    """The nonzero objective coefficients by reaction id, for a format that stores no direction.
+
+    RAVEN and the YAML format of cobra maximise, so the coefficients of a minimised objective get the
+    opposite sign.
+    """
+    sign = -1.0 if model.objective_direction == "min" else 1.0
+    return {rxn.id: sign * c for rxn, c in linear_reaction_coefficients(model).items() if c}
+
+
 def optimize_model(model, **kwargs):
     """Solve a model and return its solution, also when the LP is infeasible.
 
@@ -159,6 +188,7 @@ def optimize_model(model, **kwargs):
     >>> optimize_model(model).status
     'infeasible'
     """
+    inspect.signature(model.optimize).bind(**kwargs)  # an unknown keyword is not a failed solve
     try:
         return model.optimize(**kwargs)
     except Exception:

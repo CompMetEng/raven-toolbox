@@ -26,6 +26,8 @@ from cobra.exceptions import OptimizationError
 from cobra.flux_analysis import pfba
 from scipy.stats import linregress
 
+from raven_toolbox.utils.solver import maximize
+
 # pFBA keeps the objective at this fraction of the optimum found at the same level, as
 # RAVEN's solveLP does when it minimises the flux sum (``solution.f*0.999999``). A solver
 # reports its optimum to within its feasibility tolerance, so a second solve that demands
@@ -154,13 +156,13 @@ def fseof(
     Knockdown and Knockout; it is not split into reaction and transport targets.
     """
     with model:  # find the theoretical maximum target flux
-        model.objective = target_rxn
+        maximize(model, target_rxn)
         target_opt = model.slim_optimize()
     # slim_optimize returns NaN on an infeasible model; np.isfinite catches that too.
     if target_opt is None or not np.isfinite(target_opt) or target_opt <= flux_eps:
         raise ValueError(f"{target_rxn!r} cannot carry positive flux; nothing to scan.")
     with model:  # the maximum is read from the pFBA solution, as RAVEN's solveLP(model, 1) gives it
-        model.objective = target_rxn
+        maximize(model, target_rxn)
         target_pfba = pfba(model, fraction_of_optimum=_PFBA_FRACTION).fluxes[target_rxn]
     target_max = float(target_pfba) * max_fraction
     if min_target is None:
@@ -173,7 +175,7 @@ def fseof(
     for level in levels:
         with model:
             if biomass_rxn is not None:
-                model.objective = biomass_rxn
+                maximize(model, biomass_rxn)
             target = model.reactions.get_by_id(target_rxn)
             if equality:
                 target.bounds = (level, level)

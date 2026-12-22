@@ -16,6 +16,7 @@ from pathlib import Path
 import cobra
 
 from raven_toolbox.utils.parse import subsystem_to_str
+from raven_toolbox.utils.solver import maximized_coefficients
 
 
 def _miriam_string(annotation: dict, exclude: tuple[str, ...] = ()) -> str:
@@ -171,13 +172,14 @@ def export_to_excel(
          "UPPER BOUND", "OBJECTIVE", "COMPARTMENT", "MIRIAM", "SUBSYSTEM",
          "REPLACEMENT ID", "NOTE", "REFERENCE", "CONFIDENCE SCORE"]
     )
+    objective = maximized_coefficients(model)
     for r in reactions:
         subsystem = subsystem_to_str(r.subsystem)
         lb_cell, ub_cell = _rxn_bound_cells(r, default_lb, default_ub)
         ws.append([
             None, r.id, r.name, _equation(r), _ec_codes(r), r.gene_reaction_rule,
             lb_cell, ub_cell,
-            r.objective_coefficient or None, None,
+            objective.get(r.id), None,
             _miriam_string(r.annotation, exclude=("ec-code",)), subsystem, None,
             r.notes.get("note"), r.notes.get("references"), r.notes.get("confidence_score"),
         ])

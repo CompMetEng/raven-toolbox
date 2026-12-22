@@ -29,6 +29,7 @@ from raven_toolbox.io.excel import _equation, export_to_excel
 from raven_toolbox.io.mat import write_matlab_model
 from raven_toolbox.io.metadata import get_model_metadata, set_model_metadata
 from raven_toolbox.io.yaml import write_yaml_model
+from raven_toolbox.utils.solver import maximized_coefficients
 from raven_toolbox.utils.sort import sort_identifiers
 
 _ALL_FORMATS = ("yml", "xml", "mat", "xlsx", "txt")
@@ -303,13 +304,14 @@ def _write_txt(model: cobra.Model, path: Path) -> None:
     Bounds and objective coefficients are written with the digits needed to read them back
     unchanged, and no field is padded.
     """
+    objective = maximized_coefficients(model)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("Rxn id\tFormula\tGene-reaction association\tLB\tUB\tObjective\n")
         for r in model.reactions:
             fh.write(
                 f"{r.id}\t{_equation(r).strip()}\t{r.gene_reaction_rule}\t"
                 f"{_shortest(r.lower_bound)}\t{_shortest(r.upper_bound)}\t"
-                f"{_shortest(r.objective_coefficient)}\n"
+                f"{_shortest(objective.get(r.id, 0.0))}\n"
             )
 
 

@@ -34,6 +34,7 @@ import numpy as np
 import pandas as pd
 
 from raven_toolbox.biomass.gam import get_gam, set_gam
+from raven_toolbox.utils.solver import maximize
 
 __all__ = [
     "DEFAULT_GAMS",
@@ -257,8 +258,7 @@ def min_uptake(
         substrate = model.reactions.get_by_id(config.substrate_exchange)
         substrate.lower_bound = -1000.0
         model.reactions.get_by_id(config.growth_rxn).bounds = (growth, growth)
-        model.objective = {substrate: 1.0}  # an uptake is a negative flux
-        model.objective_direction = "max"
+        maximize(model, substrate)  # an uptake is a negative flux
         value = model.slim_optimize(error_value=np.nan)
     return -value
 

@@ -36,7 +36,7 @@ from raven_toolbox.io.metadata import get_model_metadata
 from raven_toolbox.io.yaml import _default_bounds
 from raven_toolbox.utils.gpr import copy_gene, set_gene_rule
 from raven_toolbox.utils.parse import eccodes_to_list
-from raven_toolbox.utils.solver import set_raven_tolerance
+from raven_toolbox.utils.solver import maximized_coefficients, set_raven_tolerance
 
 # Field order RAVEN's exporter emits. Writing in this order means a model
 # round-tripped through here keeps the same field order as one written by
@@ -251,7 +251,8 @@ def _model_struct(model: cobra.Model) -> dict:
     struct["lb"] = _col(rxn.lower_bound for rxn in rxns)
     struct["ub"] = _col(rxn.upper_bound for rxn in rxns)
     struct["rev"] = _col(1 if rxn.reversibility else 0 for rxn in rxns)
-    struct["c"] = _col(rxn.objective_coefficient for rxn in rxns)
+    objective = maximized_coefficients(model)
+    struct["c"] = _col(objective.get(rxn.id, 0.0) for rxn in rxns)
     struct["b"] = _col(0.0 for _ in mets)
 
     struct["genes"] = _cell(gene.id for gene in genes)

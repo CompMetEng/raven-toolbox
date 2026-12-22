@@ -35,6 +35,7 @@ from raven_toolbox.localization.assign import (
     apply_assignment,
 )
 from raven_toolbox.localization.curation import _is_impermeant
+from raven_toolbox.utils.solver import maximize
 
 __all__ = ["RelocationResult", "relocate_reactions"]
 
@@ -174,7 +175,7 @@ def relocate_reactions(
         applied = apply_assignment(model, p, default_compartment=default_compartment,
                                    base_metabolite=base, universal=universal)
         if biomass_reaction and biomass_reaction in applied.reactions:
-            applied.objective = biomass_reaction
+            maximize(applied, biomass_reaction)
         return float(applied.slim_optimize(error_value=0.0) or 0.0)
 
     def _copy(p: AssignmentProposal) -> AssignmentProposal:

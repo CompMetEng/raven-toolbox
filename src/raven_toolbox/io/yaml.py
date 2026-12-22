@@ -64,7 +64,7 @@ from raven_toolbox.io.ec_data import (
 )
 from raven_toolbox.utils.gpr import set_gene_rule
 from raven_toolbox.utils.parse import eccodes_to_list
-from raven_toolbox.utils.solver import set_raven_tolerance
+from raven_toolbox.utils.solver import maximized_coefficients, set_raven_tolerance
 
 # A dedicated instance for *writing* only (reading uses _read_yaml below).
 # Mutating cobra's own YAML instance would change its width for
@@ -972,6 +972,10 @@ def write_yaml_model(
         )
 
     doc = OrderedDict(_to_plain(model_to_dict(model)))
+    objective = maximized_coefficients(model)
+    for entry in doc["reactions"]:
+        if "objective_coefficient" in entry:
+            entry["objective_coefficient"] = objective[entry["id"]]
 
     # cobra's model_to_dict serialises model.notes verbatim into doc["notes"],
     # so the three management keys we just lifted out would otherwise also

@@ -34,6 +34,7 @@
 * Fix the flux variability analysis and the freeing of blocked reactions in `sample_crhmc` (#220)
 * Score a flux that changes direction in `analyze_sampling` as a change that does not agree with the expression (was: compared with the sign of the expression change)
 * Compare a reverse flux that starts or stops by its magnitude in `analyze_sampling` (was: a reverse flux that stops counted as an increase)
+* Maximise the target and the growth in `fseof` for a model whose objective is minimised (was: minimised)
 
 ### Solvers
 
@@ -83,6 +84,7 @@
 * Keep metabolite notes, the gene order and genes without a reaction in `write_matlab_model` and `read_matlab_model`
 * Read whole-number charges as `int` in `read_matlab_model` (was: `float`)
 * Read reactions with both bounds above 1000 in `read_yaml_model` and `read_matlab_model` (was: `ValueError`)
+* Write a minimised objective as the maximisation of its negative in `write_yaml_model`, `write_matlab_model`, `export_to_excel` and `export_for_git`, whose formats store no direction (was: read back as a maximisation of the same objective)
 
 ### Curation
 
@@ -148,6 +150,10 @@
 
 * Replace an E-value of 0 by 2.2e-308 in `assign_kos` (was: 1e-250, so a related KO with an E-value of 1e-290 replaced the KO with 0)
 * Report up to 500 targets per query in `run_diamond`, as BLAST+ does (was: 25, the default of DIAMOND)
+
+### Localization
+
+* Maximise the growth in `assign_compartments` and `relocate_reactions` for a model whose objective is minimised (was: minimised)
 
 ## 3.0.0b3 (2026-11-22)
 
