@@ -265,22 +265,6 @@ def _reversible_one_way_model():
     return m
 
 
-class _FailingParams:
-    def __setattr__(self, name, value):
-        raise ValueError("tolerance out of range")
-
-
-def test_constrain_reversible_does_not_hide_a_failing_tolerance(monkeypatch):
-    """Only a solver without Gurobi parameters is skipped; other errors propagate."""
-    from types import SimpleNamespace
-
-    m = _reversible_one_way_model()
-    fake = SimpleNamespace(problem=SimpleNamespace(Params=_FailingParams()))
-    monkeypatch.setattr(cobra.Model, "solver", property(lambda self: fake))
-    with pytest.raises(ValueError, match="tolerance out of range"):
-        constrain_reversible_reactions(m)
-
-
 def test_constrain_reversible_runs_on_a_solver_without_gurobi_parameters():
     m = _reversible_one_way_model()
     m.solver = "glpk"
@@ -453,3 +437,34 @@ def test_group_linear_removes_a_cofactor_that_cancels_up_to_rounding():
     )
     group_linear_reactions(m, reserved=["IN", "OUT", "Z1", "Z2"])
     assert {x.id for x in m.reactions.get_by_id("R1").metabolites} == {"A", "C"}
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_constrain_reversible_when_the_flux_is_forced(sign):
+    """A drain of 2 forces R1 to a flux range of 2 to 10 (or -10 to -2): one direction only."""
+    m = cobra.Model("forced")
+    a, b = (cobra.Metabolite(x, compartment="c") for x in "ab")
+    for rid, mets, bounds in (("EX", {a: 1}, (0, 10)), ("R1", {a: -sign, b: sign}, (-20, 20)),
+                              ("OUT", {b: -1}, (2, 20))):
+        r = cobra.Reaction(rid, lower_bound=bounds[0], upper_bound=bounds[1])
+        r.add_metabolites(mets)
+        m.add_reactions([r])
+    before = m.tolerance
+    assert constrain_reversible_reactions(m) == ["R1"]
+    r1 = m.reactions.R1
+    assert r1.bounds == (0, 20) and r1.metabolites == {a: -1, b: 1}
+    assert m.tolerance == before
+
+
+def test_constrain_reversible_with_infinite_bounds():
+    """The FVA failed on a model without finite bounds."""
+    inf = float("inf")
+    m = cobra.Model("inf")
+    a, b = (cobra.Metabolite(x, compartment="c") for x in "ab")
+    for rid, mets, lower in (("EX", {a: 1}, 0), ("R1", {a: 1, b: -1}, -inf), ("OUT", {b: -1}, 0)):
+        r = cobra.Reaction(rid, lower_bound=lower, upper_bound=inf)
+        r.add_metabolites(mets)
+        m.add_reactions([r])
+    assert constrain_reversible_reactions(m) == ["R1"]
+    assert m.reactions.R1.bounds == (0, inf) and m.reactions.R1.metabolites == {a: -1, b: 1}
+    assert m.reactions.EX.bounds == (0, inf)

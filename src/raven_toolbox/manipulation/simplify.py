@@ -30,7 +30,6 @@ and also removes flux-blocked reactions that the first function does not.
 from __future__ import annotations
 
 import ast
-import math
 import re
 import warnings
 from collections.abc import Iterable
@@ -39,7 +38,7 @@ import cobra
 from cobra.flux_analysis import find_blocked_reactions, flux_variability_analysis
 
 from raven_toolbox.manipulation.irreversible import convert_to_irreversible
-from raven_toolbox.utils.solver import replace_infinite_bounds
+from raven_toolbox.utils.solver import replace_infinite_bounds, set_raven_tolerance
 from raven_toolbox.utils.sort import reversible_orientation
 
 _EXP_SUFFIX = re.compile(r"_EXP_\d+$")
@@ -391,15 +390,14 @@ def constrain_reversible_reactions(
     is set to 0. If it can only carry reverse flux, it is turned into a forward reaction: the
     stoichiometry and the objective coefficient are negated and the bounds become ``(0,
     -lower_bound)``. Returns the IDs of the changed reactions. A bound counts as zero when ``|flux|
-    < eps`` (default 1e-10, the threshold of RAVEN ``simplifyModel`` ``constrainReversible``). A
-    reaction with an infinite FVA range is not changed. Raises ``RuntimeError`` if the FVA fails or
+    < eps`` (default 1e-10, the threshold of RAVEN ``simplifyModel`` ``constrainReversible``). The
+    FVA uses -10000 and 10000 for infinite bounds. Raises ``RuntimeError`` if the FVA fails or
     returns NaN ranges (an infeasible model).
 
-    RAVEN runs its FVA (``getAllowedBounds`` → ``solveLP``) at ``FeasibilityTol = 1e-9``. The
-    function sets the same feasibility tolerance, and the same optimality tolerance, on the solver
-    when the solver exposes these Gurobi parameters. At the Gurobi default of 1e-6, a reaction with
-    a tiny one-way flux is misclassified, which changes its reversibility and how
-    ``group_linear_reactions`` merges it.
+    The FVA runs with the tolerance of RAVEN
+    (:data:`~raven_toolbox.utils.solver.RAVEN_TOLERANCE`), and the tolerance of the model is restored
+    after it. At the default tolerance of a solver, a reaction with a tiny one-way flux is
+    misclassified, which changes its reversibility and how ``group_linear_reactions`` merges it.
 
     Parameters
     ----------
@@ -412,20 +410,19 @@ def constrain_reversible_reactions(
     revs = [r for r in model.reactions if r.lower_bound < 0 < r.upper_bound]
     if not revs:
         return []
-    try:  # Gurobi parameters, to match RAVEN solveLP's precision; other backends have no Params
-        model.solver.problem.Params.FeasibilityTol = 1e-9
-        model.solver.problem.Params.OptimalityTol = 1e-9
-    except AttributeError:
-        pass
+    tolerance = model.tolerance
+    set_raven_tolerance(model)
     # Infeasible models surface as either OptimizationError (Gurobi/HiGHS) or
     # NaN-filled ranges (some optlang backends silently). Catch both and raise
     # a single clear error — an unguarded ``abs(NaN) < eps`` comparison silently
     # evaluates to False, letting bogus "all reactions truly reversible"
     # decisions sneak through.
     try:
-        fva = flux_variability_analysis(
-            model, reaction_list=revs, fraction_of_optimum=0.0
-        )
+        with model:
+            replace_infinite_bounds(model)
+            fva = flux_variability_analysis(
+                model, reaction_list=revs, fraction_of_optimum=0.0
+            )
     except Exception as exc:  # noqa: BLE001 - solver-family agnostic
         raise RuntimeError(
             "constrain_reversible_reactions: FVA failed — the model is likely "
@@ -433,6 +430,8 @@ def constrain_reversible_reactions(
             "(often a missing exchange or an over-constrained essential). "
             f"({exc})"
         ) from exc
+    finally:
+        model.tolerance = tolerance
     if fva[["minimum", "maximum"]].isna().any().any():
         raise RuntimeError(
             "constrain_reversible_reactions: FVA returned NaN ranges — the "
@@ -444,14 +443,10 @@ def constrain_reversible_reactions(
     for rxn in revs:
         lo = fva.at[rxn.id, "minimum"]
         hi = fva.at[rxn.id, "maximum"]
-        # Guard against ±inf ranges (unbounded objective): treat them as truly
-        # reversible rather than "zero" by the abs(·) < eps check.
-        if math.isinf(lo) or math.isinf(hi):
+        no_reverse, no_forward = lo > -eps, hi < eps
+        if no_reverse == no_forward:  # blocked, or reversible
             continue
-        min_zero, max_zero = abs(lo) < eps, abs(hi) < eps
-        if min_zero == max_zero:  # both ~0 (blocked) or both nonzero (truly reversible)
-            continue
-        if max_zero:  # only reverse flux → flip to a forward reaction
+        if no_forward:  # only reverse flux → flip to a forward reaction
             old_lb = rxn.lower_bound
             rxn.add_metabolites({m: -2 * c for m, c in rxn.metabolites.items()})
             rxn.bounds = (0.0, -old_lb)

@@ -142,6 +142,9 @@
 * Skip `from_compartment` among the target compartments in `add_transport_reactions` (was: a transport from a metabolite to itself, which cobra writes as ` <=> A`)
 * Leave out reactions whose metabolites all cancel in `copy_to_compartment`, with a warning (was: a reaction without metabolites)
 * Remove metabolites that cancel up to rounding in `group_linear_reactions` (was: a coefficient of about 1e-17 stayed)
+* Constrain a reversible reaction in `constrain_reversible_reactions` when its flux range lies on one side of 0 (was: only when one end of the range was 0)
+* Accept infinite bounds in `constrain_reversible_reactions`, and with that in `prep_init_model` (was: `RuntimeError`)
+* Apply the tolerance of RAVEN in `constrain_reversible_reactions` on every solver and restore that of the model (was: Gurobi only, and it stayed on the model)
 
 ### Gap filling
 
