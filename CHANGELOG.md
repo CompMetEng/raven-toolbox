@@ -168,7 +168,7 @@
 
 ### Reconstruction
 
-* Replace an E-value of 0 by 2.2e-308 in `assign_kos` (was: 1e-250, so a related KO with an E-value of 1e-290 replaced the KO with 0)
+* Replace an E-value of 0 in `assign_kos` by the smallest other E-value when that is below 1e-250 (was: always 1e-250, so a related KO with an E-value of 1e-290 replaced the KO with 0)
 * Report up to 500 targets per query in `run_diamond`, as BLAST+ does (was: 25, the default of DIAMOND)
 * Leave a gene to the next template of `preferred_order` in `get_model_from_homology` when the template before it loses the mapping (was: the gene could end in no template)
 * Compare the template gene with the model of its own template for `only_genes_in_models` in `get_model_from_homology` (was: with the genes of all templates)
