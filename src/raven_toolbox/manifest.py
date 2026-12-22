@@ -17,8 +17,8 @@ Usage::
     from raven_toolbox import manifest
     manifest.load_into_registries("https://github.com/CompMetEng/toolbox-assets/releases/download/manifest-v5/manifest.json")
 
-or set ``RAVEN_PYTHON_MANIFEST`` (a path or URL) and the resolvers load it lazily on first
-use::
+or set ``RAVEN_PYTHON_MANIFEST`` (a path or URL) and the resolvers merge it into their registries on
+first use::
 
     export RAVEN_PYTHON_MANIFEST=/path/to/manifest.json
 """
@@ -29,9 +29,12 @@ import os
 from pathlib import Path
 from urllib.request import urlopen
 
-#: Environment variable holding a manifest path or URL; consulted lazily by the
-#: resolvers when their registry is still empty.
+#: Environment variable holding a manifest path or URL. The resolvers of :mod:`raven_toolbox.data` and
+#: :mod:`raven_toolbox.binaries` merge that manifest into their registries on first use.
 ENV_MANIFEST = "RAVEN_PYTHON_MANIFEST"
+
+# The manifest that autoload() read last.
+_autoloaded: str | None = None
 
 #: Manifest format version this module understands.
 SUPPORTED_VERSION = 1
@@ -136,3 +139,12 @@ def load_into_registries(
     _data._DATA_REGISTRY.update(to_data_registry(manifest))
     _binaries._REGISTRY.update(to_binary_registry(manifest))
     return manifest
+
+
+def autoload() -> None:
+    """Merge the manifest of ``$RAVEN_PYTHON_MANIFEST`` into the registries, once per manifest."""
+    global _autoloaded
+    source = os.environ.get(ENV_MANIFEST)
+    if source and source != _autoloaded:
+        load_into_registries(source)
+        _autoloaded = source

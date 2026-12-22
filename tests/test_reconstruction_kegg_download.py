@@ -4,9 +4,12 @@ The network fetch needs a paid KEGG subscription, so it is not exercised here.
 We test credential resolution and the network-free extract/arrange core against
 hand-built fake archives.
 """
+import functools
 import gzip
+import http.server
 import io
 import tarfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -14,6 +17,7 @@ import pytest
 from raven_toolbox.reconstruction.kegg.download import (
     _resolve_auth,
     extract_kegg_dump,
+    fetch_kegg_files,
 )
 
 
@@ -131,3 +135,38 @@ def test_extract_requires_core_archives(tmp_path):
     _make_targz(tmp_path / "compound.tar.gz", {"compound/compound": b"CPD\n"})
     with pytest.raises(FileNotFoundError, match="required file"):
         extract_kegg_dump(tmp_path)
+
+
+class _Truncating(http.server.BaseHTTPRequestHandler):
+    """Announces 10 bytes; sends 4 of them for a file whose name contains ``cut``."""
+
+    def do_GET(self):  # noqa: N802
+        self.send_response(200)
+        self.send_header("Content-Length", "10")
+        self.end_headers()
+        self.wfile.write(b"0123" if "cut" in self.path else b"0123456789")
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def fetch(tmp_path):
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Truncating)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield functools.partial(fetch_kegg_files, tmp_path, auth=("u", "p"), progress=False,
+                            base_url=f"http://127.0.0.1:{server.server_port}")
+    server.shutdown()
+    server.server_close()
+
+
+def test_fetch_kegg_files_saves_a_complete_file(fetch, tmp_path):
+    assert fetch(files=("a/whole.gz",)) == [tmp_path / "whole.gz"]
+    assert (tmp_path / "whole.gz").read_bytes() == b"0123456789"
+
+
+def test_fetch_kegg_files_leaves_no_file_after_a_cut_connection(fetch, tmp_path):
+    """A partial file with the final name would be skipped as existing by the next run."""
+    with pytest.raises(OSError, match="4 of 10 bytes"):
+        fetch(files=("a/cut.gz",))
+    assert list(tmp_path.iterdir()) == []

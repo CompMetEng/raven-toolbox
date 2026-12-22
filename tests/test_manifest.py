@@ -177,3 +177,18 @@ def test_command_line_tools_have_a_bundle_for_macos_on_intel():
     reg = manifest.to_binary_registry(manifest.load_manifest(REPO_ROOT / "data" / "manifest.json"))
     for name in ("blast", "diamond", "hmmer"):
         assert "macos-x86_64" in reg[name]["platforms"], name
+
+
+def test_manifest_of_the_environment_replaces_the_shipped_entry(tmp_path, monkeypatch, clean_registries):
+    """The registries that raven-toolbox ships are not empty."""
+    artefact = tmp_path / "a"
+    artefact.write_bytes(b"mine")
+    files = {"a": {"url": artefact.as_uri(), "sha256": _sha256(b"mine")}}
+    shipped = {"version": "shipped", "files": {"a": {"url": "file:///none", "sha256": "0" * 64}}}
+    data._DATA_REGISTRY.update({"kegg": shipped, "transporters": shipped})
+    path = _write_manifest(tmp_path, {"manifest_version": 1,
+                                      "data": {"kegg": {"version": "mine", "files": files}}})
+    monkeypatch.setenv(manifest.ENV_MANIFEST, str(path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    assert data.ensure_data_file("kegg", "a").read_bytes() == b"mine"
+    assert data._DATA_REGISTRY["transporters"]["version"] == "shipped"

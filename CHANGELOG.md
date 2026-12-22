@@ -183,6 +183,12 @@
 
 * Report a compartment that the model does not have in `ALLMETSIN[...]` as a task error (was: ignored)
 
+### Data
+
+* Merge the manifest of `RAVEN_PYTHON_MANIFEST` into the registries of data files and binaries (was: read only when the registry was empty, which it never is)
+* Download a data file in several processes at the same time (was: they wrote to the same partial file, with `SHA256 mismatch` or `FileNotFoundError`)
+* Raise `OSError` in `fetch_kegg_files` for an incomplete download and leave no partial file (was: the partial file was used by the next run)
+
 ## 3.0.0b3 (2026-11-22)
 
 Third beta toward 3.0, with the `experiments` package, scipy solver support and a closer match of `export_for_git`, `get_model_from_homology` and `contract_model` to RAVEN. Changes are relative to 3.0.0b2.
