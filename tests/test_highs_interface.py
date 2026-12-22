@@ -1,6 +1,7 @@
 """The optlang interface to HiGHS, checked against the GLPK interface of optlang."""
 import copy
 import pickle
+import sys
 
 import cobra
 import highspy
@@ -8,7 +9,13 @@ import numpy as np
 import pytest
 from cobra.flux_analysis import flux_variability_analysis
 from cobra.io import load_model
-from optlang import Constraint, Model, Objective, Variable  # noqa: F401  (generic classes)
+from optlang import (  # noqa: F401  (generic classes)
+    Constraint,
+    Model,
+    Objective,
+    Variable,
+    glpk_interface,
+)
 
 from raven_toolbox.utils import highs_interface
 from raven_toolbox.utils.solver import set_default_solver
@@ -182,6 +189,31 @@ def test_copy_deepcopy_and_pickle_keep_the_model(kind):
     for clone in (model.copy(), copy.deepcopy(model), pickle.loads(pickle.dumps(model))):
         assert type(clone.solver).__module__ == type(model.solver).__module__
         assert clone.slim_optimize() == pytest.approx(expected, abs=1e-9)
+
+
+@pytest.mark.parametrize("limit, expected", [(2000, "highs"), (float("inf"), "gurobi")])
+def test_gurobi_is_the_default_only_with_a_licence_for_large_models(monkeypatch, limit, expected):
+    import types
+
+    import optlang
+
+    class Problem:
+        size = 0
+
+        def addVars(self, n):
+            self.size += n
+
+        def optimize(self):
+            if self.size > limit:
+                raise RuntimeError("Model too large for size-limited license")
+
+    fake = types.ModuleType("optlang.gurobi_interface")
+    fake.Model = lambda: types.SimpleNamespace(problem=Problem())
+    monkeypatch.setattr(optlang, "gurobi_interface", fake, raising=False)
+    monkeypatch.setitem(sys.modules, "optlang.gurobi_interface", fake)
+    monkeypatch.setitem(cobra.util.solver.solvers, "gurobi", glpk_interface)
+    monkeypatch.delenv("RAVEN_PYTHON_SOLVER", raising=False)
+    assert set_default_solver() == expected
 
 
 def test_default_solver_is_highs_without_gurobi(monkeypatch):

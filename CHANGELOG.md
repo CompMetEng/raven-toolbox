@@ -78,6 +78,7 @@
 * Solve again from scratch in the HiGHS interface when a solve that continues from the previous basis takes more iterations than the model has rows, and more than 1000 (was: no limit; some solves of a flux variability analysis of Human-GEM did not end in 100 minutes)
 * Solve a linear program in the HiGHS interface with the interior-point method when the simplex method from scratch takes more than ten iterations per row, and more than 10000 (was: no limit)
 * Start from scratch in the HiGHS interface when both the objective or a coefficient and the bounds or constraints changed since the last solve, or when that solve gave no optimum and left no usable basis (was: continued from the previous basis, which crashed HiGHS 1.16.1 in the removal of loops from Human-GEM)
+* Use HiGHS as the default solver when Gurobi has only the licence that `pip install gurobipy` includes, which is limited to 2000 variables (was: Gurobi, so a genome-scale model failed with "Model too large for size-limited license")
 
 ### Lipids
 

@@ -55,7 +55,7 @@ cd raven-toolbox
 pip install -e ".[dev]"
 ```
 
-Genome-scale ftINIT problems need Gurobi ([ftINIT on different solvers](https://raven-docs.readthedocs.io/en/latest/parameter-tuning/studies/init-solver-benchmark.html)), and every other model is solved with the open-source HiGHS. raven_toolbox makes Gurobi the default solver of cobra when it works and HiGHS when it does not. [Installation](https://raven-docs.readthedocs.io/en/latest/installation/python.html) describes the solver configuration.
+Genome-scale ftINIT problems need Gurobi ([ftINIT on different solvers](https://raven-docs.readthedocs.io/en/latest/parameter-tuning/studies/init-solver-benchmark.html)), and every other model is solved with the open-source HiGHS. raven_toolbox makes Gurobi the default solver of cobra when its licence allows genome-scale models and HiGHS otherwise; the licence that `pip install gurobipy` includes is limited to 2000 variables. [Installation](https://raven-docs.readthedocs.io/en/latest/installation/python.html) describes the solver configuration.
 
 ### External command-line tools
 

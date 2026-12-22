@@ -898,13 +898,19 @@ def constraint_shadow_prices(model, constraint_ids: Iterable[str]) -> np.ndarray
     return prices
 
 
+# The licence that pip installs with gurobipy allows 2000 variables.
+_GUROBI_TEST_VARIABLES = 2001
+
+
 def _gurobi_works() -> bool:
-    """Whether a Gurobi model can be created, which needs gurobipy and a licence."""
+    """Whether Gurobi solves a problem above the size limit of the licence that gurobipy includes."""
     try:
         from optlang import gurobi_interface
 
-        gurobi_interface.Model()
-    except Exception:  # not installed, or no licence
+        problem = gurobi_interface.Model().problem
+        problem.addVars(_GUROBI_TEST_VARIABLES)
+        problem.optimize()
+    except Exception:  # not installed, no licence, or a licence for small problems only
         return False
     return True
 
@@ -912,7 +918,9 @@ def _gurobi_works() -> bool:
 def set_default_solver(solver: str | None = None) -> str:
     """Set the solver of the models that cobra creates from now on.
 
-    Without a name the default is Gurobi when it is installed and licensed, and HiGHS otherwise.
+    Without a name the default is Gurobi when it is installed with a licence for genome-scale
+    models, and HiGHS otherwise. The licence that ``pip install gurobipy`` includes is limited to
+    2000 variables, so HiGHS is the default with it.
     HiGHS runs through the optlang interface of :mod:`raven_toolbox.utils.highs_interface`.
     ``raven_toolbox`` calls this function when it is imported.
 
