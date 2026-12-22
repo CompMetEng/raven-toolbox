@@ -948,8 +948,10 @@ def set_default_solver(solver: str | None = None) -> str:
     'highs'
     """
     from raven_toolbox.utils import highs_interface
+    from raven_toolbox.utils.gurobi_copy import register_gurobi_copy
 
     highs_interface.register_highs_interface()
+    register_gurobi_copy()
     config = cobra.Configuration()
     named = solver or os.environ.get("RAVEN_PYTHON_SOLVER", "").strip().lower() or None
     wanted = (named or "").lower()

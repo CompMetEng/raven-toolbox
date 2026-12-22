@@ -2,8 +2,9 @@
 
 For each blocked draft reaction, a single LP on the merged draft and template model
 minimises the sum of the absolute fluxes of all other reactions while the blocked reaction
-carries a flux of at least epsilon (FASTCORE, Vlassis 2014). The union of all template
-reactions activated across all LP solves is returned.
+carries a flux of at least epsilon (FASTCORE, Vlassis 2014). A blocked reaction that carries this
+flux in the solution for an earlier one is not solved again, as in RAVEN's ``gapFillFastLP``. The
+union of all template reactions activated across all LP solves is returned.
 
 Unlike :func:`~raven_toolbox.gapfilling.fill.connect_blocked_reactions`,
 this function solves LPs only and no MILP. The returned template set is a union
@@ -21,9 +22,9 @@ from dataclasses import dataclass, field
 import cobra
 from cobra.util import ProcessPool
 
-from raven_toolbox.gapfilling.fill import carrying_flux, flux_ranges
+from raven_toolbox.gapfilling.fill import carrying_flux
 from raven_toolbox.gapfilling.templates import add_from_templates, as_models, unique_templates
-from raven_toolbox.utils.solver import optimize_model
+from raven_toolbox.utils.solver import keep_infeasible, optimize_model
 
 # error of a flux in the solution of a solver; the LP minimises the fluxes, so a larger one is needed
 _ACTIVE_FLUX = 1e-7
@@ -46,8 +47,9 @@ class FastLPResult:
         Blocked draft reaction IDs that remain blocked even with the full
         template database added.
     candidates_per_reaction:
-        Per blocked-reaction template reaction candidates (as returned by
-        each individual LP solve).
+        Per blocked reaction that can be connected, the template reactions of the LP solution in
+        which it carries flux: its own, or the first one for another blocked reaction. Empty when
+        the LP has no solution.
     model:
         Draft model with ``added_reactions`` incorporated.
     """
@@ -71,32 +73,41 @@ def _solve_core(
     working: cobra.Model,
     blocked_rid: str,
     template_ids: list[str],
+    blocked_ids: list[str],
     *,
-    reverse: bool,
     epsilon: float,
-) -> list[str]:
-    """Solve the LP of one blocked reaction and return the template reactions that carry flux.
+) -> tuple[list[str], list[str]]:
+    """Solve the LP of one blocked reaction.
 
-    ``blocked_rid`` is forced to a flux of at least ``epsilon``, in the direction that ``reverse``
-    names. The direction has to be possible: the presolver of GLPK reports an LP that is infeasible
-    by less than 1e-3 as feasible. The LP minimises the sum of the absolute fluxes of all other
-    reactions; ``working`` has the objective of :func:`_minimise_total_flux`. A
+    Returns the template reactions that carry flux, and the reactions among ``blocked_ids`` that
+    carry a flux of ``epsilon`` in this solution. Both are empty when the LP has no solution.
+
+    ``blocked_rid`` is forced to a flux of at least ``epsilon`` in its forward direction, and in its
+    reverse direction when the forward one is not possible. The LP minimises the sum of the absolute
+    fluxes of all other reactions; ``working`` has the objective of :func:`_minimise_total_flux`. A
     template reaction is returned when its absolute flux is above ``_ACTIVE_FLUX``. It can carry
-    less than ``epsilon``, for example when it makes a metabolite with a small coefficient.
+    less than ``epsilon``, for example when it makes a metabolite with a small coefficient. A blocked
+    reaction is returned when its absolute flux reaches ``epsilon``, less 1 % for the tolerance of
+    the solver.
     """
     with working as m:
         core = m.reactions.get_by_id(blocked_rid)
         variables = (core.forward_variable, core.reverse_variable)
         lower, upper = core.bounds
-        core.bounds = (lower, min(upper, -epsilon)) if reverse else (max(lower, epsilon), upper)
         m.solver.objective.set_linear_coefficients(dict.fromkeys(variables, 0.0))
         try:
-            solution = optimize_model(m)
+            for bounds in ((max(lower, epsilon), upper), (lower, min(upper, -epsilon))):
+                if bounds[0] > bounds[1]:
+                    continue
+                core.bounds = bounds
+                solution = optimize_model(m)
+                if solution.status == "optimal":
+                    fluxes = solution.fluxes.abs()
+                    return ([rid for rid in template_ids if fluxes[rid] > _ACTIVE_FLUX],
+                            [rid for rid in blocked_ids if fluxes[rid] >= 0.99 * epsilon])
         finally:
             m.solver.objective.set_linear_coefficients(dict.fromkeys(variables, 1.0))
-        if solution.status != "optimal":
-            return []
-        return [rid for rid in template_ids if abs(solution.fluxes[rid]) > _ACTIVE_FLUX]
+    return [], []
 
 
 # --------------------------------------------------------------------------- #
@@ -107,30 +118,58 @@ def _solve_core(
 
 _WORKER_MODEL: cobra.Model | None = None
 _WORKER_TEMPLATE_IDS: list[str] | None = None
+_WORKER_BLOCKED_IDS: list[str] | None = None
 _WORKER_EPSILON: float | None = None
 
 
 def _init_worker(
     working: cobra.Model,
     template_ids: list[str],
+    blocked_ids: list[str],
     epsilon: float,
 ) -> None:
     """Pool initialiser: store the model copy of this worker (deserialised by
     ``ProcessPool``) and everything else needed to solve one
     blocked reaction's LP."""
-    global _WORKER_MODEL, _WORKER_TEMPLATE_IDS, _WORKER_EPSILON
+    global _WORKER_MODEL, _WORKER_TEMPLATE_IDS, _WORKER_BLOCKED_IDS, _WORKER_EPSILON
     _WORKER_MODEL = working
     _WORKER_TEMPLATE_IDS = template_ids
+    _WORKER_BLOCKED_IDS = blocked_ids
     _WORKER_EPSILON = epsilon
 
 
-def _solve_worker(target: tuple[str, bool]) -> list[str]:
+def _solve_worker(rid: str) -> tuple[list[str], list[str]]:
     assert _WORKER_MODEL is not None, "_solve_worker called before _init_worker"
     assert _WORKER_TEMPLATE_IDS is not None
+    assert _WORKER_BLOCKED_IDS is not None
     assert _WORKER_EPSILON is not None
-    rid, reverse = target
-    return _solve_core(_WORKER_MODEL, rid, _WORKER_TEMPLATE_IDS, reverse=reverse,
+    return _solve_core(_WORKER_MODEL, rid, _WORKER_TEMPLATE_IDS, _WORKER_BLOCKED_IDS,
                        epsilon=_WORKER_EPSILON)
+
+
+def _connect_all(targets: list[str], solve_batch, size: int) -> dict[str, list[str]]:
+    """Template reactions per target, with an LP only for targets that are not connected yet.
+
+    ``solve_batch`` solves a list of targets and returns the results of :func:`_solve_core` in the
+    same order. The results are used in the order of ``targets``, and the result of a target that an
+    earlier one of its batch has connected is discarded, so they do not depend on ``size``.
+    """
+    candidates: dict[str, list[str]] = {}
+    position = 0
+    while position < len(targets):
+        batch: list[str] = []
+        while position < len(targets) and len(batch) < size:
+            if targets[position] not in candidates:
+                batch.append(targets[position])
+            position += 1
+        for rid, (active, connected) in zip(batch, solve_batch(batch), strict=True):
+            if rid in candidates:
+                continue
+            candidates[rid] = active
+            for other in connected:
+                if not candidates.get(other):  # not connected yet, or its own LP had no solution
+                    candidates[other] = active
+    return candidates
 
 
 def fill_gaps_fast_lp(
@@ -143,9 +182,10 @@ def fill_gaps_fast_lp(
 ) -> FastLPResult:
     """LP-based gap-filling (fastGapFill).
 
-    For each blocked draft reaction, runs a single LP that activates that
-    reaction with the smallest sum of absolute fluxes. The union of all activated
-    template reactions is returned.
+    Runs an LP that activates a blocked draft reaction with the smallest sum of absolute fluxes,
+    for each one that does not carry a flux of ``epsilon`` in an earlier solution. The union of
+    all activated template reactions is returned. It depends on the order of the reactions in
+    ``model``, because the first reaction of a blocked pathway connects the others.
 
     Parameters
     ----------
@@ -160,9 +200,10 @@ def fill_gaps_fast_lp(
     n_proc:
         Worker processes for solving each blocked reaction's LP in parallel.
         Defaults to ``cobra.Configuration().processes``; 1 solves
-        serially in this process. Each blocked reaction's LP depends only on
-        the merged draft and template model (reverted after each solve via
-        ``with working as m:``) and never on the result of another blocked reaction.
+        serially in this process. The next ``n_proc`` reactions that are not connected
+        yet are solved at the same time, and the result of one that an earlier reaction of
+        these connects is discarded, so ``n_proc`` does not change which LPs are used.
+        An LP with several optimal solutions can still give another of them.
         The LPs run in ``cobra.util.ProcessPool``, which cobra's
         ``flux_variability_analysis`` also uses.
 
@@ -197,11 +238,8 @@ def fill_gaps_fast_lp(
 
     # ---- Determine which blocked reactions are rescuable in merged model ----
     in_order = [r for r in draft_ids if r in blocked]
-    ranges = flux_ranges(working, in_order)
-    # (reaction id, runs in reverse); the forward direction when both are possible
-    targets = [(r, ranges[r][1] <= epsilon) for r in in_order
-               if ranges[r][1] > epsilon or ranges[r][0] < -epsilon]
-    rescuable = [rid for rid, _ in targets]
+    can_carry = carrying_flux(working, in_order, threshold=epsilon)
+    rescuable = [rid for rid in in_order if rid in can_carry]
 
     cannot_connect = sorted(blocked - set(rescuable))
 
@@ -213,42 +251,37 @@ def fill_gaps_fast_lp(
     if verbose:
         print(
             f"fill_gaps_fast_lp: {len(rescuable)}/{len(blocked)} rescuable; "
-            "running one LP for each..."
+            "running one LP for each that no earlier solution connects..."
         )
 
     # ---- Run LP for each rescuable blocked reaction ----
-    candidates_per_rxn: dict[str, list[str]] = {}
-    all_added: set[str] = set()
-    n_skipped = 0
-
     if n_proc is None:
         n_proc = cobra.Configuration().processes
     n_proc = max(1, int(n_proc))
     _minimise_total_flux(working)
+    # The presolver of GLPK accepts a flux in an impossible direction
+    keep_infeasible(working)
 
     if n_proc == 1:
-        results = [
-            _solve_core(working, rid, template_ids, reverse=reverse, epsilon=epsilon)
-            for rid, reverse in targets
-        ]
+        found = _connect_all(
+            rescuable,
+            lambda batch: [_solve_core(working, rid, template_ids, rescuable, epsilon=epsilon)
+                           for rid in batch],
+            size=1)
     else:
         # ProcessPool (cobra.util.process_pool) handles serialising the
         # model to each worker -- including a Windows-specific performance
         # workaround -- so `working` is passed as-is, not pre-pickled.
-        chunk = max(1, len(rescuable) // (n_proc * 4))
         with ProcessPool(
             n_proc, initializer=_init_worker,
-            initargs=(working, template_ids, epsilon),
+            initargs=(working, template_ids, rescuable, epsilon),
         ) as pool:
-            results = pool.map(_solve_worker, targets, chunksize=chunk)
+            found = _connect_all(
+                rescuable, lambda batch: pool.map(_solve_worker, batch, chunksize=1), size=n_proc)
 
-    for blocked_rid, active in zip(rescuable, results, strict=True):
-        if active:
-            candidates_per_rxn[blocked_rid] = active
-            all_added.update(active)
-        else:
-            n_skipped += 1
-            candidates_per_rxn[blocked_rid] = []
+    candidates_per_rxn = {rid: found[rid] for rid in rescuable}
+    all_added = {rid for active in found.values() for rid in active}
+    n_skipped = sum(not active for active in found.values())
 
     if verbose and n_skipped:
         print(f"fill_gaps_fast_lp: {n_skipped} LP(s) returned no solution.")

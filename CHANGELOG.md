@@ -86,6 +86,8 @@
 * Solve again in the HiGHS interface when the optimum exceeds the feasibility tolerance in the units of the model, because HiGHS applies the tolerance to the scaled problem (was: the growth of yeast-GEM stayed the same after the deletion of the heme gene YOR278W, with a violation of 8e-8 at a tolerance of 1e-9)
 * Keep the tolerances, the time limit and the presolve setting in a copy of a model on the highs interface (was: the copy was solved at 1e-7, and 1e-6 for integers, while `model.tolerance` gave the value of the original)
 * Keep the options that `solver.problem.set_option` has set in a copy of a model on the highs interface, and in the model after a solve of an infeasible problem (was: the defaults of HiGHS)
+* Copy a model on the Gurobi interface with a reaction, metabolite or constraint named like a keyword of the LP format, for example `St`, `Bounds` or `end`, with `model.copy()`, `pickle` and worker processes (was: an error, or for `end` a copy without the bounds after it)
+* Keep the order of the variables, every digit of the coefficients and the constant of the objective in a copy of a model on the Gurobi interface (was: the order and the rounded numbers of the LP format, without the constant)
 * Keep the status `infeasible` of the simplex method in the HiGHS interface when the interior-point method ends without a verdict (was: `undefined`)
 * Solve models with different numbers of threads in turn on the highs interface (was: status `undefined` for the model with a set number)
 * Copy a model on the highs interface without rewriting its expressions (Human-GEM takes 1.9 s, was: 11.4 s)
@@ -213,6 +215,9 @@
 * Set the objective of `fill_gaps_fast_lp` once instead of for every blocked reaction (was: more than 2000 s for iJO1366 without 200 of its reactions)
 * Widen the bounds to find and connect blocked reactions in `connect_blocked_reactions`, as RAVEN does (was: a reaction with a largest flux below `threshold` counted as blocked on a growth medium)
 * Add a needed template reaction with a small flux in `fill_gaps_fast_lp`, as RAVEN does (was: left out below half of `epsilon`)
+* Leave out the LP of a blocked reaction in `fill_gaps_fast_lp` that already carries flux in the solution for an earlier one, as RAVEN does (iIT341 without 20 reactions, HiGHS: 1.5 s with 25 LPs, was: 5.0 s with 200)
+* Try the forward direction of a blocked reaction first in `fill_gaps_fast_lp`, and the reverse direction when that has no solution, as RAVEN does (was: a flux variability analysis of the blocked reactions to choose the direction)
+* Give a reaction without its own LP in `candidates_per_reaction` of `fill_gaps_fast_lp` the template reactions of the first solution that connects it
 
 ### Reconstruction
 

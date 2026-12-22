@@ -19,7 +19,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 import cobra
-from cobra.flux_analysis import flux_variability_analysis
 from cobra.util import assert_optimal
 from optlang.symbolics import add
 
@@ -76,18 +75,6 @@ def _flux_space(model: cobra.Model, net_production: bool) -> Iterator[cobra.Mode
     finally:
         for mid, ub in steady_state_ub.items():
             model.constraints[mid].ub = ub
-
-
-def flux_ranges(model: cobra.Model, reaction_ids: list[str]) -> dict[str, tuple[float, float]]:
-    """Lowest and highest flux of each reaction in ``reaction_ids``, see :func:`_flux_space`."""
-    if not reaction_ids:
-        return {}
-    with _flux_space(model, net_production=False) as m:
-        fva = flux_variability_analysis(
-            m, reaction_list=reaction_ids, fraction_of_optimum=0.0, processes=1
-        )
-    return {rid: (float(low), float(high))
-            for rid, low, high in zip(fva.index, fva["minimum"], fva["maximum"], strict=True)}
 
 
 def carrying_flux(

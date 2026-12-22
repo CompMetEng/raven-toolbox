@@ -118,10 +118,9 @@ def two_independent_gaps():
 
 
 def test_parallel_matches_serial(two_independent_gaps):
-    """n_proc=2 must yield the same result as n_proc=1 (same set of added
-    reactions, same per-reaction candidates -- each blocked reaction's LP
-    only depends on the shared merged model, reverted after each solve, so
-    running them in worker processes shouldn't change anything)."""
+    """n_proc=2 yields the same result as n_proc=1: the same added reactions and the same
+    candidates per reaction. EX_A and r1 are solved at the same time, and the result of r1 is
+    discarded because the solution for EX_A connects it."""
     draft, template = two_independent_gaps
     serial = fill_gaps_fast_lp(draft, template, verbose=False, n_proc=1)
     parallel = fill_gaps_fast_lp(draft, template, verbose=False, n_proc=2)
@@ -203,9 +202,49 @@ def test_the_objective_over_all_reactions_is_set_once(two_independent_gaps, monk
     monkeypatch.setattr(fast_lp, "_solve_core", recorded)
     draft, template = two_independent_gaps
     result = fill_gaps_fast_lp(draft, template, verbose=False, n_proc=1)
-    assert len(result.candidates_per_reaction) > 1
+    assert len(result.candidates_per_reaction) == 4
     assert len(calls) == 1
-    assert coefficients == [{1.0}] * len(result.candidates_per_reaction)
+    assert coefficients == [{1.0}] * 2  # one LP for EX_A and r1, one for EX_D and r3
+
+
+def _solutions(connects):
+    """A stand-in for the LPs: target -> (template reactions, reactions connected)."""
+    solved = []
+
+    def solve_batch(batch):
+        solved.extend(batch)
+        return [connects[rid] for rid in batch]
+
+    return solve_batch, solved
+
+
+@pytest.mark.parametrize("size, solved_ids", [(1, "acd"), (2, "abcd"), (4, "abcd")])
+def test_a_connected_reaction_is_not_solved_again(size, solved_ids):
+    """The solution for a connects b; the one of b is discarded when both are solved together."""
+    from raven_toolbox.gapfilling.fast_lp import _connect_all
+
+    connects = {"a": (["T1"], ["a", "b"]), "b": (["T9"], ["b"]), "c": ([], []), "d": (["T2"], ["c", "d"])}
+    solve_batch, solved = _solutions(connects)
+    found = _connect_all(list("abcd"), solve_batch, size)
+    assert "".join(solved) == solved_ids
+    assert found == {"a": ["T1"], "b": ["T1"], "c": ["T2"], "d": ["T2"]}
+
+
+def test_a_blocked_pathway_takes_one_lp_and_is_connected(monkeypatch):
+    """Five reactions in a row wait for the same template reaction."""
+    from raven_toolbox.gapfilling import fast_lp
+    from raven_toolbox.gapfilling.fill import carrying_flux
+
+    chain = {f"r{i}": ({f"M{i}_c": -1, f"M{i + 1}_c": 1}, (0, 1000)) for i in range(5)}
+    draft, template = _models(
+        {"EX_0": ({"M0_c": -1}, (-10, 0)), **chain}, {"T": ({"M5_c": -1}, (0, 1000))})
+    solve, solved = fast_lp._solve_core, []
+    monkeypatch.setattr(fast_lp, "_solve_core",
+                        lambda model, rid, *args, **kwargs: solved.append(rid) or solve(model, rid, *args, **kwargs))
+    result = fill_gaps_fast_lp(draft, template, n_proc=1, verbose=False)
+    assert solved == ["EX_0"]
+    assert result.candidates_per_reaction == dict.fromkeys(["EX_0", *chain], ["T"])
+    assert carrying_flux(result.model, result.newly_connected, threshold=1e-4) == {"EX_0", *chain}
 
 
 def test_keeps_a_template_reaction_with_a_small_flux():
