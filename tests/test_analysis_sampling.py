@@ -4,6 +4,7 @@ import sys
 
 import cobra
 import numpy as np
+import pandas as pd
 import pytest
 
 from raven_toolbox.analysis import (
@@ -236,11 +237,28 @@ def test_an_unbounded_random_objective_is_drawn_again(model, n_proc):
     assert result.samples.abs().to_numpy().max() <= 10 + 1e-6
 
 
-def test_only_unbounded_objectives_raise_the_documented_error(model):
-    for suppress in (False, True):
-        with pytest.raises(cobra.exceptions.OptimizationError, match="bounded solution"):
-            random_sampling(model, 1, method="random_objective", seed=1, n_proc=1, n_objectives=1,
-                            good_reactions=["r_f"], replace_max_bound=True, suppress_errors=suppress)
+@pytest.mark.parametrize("suppress", [False, True])
+def test_only_unbounded_objectives_raise_the_documented_error(model, suppress):
+    options = {"method": "random_objective", "seed": 1, "n_proc": 1, "n_objectives": 1,
+               "good_reactions": ["r_f"], "suppress_errors": suppress, "replace_max_bound": False}
+    with pytest.raises(cobra.exceptions.OptimizationError, match="bounded solution"):
+        random_sampling(_with_infinite_bounds(model), 1, **options)
+
+
+@pytest.mark.parametrize("n_proc", [1, 2])
+def test_the_bounds_of_the_model_are_used_when_the_objectives_are_unbounded_without_them(n_proc):
+    """As in Human-GEM, whose exchange reactions are open to the largest bound."""
+    a, b = (cobra.Metabolite(i, compartment="c") for i in "ab")
+    m = cobra.Model("m")
+    for rid, mets in (("EX_a", {a: -1}), ("conv", {a: -1, b: 1}), ("EX_b", {b: -1})):
+        r = cobra.Reaction(rid, lower_bound=-1000, upper_bound=1000)
+        r.add_metabolites(mets)
+        m.add_reactions([r])
+    options = {"method": "random_objective", "seed": 1, "n_proc": n_proc, "good_reactions": ["conv", "EX_a"]}
+    with pytest.warns(UserWarning, match="replace_max_bound=False"):
+        samples = random_sampling(m, 6, **options).samples
+    pd.testing.assert_frame_equal(samples, random_sampling(m, 6, replace_max_bound=False, **options).samples)
+    assert m.reactions.EX_a.bounds == (-1000, 1000)
 
 
 @pytest.mark.parametrize("method", ["achr", "chrr"])

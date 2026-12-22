@@ -150,7 +150,8 @@ def random_sampling(
         ``random_objective`` only: replace the largest upper bound with ``+inf`` and the
         smallest negative lower bound with ``-inf`` before sampling. On by default, as in RAVEN
         (``replaceBoundsWithInf``). With finite bounds, HiGHS can return samples in which hundreds
-        of reactions run in loops at their bounds (383 per sample on yeast-GEM).
+        of reactions run in loops at their bounds (383 per sample on yeast-GEM). The bounds of the
+        model are used, with a warning, when the objectives are unbounded without them.
     min_flux:
         ``random_objective`` only: re-solve each sample parsimoniously to
         minimise total flux at the optimum, which removes residual loop flux.
@@ -494,8 +495,11 @@ def _random_objective(
         model's arbitrary cap is not pinned at it. A loop then has no bounds at which an
         optimal solution could run: on yeast-GEM, HiGHS gave 383 reactions per sample with a
         flux of 900 or more with the finite bounds and none with infinite bounds. An objective
-        that contains a loop is unbounded and is drawn again. It applies only to the sampling
-        phase (``good_reactions`` is always found on the finite bounds).
+        that contains a loop is unbounded and is drawn again. When a sample finds no bounded
+        objective in ``max_attempts`` draws, a warning is given and all samples are drawn with the
+        bounds of the model. This is the case for Human-GEM with its exchange reactions open to the
+        largest bound. The option applies only to the sampling phase (``good_reactions`` is always
+        found on the finite bounds).
     min_flux
         After maximising the random objective, re-solve parsimoniously
         (:func:`cobra.flux_analysis.pfba`) to minimise total flux at that optimum,
@@ -526,7 +530,7 @@ def _random_objective(
     """
     if n_samples <= 0:
         raise ValueError("n_samples must be positive.")
-    model = model.copy()
+    original, model = model, model.copy()
 
     model.objective = model.problem.Objective(0)
     if model.slim_optimize(error_value=None) is None:
@@ -576,27 +580,41 @@ def _random_objective(
         n_proc = cobra.Configuration().processes
     n_proc = max(1, int(n_proc))
 
-    if n_proc == 1:
-        good_rxn_objs = [model.reactions.get_by_id(r) for r in good_reactions]
-        for i, seed_seq in tasks:
-            samples[i, :] = _draw_one_sample(
-                model, good_rxn_objs, n_objectives, min_flux, max_attempts,
-                suppress_errors, reaction_ids, seed_seq, i,
-            )
-    else:
-        # ProcessPool (cobra.util.process_pool) handles serialising the
-        # model to each worker -- including a Windows-specific performance
-        # workaround -- so `model` is passed as-is, not pre-pickled.
-        chunk = max(1, n_samples // (n_proc * 4))
-        with ProcessPool(
-            n_proc, initializer=_init_worker,
-            initargs=(
-                model, good_reactions, reaction_ids, n_objectives, min_flux,
-                max_attempts, suppress_errors,
-            ),
-        ) as pool:
-            for i, fluxes in enumerate(pool.map(_sample_worker, tasks, chunksize=chunk)):
-                samples[i, :] = fluxes
+    try:
+        if n_proc == 1:
+            good_rxn_objs = [model.reactions.get_by_id(r) for r in good_reactions]
+            for i, seed_seq in tasks:
+                samples[i, :] = _draw_one_sample(
+                    model, good_rxn_objs, n_objectives, min_flux, max_attempts,
+                    suppress_errors, reaction_ids, seed_seq, i,
+                )
+        else:
+            # ProcessPool (cobra.util.process_pool) handles serialising the
+            # model to each worker -- including a Windows-specific performance
+            # workaround -- so `model` is passed as-is, not pre-pickled.
+            chunk = max(1, n_samples // (n_proc * 4))
+            with ProcessPool(
+                n_proc, initializer=_init_worker,
+                initargs=(
+                    model, good_reactions, reaction_ids, n_objectives, min_flux,
+                    max_attempts, suppress_errors,
+                ),
+            ) as pool:
+                for i, fluxes in enumerate(pool.map(_sample_worker, tasks, chunksize=chunk)):
+                    samples[i, :] = fluxes
+    except OptimizationError as error:
+        if not replace_max_bound:
+            raise
+        warnings.warn(
+            f"{error} The samples are drawn with the bounds of the model instead "
+            "(replace_max_bound=False), because without its largest bounds the random objectives are "
+            "unbounded, for example when the exchange reactions are open to these bounds. Fluxes in "
+            "loops can then reach the bounds; min_flux=True removes them.", stacklevel=3)
+        return _random_objective(
+            original, n_samples, n_objectives=n_objectives, good_reactions=good_reactions,
+            replace_max_bound=False, min_flux=min_flux, max_attempts=max_attempts,
+            suppress_errors=suppress_errors, seed=seed, n_proc=n_proc,
+        )
 
     return FluxSamplingResult(
         samples=pd.DataFrame(samples, columns=reaction_ids),
