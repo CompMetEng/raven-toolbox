@@ -94,6 +94,7 @@
 
 * New: `copies: true` in a `bounds` entry of `apply_condition` also sets the split copies of the reaction in an enzyme-constrained model, as in RAVEN
 * Reset exchange reactions with a negative upper bound in `apply_condition` (was: `ValueError`)
+* Divide by the charge of `charge_balance_met` in `apply_condition`, and raise `ValueError` if it is 0 or unknown (was: a charge of 1 was assumed)
 
 ### Experiments
 

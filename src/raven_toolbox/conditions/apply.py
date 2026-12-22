@@ -20,7 +20,8 @@ Schema (all keys optional):
     # Remove metabolites from a pseudoreaction and, when charge_balance_met is
     # given, rebalance H+ (or any other balance metabolite) so that the total
     # charge is zero. With charge_balance_met, raises ValueError if any remaining
-    # participant has no charge set, because the charge balance is then unknown.
+    # participant has no charge set, because the charge balance is then unknown, or
+    # if the charge of the balance metabolite is 0 or not set.
     cofactor_pseudoreaction:
       rxn_id: r_4598
       remove_mets:
@@ -220,7 +221,11 @@ def _apply_cofactor_pseudoreaction(model: cobra.Model, cfg: dict[str, Any]) -> N
             m.charge * coef
             for m, coef in rxn.metabolites.items()
         )
-        _set_coefficient(rxn, balance_met, -total_charge)
+        if not balance_met.charge:
+            raise ValueError(
+                f"Cannot charge balance {rxn.id!r} with {balance_met.id}, which has the charge "
+                f"{balance_met.charge}.")
+        _set_coefficient(rxn, balance_met, -total_charge / balance_met.charge)
 
 
 def _apply_biomass_stoichiometry_delta(model: cobra.Model, cfg: dict[str, Any]) -> None:

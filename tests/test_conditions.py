@@ -155,6 +155,25 @@ def test_charge_balance_recomputed_after_removal():
     assert rxn.metabolites[h_c] == -2
 
 
+@pytest.mark.parametrize("charge", [-1, 2])
+def test_charge_balance_uses_the_charge_of_the_balance_metabolite(charge):
+    m = _toy_model()
+    m.metabolites.get_by_id("h_c").charge = charge
+    apply_condition(m, {"cofactor_pseudoreaction": {
+        "rxn_id": "cofac", "remove_mets": [{"met": "heme"}], "charge_balance_met": "h_c"}})
+    rxn = m.reactions.get_by_id("cofac")
+    assert sum(met.charge * coef for met, coef in rxn.metabolites.items()) == 0
+
+
+@pytest.mark.parametrize("charge", [0, None])
+def test_charge_balance_with_an_uncharged_metabolite_raises(charge):
+    m = _toy_model()
+    m.metabolites.get_by_id("h_c").charge = charge
+    with pytest.raises(ValueError, match="h_c"):
+        apply_condition(m, {"cofactor_pseudoreaction": {
+            "rxn_id": "cofac", "charge_balance_met": "h_c"}})
+
+
 def test_charge_balance_raises_on_unknown_charge():
     m = _toy_model()
     cofac = m.reactions.get_by_id("cofac")
