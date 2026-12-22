@@ -252,6 +252,7 @@
 
 * Compare gene rules by logic in `diff_models`: `a or (a and b)` equals `a` (was: reported as a difference)
 * Show coefficients with 15 digits in `diff_models` (was: 6, so a small difference was shown as `A=1 B=1`)
+* Compare the coefficients of equations in `compare_models` with 15 digits (was: 6, so equations with a small difference counted as shared)
 
 ## 3.0.0b3 (2026-11-22)
 

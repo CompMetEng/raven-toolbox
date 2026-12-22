@@ -117,7 +117,7 @@ def _met_key(met: cobra.Metabolite, *, use_compartments: bool) -> str:
 
 
 def _equation_side(pairs: list[tuple[str, float]]) -> list[str]:
-    return sorted(f"{abs(c):g} {k}" if abs(c) != 1 else k for k, c in pairs)
+    return sorted(f"{abs(c):.15g} {k}" if abs(c) != 1 else k for k, c in pairs)
 
 
 def _canonical_equation(rxn: cobra.Reaction, *, use_compartments: bool) -> str:
