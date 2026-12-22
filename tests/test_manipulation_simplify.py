@@ -1,5 +1,6 @@
 """Tests for simplifyModel reduction modes."""
 import cobra
+import pandas as pd
 import pytest
 
 from raven_toolbox.manipulation import (
@@ -10,6 +11,7 @@ from raven_toolbox.manipulation import (
     remove_dead_end_reactions,
     remove_no_flux_reactions,
     remove_zero_interval_reactions,
+    simplify,
     simplify_model,
 )
 
@@ -525,3 +527,12 @@ def test_constrain_reversible_with_infinite_bounds():
     assert constrain_reversible_reactions(m) == ["R1"]
     assert m.reactions.R1.bounds == (0, inf) and m.reactions.R1.metabolites == {a: -1, b: 1}
     assert m.reactions.EX.bounds == (0, inf)
+
+
+def test_constrain_reversible_ignores_the_rounding_errors_of_the_solver(monkeypatch):
+    m = cobra.Model("t")
+    m.add_metabolites([cobra.Metabolite("a", compartment="c")])
+    add_reactions_from_equations(m, [{"id": rid, "equation": "a <=> "} for rid in ("R1", "R2", "R3")])
+    ranges = pd.DataFrame({"minimum": [-2e-8, -5.0, -1e-3], "maximum": [5.0, 3e-9, 5.0]}, index=["R1", "R2", "R3"])
+    monkeypatch.setattr(simplify, "flux_variability_analysis", lambda *args, **kwargs: ranges)
+    assert constrain_reversible_reactions(m) == ["R1", "R2"]

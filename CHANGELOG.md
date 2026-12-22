@@ -173,6 +173,7 @@
 * Keep the gene rule when an empty rule is appended with `change_gene_reaction_rules(..., replace=False)` (was: the rule was removed)
 * Keep a forced export in `set_exchange_bounds(..., close_others=True)` (was: its bound was set to 0)
 * Reverse the sign of the `deltaG` note of a reaction that `sort_model` reverses and of the reverse reactions of `convert_to_irreversible`, as RAVEN does (was: the value of the original direction)
+* Count a flux below 1e-7 as zero by default in `constrain_reversible_reactions` (`eps`, was: 1e-10), so that HiGHS and Gurobi constrain the same reactions of Human-GEM (was: 18 differed)
 
 ### Gap filling
 

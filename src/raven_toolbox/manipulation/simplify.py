@@ -387,7 +387,7 @@ def _merge_ec_codes(keep: cobra.Reaction, group: list[cobra.Reaction]) -> None:
 
 
 def constrain_reversible_reactions(
-    model: cobra.Model, *, eps: float = 1e-10
+    model: cobra.Model, *, eps: float = 1e-7
 ) -> list[str]:
     """Constrain reversible reactions that can only carry flux in one direction.
 
@@ -396,9 +396,11 @@ def constrain_reversible_reactions(
     reaction: the stoichiometry and the objective coefficient are negated and the bounds become ``(0,
     -lower_bound)``. A reaction whose flux is forced, so that neither end is 0, is not changed, as in
     RAVEN. Returns the IDs of the changed reactions. An end counts as zero when ``|flux|
-    < eps`` (default 1e-10, the threshold of RAVEN ``simplifyModel`` ``constrainReversible``). The
-    FVA uses -10000 and 10000 for infinite bounds. Raises ``RuntimeError`` if the FVA fails or
-    returns NaN ranges (an infeasible model).
+    < eps``. The default is 1e-7: in the ranges of Human-GEM the rounding errors are at most
+    1.1e-8 with HiGHS and 3e-12 with Gurobi, and no other end is below 1e-3. RAVEN
+    ``simplifyModel`` uses 1e-10, which gives the same reactions with Gurobi. The FVA uses -10000
+    and 10000 for infinite bounds. Raises ``RuntimeError`` if the FVA fails or returns NaN ranges
+    (an infeasible model).
 
     The FVA runs with the tolerance of RAVEN
     (:data:`~raven_toolbox.utils.solver.RAVEN_TOLERANCE`), and the tolerance of the model is restored
@@ -411,7 +413,7 @@ def constrain_reversible_reactions(
         Model modified in place.
     eps : float
         A flux bound counts as zero when its absolute value is below ``eps``. The default is
-        1e-10.
+        1e-7.
     """
     revs = [r for r in model.reactions if r.lower_bound < 0 < r.upper_bound]
     if not revs:
