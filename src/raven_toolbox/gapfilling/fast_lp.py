@@ -32,7 +32,7 @@ from optlang.symbolics import add
 
 from raven_toolbox.gapfilling.fill import carrying_flux, flux_ranges
 from raven_toolbox.gapfilling.templates import add_from_templates, as_models, unique_templates
-from raven_toolbox.utils.solver import optimize_model
+from raven_toolbox.utils.solver import optimize_model, replace_infinite_bounds
 
 
 @dataclass
@@ -79,7 +79,9 @@ def _solve_core(
     ``blocked_rid`` is forced to a flux of at least ``epsilon``, in the direction that ``reverse``
     names. The direction has to be possible: the presolver of GLPK reports an LP that is infeasible
     by less than 1e-3 as feasible. ``"fast"`` minimises the sum of the absolute fluxes of all other
-    reactions; ``"swift"`` maximises the flux of the irreversible template reactions. A template reaction is returned when its absolute flux is above ``epsilon / 2``.
+    reactions; ``"swift"`` maximises the flux of the irreversible template reactions, for which the
+    bounds have to be finite. A template reaction is returned when its absolute flux is above
+    ``epsilon / 2``.
     """
     with working as m:
         core = m.reactions.get_by_id(blocked_rid)
@@ -229,6 +231,8 @@ def fill_gaps_fast_lp(
         )
 
     # ---- Run LP for each rescuable blocked reaction ----
+    if variant == "swift":
+        replace_infinite_bounds(working)  # otherwise the maximal flux has no limit
     candidates_per_rxn: dict[str, list[str]] = {}
     all_added: set[str] = set()
     n_skipped = 0

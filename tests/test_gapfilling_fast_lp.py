@@ -189,6 +189,19 @@ def test_swift_with_only_reversible_template_reactions():
     assert result.added_reactions == ["T"]
 
 
+@pytest.mark.parametrize("variant", ["fast", "swift"])
+def test_infinite_bounds_and_a_loop_in_the_template(variant):
+    """The flux through the loop of L1 and L2 has no limit."""
+    inf = float("inf")
+    draft, template = _models(
+        {"EX_A": ({"A_c": -1}, (-inf, inf)), "D": ({"B_c": -1}, (0, inf))},
+        {"T": ({"A_c": -1, "B_c": 1}, (0, inf)), "L1": ({"X_c": -1, "Y_c": 1}, (0, inf)),
+         "L2": ({"Y_c": -1, "X_c": 1}, (0, inf))})
+    result = fill_gaps_fast_lp(draft, template, variant=variant, n_proc=1, verbose=False)
+    assert "T" in result.candidates_per_reaction["D"]
+    assert result.model.reactions.T.upper_bound == inf
+
+
 def test_unknown_variant_raises(linear_gap):
     with pytest.raises(ValueError, match="variant"):
         fill_gaps_fast_lp(*linear_gap, variant="quick", verbose=False)

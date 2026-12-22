@@ -165,6 +165,7 @@
 * Solve the MILPs of `connect_blocked_reactions`, `fill_gaps_milp`, `fill_tasks` and `get_min_nr_fluxes` through `solve_milp`, so they run on every solver interface (was: an error on the scipy interface)
 * Add template reactions that run in reverse, and connect draft reactions that can only run in reverse, in `fill_gaps_fast_lp`, as RAVEN does (was: only forward fluxes were counted)
 * Minimise the flux of all reactions in the `"fast"` variant of `fill_gaps_fast_lp`, as RAVEN does (was: of the template reactions only)
+* Add template reactions in the `"swift"` variant of `fill_gaps_fast_lp` for models with infinite bounds (was: none, while the reactions were listed in `newly_connected`)
 * Raise `ValueError` in `fill_gaps_fast_lp` for an unknown `variant` (was: treated as `"swift"`)
 * Raise `ValueError` in the gap-filling functions for a model without a feasible flux distribution
 * Warn in `connect_blocked_reactions` when the optimum of the MILP is not proven
