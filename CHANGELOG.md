@@ -243,6 +243,9 @@
 * Count a reaction as a producer of a detected metabolite in `ftinit(..., metabolomics=...)` only in a direction that its bounds allow (was: also the products of a reaction that can only run backwards)
 * Keep the metabolites that the tasks use in the model of `ftinit`, as RAVEN does, so that `check_tasks` finds them (was: removed when no reaction was left)
 * Raise `ValueError` in `prep_init_model` for an external compartment that is not in the model, as RAVEN does (was: no reaction was classified as import or extracellular)
+* Raise `ValueError` in `score_for_init` for a cell type that does not occur in the chosen tissue (was: every gene was left out when the cell type occurred in another tissue)
+* Accept expression of several cell types of one tissue without a threshold in `score_for_init` (was: `ValueError`)
+* Raise `ValueError` in `score_for_init` for a per-gene threshold whose length differs from the number of genes (was: the values were read in order and the remaining genes got the lowest score)
 
 ### Comparison
 

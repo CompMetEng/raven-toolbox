@@ -61,15 +61,20 @@ def _array_gene_scores(
     if celltype:
         cols &= _match(data.celltypes, celltype)
     threshold = data.threshold
-    if threshold is not None and np.ndim(threshold) == 0:
-        threshold = np.full(len(data.genes), np.asarray(threshold, dtype=float))
+    if threshold is not None:
+        threshold = np.asarray(threshold, dtype=float).ravel()
+        if threshold.size == 1:
+            threshold = np.full(len(data.genes), threshold[0])
+        if threshold.size != len(data.genes):
+            raise ValueError("the threshold of transcr must be a single value or have one value per gene "
+                             f"({len(data.genes)}); it has {threshold.size}")
     keep = np.array([g in model_genes for g in data.genes], dtype=bool)
     keep &= ~np.all(np.isnan(levels[:, cols]), axis=1) if cols.any() else False
     zeroed = np.where(np.isnan(levels), 0.0, levels)
     n_measured = (~np.isnan(levels)).sum(axis=1)
     n_selected = (~np.isnan(levels[:, cols])).sum(axis=1)
     with np.errstate(divide="ignore", invalid="ignore"):
-        average = (zeroed.sum(axis=1) / n_measured) if threshold is None else np.asarray(threshold, float)
+        average = (zeroed.sum(axis=1) / n_measured) if threshold is None else threshold
         if multiple_cell_scoring == "max":
             current = zeroed[:, cols].max(axis=1) if cols.any() else np.zeros(len(data.genes))
         else:
@@ -100,8 +105,9 @@ def score_for_init(
     expression score of the same gene; ``"reaction"`` scores a reaction from HPA alone if any of
     its genes has an HPA score and from expression otherwise. Genes without data are absent
     from the gene scores. Raises ``ValueError`` for missing data, unknown option values, a
-    tissue or cell type found in neither dataset, or expression with fewer than two tissues
-    and no threshold.
+    tissue found in neither dataset, a cell type found in neither dataset for that tissue,
+    expression with fewer than two samples (tissues or cell types) and no threshold, or a
+    threshold that has neither one value nor one value per gene.
 
     Parameters
     ----------
@@ -149,19 +155,19 @@ def score_for_init(
         raise ValueError('data_precedence must be "gene" or "reaction"')
     if isinstance(transcr, HPARnaData):
         transcr = TranscrData.from_rna(transcr)
-    if transcr is not None and len(set(transcr.tissues)) < 2 and transcr.threshold is None:
+    if transcr is not None and len(transcr.tissues) < 2 and transcr.threshold is None:
         raise ValueError("transcr must contain measurements for at least two celltypes/tissues "
                          "since the score is calculated based on the expression level compared "
                          "to the overall average")
-    tissues = {t.upper() for t in (hpa.df["tissue"] if hpa is not None else [])}
-    tissues |= {t.upper() for t in (transcr.tissues if transcr is not None else [])}
-    if tissue.upper() not in tissues:
+    samples: set[tuple[str, str]] = set()
+    if hpa is not None:
+        samples |= {(t.upper(), c.upper()) for t, c in zip(hpa.df["tissue"], hpa.df["celltype"], strict=True)}
+    if transcr is not None:
+        samples |= {(t.upper(), c.upper()) for t, c in zip(transcr.tissues, transcr.celltypes, strict=True)}
+    if tissue.upper() not in {t for t, _ in samples}:
         raise ValueError("The tissue name does not match")
-    if celltype:
-        types = {c.upper() for c in (hpa.df["celltype"] if hpa is not None else [])}
-        types |= {c.upper() for c in (transcr.celltypes if transcr is not None else [])}
-        if celltype.upper() not in types:
-            raise ValueError("The cell type name does not match")
+    if celltype and (tissue.upper(), celltype.upper()) not in samples:
+        raise ValueError(f"The cell type {celltype!r} does not exist for the tissue {tissue!r}")
 
     genes = {g.id for g in model.genes}
     array = (_array_gene_scores(transcr, genes, tissue, celltype, multiple_cell_scoring)

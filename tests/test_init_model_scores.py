@@ -123,3 +123,22 @@ def test_ftinit_needs_exactly_one_score_source():
         ftinit(prep)
     with pytest.raises(ValueError):
         ftinit(prep, "x", transcr=_transcr(), rxn_scores={})
+
+
+def test_a_cell_type_of_another_tissue_is_refused():
+    data = TranscrData(["G1"], ["liver", "brain"], ["hepatocytes", "neurons"], np.array([[8.0, 1.0]]))
+    assert score_for_init(_model(), None, data, "liver", "Hepatocytes")[1]["G1"] > 0
+    with pytest.raises(ValueError, match="'neurons' does not exist for the tissue 'liver'"):
+        score_for_init(_model(), None, data, "liver", "neurons")
+
+
+def test_two_cell_types_of_one_tissue_can_be_compared():
+    data = TranscrData(["G1"], ["liver", "liver"], ["hepatocytes", "Kupffer cells"], np.array([[3.0, 1.0]]))
+    _, genes = score_for_init(_model(), None, data, "liver", "hepatocytes")
+    assert genes["G1"] == pytest.approx(5 * math.log(3 / 2))
+
+
+@pytest.mark.parametrize("threshold", [[1.0, 2.0], [1.0] * 5])
+def test_a_threshold_needs_one_value_per_gene(threshold):
+    with pytest.raises(ValueError, match="one value per gene"):
+        score_for_init(_model(), None, _transcr(threshold=threshold), "liver")
