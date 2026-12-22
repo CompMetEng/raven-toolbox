@@ -201,6 +201,7 @@
 * Accept one id as a string for `ignore_mets`, `seeds` and `targets` (was: read as a list of characters)
 * Maximise and minimise a reaction in the search for blocked reactions (`gap_report`, `connect_blocked_reactions`, `fill_gaps_fast_lp`) only when no earlier solution has a flux in it (yeast-GEM: 55 s with HiGHS, was: 146 s)
 * List every metabolite that cannot be produced in `needed_for_production` (each includes itself) and cover all of them in `min_to_connect` of `gap_report` (was: a metabolite that is consumed only with other missing metabolites was left out)
+* Set the objective of `fill_gaps_fast_lp` once instead of for every blocked reaction (was: more than 2000 s for iJO1366 without 200 of its reactions)
 
 ### Reconstruction
 

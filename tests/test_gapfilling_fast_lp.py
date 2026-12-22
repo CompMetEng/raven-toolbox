@@ -182,3 +182,27 @@ def test_infinite_bounds_and_a_loop_in_the_template():
     result = fill_gaps_fast_lp(draft, template, n_proc=1, verbose=False)
     assert "T" in result.candidates_per_reaction["D"]
     assert result.model.reactions.T.upper_bound == inf
+
+
+def test_the_objective_over_all_reactions_is_set_once(two_independent_gaps, monkeypatch):
+    """Setting it for every blocked reaction took more than 2000 s for 964 reactions of iJO1366."""
+    from raven_toolbox.gapfilling import fast_lp
+
+    calls = []
+    minimise = fast_lp._minimise_total_flux
+    monkeypatch.setattr(fast_lp, "_minimise_total_flux", lambda model: calls.append(model) or minimise(model))
+    solve = fast_lp._solve_core
+    coefficients = []
+
+    def recorded(working, *args, **kwargs):
+        active = solve(working, *args, **kwargs)
+        objective = working.solver.objective
+        coefficients.append(set(objective.get_linear_coefficients(working.variables).values()))
+        return active
+
+    monkeypatch.setattr(fast_lp, "_solve_core", recorded)
+    draft, template = two_independent_gaps
+    result = fill_gaps_fast_lp(draft, template, verbose=False, n_proc=1)
+    assert len(result.candidates_per_reaction) > 1
+    assert len(calls) == 1
+    assert coefficients == [{1.0}] * len(result.candidates_per_reaction)

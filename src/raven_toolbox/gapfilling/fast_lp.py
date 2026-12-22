@@ -20,7 +20,6 @@ from dataclasses import dataclass, field
 
 import cobra
 from cobra.util import ProcessPool
-from optlang.symbolics import add
 
 from raven_toolbox.gapfilling.fill import carrying_flux, flux_ranges
 from raven_toolbox.gapfilling.templates import add_from_templates, as_models, unique_templates
@@ -57,6 +56,14 @@ class FastLPResult:
     model: cobra.Model = field(default_factory=cobra.Model)
 
 
+def _minimise_total_flux(model: cobra.Model) -> None:
+    """Set the sum of the absolute fluxes of all reactions as the objective, to be minimised."""
+    model.objective = model.problem.Objective(0, direction="min")
+    model.solver.update()
+    model.solver.objective.set_linear_coefficients(
+        {v: 1.0 for r in model.reactions for v in (r.forward_variable, r.reverse_variable)})
+
+
 def _solve_core(
     working: cobra.Model,
     blocked_rid: str,
@@ -70,16 +77,18 @@ def _solve_core(
     ``blocked_rid`` is forced to a flux of at least ``epsilon``, in the direction that ``reverse``
     names. The direction has to be possible: the presolver of GLPK reports an LP that is infeasible
     by less than 1e-3 as feasible. The LP minimises the sum of the absolute fluxes of all other
-    reactions. A template reaction is returned when its absolute flux is above ``epsilon / 2``.
+    reactions; ``working`` has the objective of :func:`_minimise_total_flux`. A template reaction is returned when its absolute flux is above ``epsilon / 2``.
     """
     with working as m:
         core = m.reactions.get_by_id(blocked_rid)
-        terms = [v for r in m.reactions if r is not core
-                 for v in (r.forward_variable, r.reverse_variable)]
-        m.objective = m.problem.Objective(add(terms), direction="min")
+        variables = (core.forward_variable, core.reverse_variable)
         lower, upper = core.bounds
         core.bounds = (lower, min(upper, -epsilon)) if reverse else (max(lower, epsilon), upper)
-        solution = optimize_model(m)
+        m.solver.objective.set_linear_coefficients(dict.fromkeys(variables, 0.0))
+        try:
+            solution = optimize_model(m)
+        finally:
+            m.solver.objective.set_linear_coefficients(dict.fromkeys(variables, 1.0))
         if solution.status != "optimal":
             return []
         return [rid for rid in template_ids if abs(solution.fluxes[rid]) > epsilon / 2]
@@ -210,6 +219,7 @@ def fill_gaps_fast_lp(
     if n_proc is None:
         n_proc = cobra.Configuration().processes
     n_proc = max(1, int(n_proc))
+    _minimise_total_flux(working)
 
     if n_proc == 1:
         results = [
