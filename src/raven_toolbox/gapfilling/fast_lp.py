@@ -1,16 +1,9 @@
-"""LP-based gap-filling: fastGapFill and swiftGapFill.
+"""LP-based gap-filling (fastGapFill).
 
-For each blocked draft reaction, solves a single LP that identifies the
-minimum-L1-flux (fastLP) or maximum-template-flux (swiftLP) solution of
-the merged draft and template model that activates the blocked reaction. The
-union of all template reactions activated across all LP solves is returned.
-
-* **fastLP** minimises the sum of the absolute fluxes of all other reactions while
-  forcing the blocked reaction to carry a flux of at least epsilon (FASTCORE, Vlassis 2014).
-* **swiftLP** maximises the sum of the fluxes of the irreversible template
-  reactions in a single LP solve per blocked reaction (SWIFTCORE, Tefagh & Boyd 2020).
-  The maximisation objective is degenerate, so results can differ between runs
-  or solvers.
+For each blocked draft reaction, a single LP on the merged draft and template model
+minimises the sum of the absolute fluxes of all other reactions while the blocked reaction
+carries a flux of at least epsilon (FASTCORE, Vlassis 2014). The union of all template
+reactions activated across all LP solves is returned.
 
 Unlike :func:`~raven_toolbox.gapfilling.fill.connect_blocked_reactions`,
 this function solves LPs only and no MILP. The returned template set is a union
@@ -24,7 +17,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Literal
 
 import cobra
 from cobra.util import ProcessPool
@@ -32,7 +24,7 @@ from optlang.symbolics import add
 
 from raven_toolbox.gapfilling.fill import carrying_flux, flux_ranges
 from raven_toolbox.gapfilling.templates import add_from_templates, as_models, unique_templates
-from raven_toolbox.utils.solver import optimize_model, replace_infinite_bounds
+from raven_toolbox.utils.solver import optimize_model
 
 
 @dataclass
@@ -72,28 +64,19 @@ def _solve_core(
     *,
     reverse: bool,
     epsilon: float,
-    variant: Literal["fast", "swift"],
 ) -> list[str]:
     """Solve the LP of one blocked reaction and return the template reactions that carry flux.
 
     ``blocked_rid`` is forced to a flux of at least ``epsilon``, in the direction that ``reverse``
     names. The direction has to be possible: the presolver of GLPK reports an LP that is infeasible
-    by less than 1e-3 as feasible. ``"fast"`` minimises the sum of the absolute fluxes of all other
-    reactions; ``"swift"`` maximises the flux of the irreversible template reactions, for which the
-    bounds have to be finite. A template reaction is returned when its absolute flux is above
-    ``epsilon / 2``.
+    by less than 1e-3 as feasible. The LP minimises the sum of the absolute fluxes of all other
+    reactions. A template reaction is returned when its absolute flux is above ``epsilon / 2``.
     """
     with working as m:
         core = m.reactions.get_by_id(blocked_rid)
-        if variant == "fast":
-            terms = [v for r in m.reactions if r is not core
-                     for v in (r.forward_variable, r.reverse_variable)]
-        else:
-            # The reverse variable of an irreversible reaction is 0.
-            terms = [r.forward_variable for r in map(m.reactions.get_by_id, template_ids)
-                     if r.lower_bound >= 0]
-        m.objective = m.problem.Objective(
-            add(terms), direction="min" if variant == "fast" else "max")
+        terms = [v for r in m.reactions if r is not core
+                 for v in (r.forward_variable, r.reverse_variable)]
+        m.objective = m.problem.Objective(add(terms), direction="min")
         lower, upper = core.bounds
         core.bounds = (lower, min(upper, -epsilon)) if reverse else (max(lower, epsilon), upper)
         solution = optimize_model(m)
@@ -111,33 +94,29 @@ def _solve_core(
 _WORKER_MODEL: cobra.Model | None = None
 _WORKER_TEMPLATE_IDS: list[str] | None = None
 _WORKER_EPSILON: float | None = None
-_WORKER_VARIANT: Literal["fast", "swift"] | None = None
 
 
 def _init_worker(
     working: cobra.Model,
     template_ids: list[str],
     epsilon: float,
-    variant: Literal["fast", "swift"],
 ) -> None:
     """Pool initialiser: store the model copy of this worker (deserialised by
     ``ProcessPool``) and everything else needed to solve one
     blocked reaction's LP."""
-    global _WORKER_MODEL, _WORKER_TEMPLATE_IDS, _WORKER_EPSILON, _WORKER_VARIANT
+    global _WORKER_MODEL, _WORKER_TEMPLATE_IDS, _WORKER_EPSILON
     _WORKER_MODEL = working
     _WORKER_TEMPLATE_IDS = template_ids
     _WORKER_EPSILON = epsilon
-    _WORKER_VARIANT = variant
 
 
 def _solve_worker(target: tuple[str, bool]) -> list[str]:
     assert _WORKER_MODEL is not None, "_solve_worker called before _init_worker"
     assert _WORKER_TEMPLATE_IDS is not None
     assert _WORKER_EPSILON is not None
-    assert _WORKER_VARIANT is not None
     rid, reverse = target
     return _solve_core(_WORKER_MODEL, rid, _WORKER_TEMPLATE_IDS, reverse=reverse,
-                       epsilon=_WORKER_EPSILON, variant=_WORKER_VARIANT)
+                       epsilon=_WORKER_EPSILON)
 
 
 def fill_gaps_fast_lp(
@@ -145,15 +124,14 @@ def fill_gaps_fast_lp(
     templates: cobra.Model | Iterable[cobra.Model],
     *,
     epsilon: float = 1e-4,
-    variant: Literal["fast", "swift"] = "fast",
     verbose: bool = True,
     n_proc: int | None = None,
 ) -> FastLPResult:
-    """LP-based gap-filling (fastGapFill / swiftGapFill).
+    """LP-based gap-filling (fastGapFill).
 
     For each blocked draft reaction, runs a single LP that activates that
-    reaction using a minimal (``"fast"``) or maximal (``"swift"``) set of template
-    reactions. The union of all activated template reactions is returned.
+    reaction with the smallest sum of absolute fluxes. The union of all activated
+    template reactions is returned.
 
     Parameters
     ----------
@@ -163,10 +141,6 @@ def fill_gaps_fast_lp(
         Universal reaction database model(s).
     epsilon:
         Flux that a reaction must exceed, in either direction, to count as active.
-    variant:
-        ``"fast"``: FASTCORE L1-norm LP (minimises the sum of the absolute fluxes).
-        ``"swift"``: SWIFTCORE single LP (maximises the sum of the fluxes of the
-        irreversible template reactions; results can differ between runs).
     verbose:
         Print progress messages.
     n_proc:
@@ -185,10 +159,8 @@ def fill_gaps_fast_lp(
     Raises
     ------
     ValueError
-        If ``variant`` is unknown, or ``model`` has no feasible flux distribution.
+        If ``model`` has no feasible flux distribution.
     """
-    if variant not in ("fast", "swift"):
-        raise ValueError(f"variant must be 'fast' or 'swift', got {variant!r}")
     templates = unique_templates(model, as_models(templates))
 
     # ---- Find blocked reactions in draft ----
@@ -227,12 +199,10 @@ def fill_gaps_fast_lp(
     if verbose:
         print(
             f"fill_gaps_fast_lp: {len(rescuable)}/{len(blocked)} rescuable; "
-            f"running {variant}LP..."
+            "running one LP for each..."
         )
 
     # ---- Run LP for each rescuable blocked reaction ----
-    if variant == "swift":
-        replace_infinite_bounds(working)  # otherwise the maximal flux has no limit
     candidates_per_rxn: dict[str, list[str]] = {}
     all_added: set[str] = set()
     n_skipped = 0
@@ -243,7 +213,7 @@ def fill_gaps_fast_lp(
 
     if n_proc == 1:
         results = [
-            _solve_core(working, rid, template_ids, reverse=reverse, epsilon=epsilon, variant=variant)
+            _solve_core(working, rid, template_ids, reverse=reverse, epsilon=epsilon)
             for rid, reverse in targets
         ]
     else:
@@ -253,7 +223,7 @@ def fill_gaps_fast_lp(
         chunk = max(1, len(rescuable) // (n_proc * 4))
         with ProcessPool(
             n_proc, initializer=_init_worker,
-            initargs=(working, template_ids, epsilon, variant),
+            initargs=(working, template_ids, epsilon),
         ) as pool:
             results = pool.map(_solve_worker, targets, chunksize=chunk)
 

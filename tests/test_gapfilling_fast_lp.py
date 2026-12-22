@@ -65,13 +65,6 @@ def test_cannot_connect_is_list(linear_gap):
     assert isinstance(result.cannot_connect, list)
 
 
-def test_swift_variant_runs(linear_gap):
-    draft, template = linear_gap
-    result = fill_gaps_fast_lp(draft, template, variant="swift", verbose=False)
-    assert isinstance(result, FastLPResult)
-    assert isinstance(result.added_reactions, list)
-
-
 def test_no_gaps_returns_early(linear_gap):
     _, template = linear_gap
     # Use template as both model (all reactions connected) and template
@@ -150,13 +143,12 @@ def _models(draft, template):
     return models
 
 
-@pytest.mark.parametrize("variant", ["fast", "swift"])
-def test_a_template_reaction_that_runs_in_reverse_is_added(variant):
+def test_a_template_reaction_that_runs_in_reverse_is_added():
     """T is written B -> A in the template, and D needs it from A to B."""
     draft, template = _models(
         {"EX_A": ({"A_c": -1}, (-1000, 1000)), "D": ({"B_c": -1}, (0, 1000))},
         {"T": ({"B_c": -1, "A_c": 1}, (-1000, 0))})
-    result = fill_gaps_fast_lp(draft, template, variant=variant, n_proc=1, verbose=False)
+    result = fill_gaps_fast_lp(draft, template, n_proc=1, verbose=False)
     assert result.newly_connected == ["D", "EX_A"]
     assert result.added_reactions == ["T"]
 
@@ -169,7 +161,7 @@ def test_a_blocked_reaction_that_can_only_run_in_reverse_is_connected():
     assert (result.newly_connected, result.added_reactions) == (["D", "EX_A"], ["T"])
 
 
-def test_fast_minimises_the_flux_of_the_draft_reactions_too():
+def test_the_lp_minimises_the_flux_of_the_draft_reactions_too():
     """T1 needs a flux of 1 in the template and of 20 in the draft; T2 and T3 need 2 and 0."""
     draft, template = _models(
         {"EX_A": ({"A_c": -1}, (-1000, 1000)), "long": ({"A_c": -1, "L_c": 0.05}, (0, 1000)),
@@ -180,28 +172,13 @@ def test_fast_minimises_the_flux_of_the_draft_reactions_too():
     assert result.candidates_per_reaction["D"] == ["T2", "T3"]
 
 
-def test_swift_with_only_reversible_template_reactions():
-    """The objective of the LP is then empty."""
-    draft, template = _models(
-        {"EX_A": ({"A_c": -1}, (-1000, 1000)), "D": ({"B_c": -1}, (0, 1000))},
-        {"T": ({"A_c": -1, "B_c": 1}, (-1000, 1000))})
-    result = fill_gaps_fast_lp(draft, template, variant="swift", n_proc=1, verbose=False)
-    assert result.added_reactions == ["T"]
-
-
-@pytest.mark.parametrize("variant", ["fast", "swift"])
-def test_infinite_bounds_and_a_loop_in_the_template(variant):
+def test_infinite_bounds_and_a_loop_in_the_template():
     """The flux through the loop of L1 and L2 has no limit."""
     inf = float("inf")
     draft, template = _models(
         {"EX_A": ({"A_c": -1}, (-inf, inf)), "D": ({"B_c": -1}, (0, inf))},
         {"T": ({"A_c": -1, "B_c": 1}, (0, inf)), "L1": ({"X_c": -1, "Y_c": 1}, (0, inf)),
          "L2": ({"Y_c": -1, "X_c": 1}, (0, inf))})
-    result = fill_gaps_fast_lp(draft, template, variant=variant, n_proc=1, verbose=False)
+    result = fill_gaps_fast_lp(draft, template, n_proc=1, verbose=False)
     assert "T" in result.candidates_per_reaction["D"]
     assert result.model.reactions.T.upper_bound == inf
-
-
-def test_unknown_variant_raises(linear_gap):
-    with pytest.raises(ValueError, match="variant"):
-        fill_gaps_fast_lp(*linear_gap, variant="quick", verbose=False)

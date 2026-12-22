@@ -17,7 +17,7 @@ Reconstruction, Analysis and Visualisation of Metabolic Networks in Python: the 
 - Reconstruction from KEGG and from protein homology (BLAST or DIAMOND).
 - Context-specific models from omics data with ftINIT, with task-aware gap-filling, the linear-merge MILP reduction and scoring with metabolomics.
 - Validation with metabolic tasks (`check_tasks`, `find_task_essential_reactions`).
-- Gap-filling: connectivity gap-filling against template models, and LP, SWIFTCORE, MILP and topological strategies.
+- Gap-filling: connectivity gap-filling against template models, and LP, MILP and topological strategies.
 - Omics integration with Human Protein Atlas data (proteomics and RNA-seq).
 - Prediction of sub-cellular localisation by MILP, with a partial-update mode and exchangeable evidence sources (DeepLoc 2, MULocDeep, COMPARTMENTS, UniProt).
 - Comparison of several models, reporter metabolites, FSEOF, and flux sampling (ACHR, CHRR and the random-objective vertex method).

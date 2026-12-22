@@ -5,7 +5,7 @@ Four strategies are provided:
 - :func:`connect_blocked_reactions` (connectivity MILP): minimum-penalty template
   reactions so that blocked draft reactions can carry flux.
 - :func:`fill_gaps_fast_lp` (LP): L1-norm LP per blocked reaction; needs no MILP solver
-  (fastGapFill and swiftGapFill).
+  (fastGapFill).
 - :func:`analyse_topology` (no solver): BFS metabolite-producibility pre-screening;
   identifies unreachable metabolites and prunes the candidate reaction pool.
 - :func:`fill_gaps_milp` (objective MILP): fewest template reactions that let the

@@ -37,6 +37,7 @@
 * Replace the largest bounds of the model with infinity by default in `random_sampling(..., method="random_objective")`, as RAVEN does (`replace_max_bound=True`, was: `False`); with HiGHS, samples of yeast-GEM had 383 reactions in loops at 900 or more with the finite bounds and none with infinite bounds
 * Leave `proton_met` out of the mass fractions of `sum_biomass` and `scale_biomass`, as RAVEN does (was: each proton that balances the charge counted, with the offset of the strategy, so the fractions of yeast-GEM added up to 1 and now add up to 1.007 until the biomass is scaled again)
 * Convert a metabolite in `metabolite_mass` from mmol/gDW to g/gDW in a component with `mass_strategy="grams"`, as RAVEN does (was: the entry was ignored)
+* Remove the option `variant` of `fill_gaps_fast_lp` with the variant `"swift"`, as RAVEN does (was: `"fast"`, now the only method, or `"swift"`, which maximised the flux of the template reactions and could return a different set in each run)
 
 ### Analysis
 
@@ -184,9 +185,7 @@
 
 * Solve the MILPs of `connect_blocked_reactions`, `fill_gaps_milp`, `fill_tasks` and `get_min_nr_fluxes` through `solve_milp`, so they run on every solver interface (was: an error on the scipy interface)
 * Add template reactions that run in reverse, and connect draft reactions that can only run in reverse, in `fill_gaps_fast_lp`, as RAVEN does (was: only forward fluxes were counted)
-* Minimise the flux of all reactions in the `"fast"` variant of `fill_gaps_fast_lp`, as RAVEN does (was: of the template reactions only)
-* Add template reactions in the `"swift"` variant of `fill_gaps_fast_lp` for models with infinite bounds (was: none, while the reactions were listed in `newly_connected`)
-* Raise `ValueError` in `fill_gaps_fast_lp` for an unknown `variant` (was: treated as `"swift"`)
+* Minimise the flux of all reactions in `fill_gaps_fast_lp`, as RAVEN does (was: of the template reactions only)
 * Raise `ValueError` in the gap-filling functions for a model without a feasible flux distribution
 * Warn in `connect_blocked_reactions` when the optimum of the MILP is not proven
 * Replace only infinite bounds with `big_m` in `get_min_nr_fluxes` and `fill_gaps_milp` (was: `big_m` also limited reactions with a larger finite bound)
