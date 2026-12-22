@@ -7,6 +7,7 @@ import cobra
 from cobra.util.solver import linear_reaction_coefficients
 
 from raven_toolbox.utils.gpr import set_gene_rule
+from raven_toolbox.utils.sort import negate_delta_g
 
 
 def convert_to_irreversible(
@@ -24,9 +25,9 @@ def convert_to_irreversible(
       negation of the original and its bounds are ``(0, -original_lb)``.
       It takes the name of the original (with " (reversible)" appended), the
       gene-protein rule, the subsystem, the annotations and the notes
-      of the original. RAVEN's ``convertToIrrev`` copies the same
-      per-reaction fields (``eccodes``, ``rxnMiriams``,
-      ``subSystems``, ``rxnNotes``, ...).
+      of the original, with the sign of the ``deltaG`` note reversed.
+      RAVEN's ``convertToIrrev`` copies the same per-reaction fields
+      (``eccodes``, ``rxnMiriams``, ``subSystems``, ``rxnNotes``, ...).
     - The forward reaction keeps the objective coefficient ``c`` of the original,
       and the reverse reaction gets ``-c``, so that a flux distribution has the
       same objective value before and after the split.
@@ -80,6 +81,7 @@ def convert_to_irreversible(
         rev_rxn.subsystem = rxn.subsystem
         rev_rxn.annotation = copy.deepcopy(rxn.annotation)
         rev_rxn.notes = copy.deepcopy(rxn.notes)
+        negate_delta_g(rev_rxn)
 
         reverse_rxns_to_add.append(rev_rxn)
         forward_updates.append(rxn)

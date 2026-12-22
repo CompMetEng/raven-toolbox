@@ -271,3 +271,12 @@ def test_existing_reverse_id_raises_and_leaves_the_model_unchanged():
         convert_to_irreversible(model)
     assert model.reactions.r1.bounds == (-10.0, 10.0)
     assert len(model.reactions) == 2
+
+
+@pytest.mark.parametrize(("value", "expected"), [("-5.5", "5.5"), (3, -3.0), (0.0, 0.0), ("n/a", "n/a"), (None, None)])
+def test_reverse_reaction_gets_the_opposite_delta_g(value, expected):
+    model = _build_model_with_bounds([("R1", {"a": -1, "b": 1}, -10, 10)])
+    model.reactions.R1.notes["deltaG"] = value
+    convert_to_irreversible(model)
+    assert model.reactions.R1.notes["deltaG"] == value
+    assert model.reactions.R1_REV.notes["deltaG"] == expected

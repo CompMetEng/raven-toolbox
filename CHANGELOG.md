@@ -170,6 +170,7 @@
 * Let `sort_model(sort_reaction_order=True)` reverse the reversible reaction of a subsystem with only one (was: only in subsystems with two or more)
 * Keep the gene rule when an empty rule is appended with `change_gene_reaction_rules(..., replace=False)` (was: the rule was removed)
 * Keep a forced export in `set_exchange_bounds(..., close_others=True)` (was: its bound was set to 0)
+* Reverse the sign of the `deltaG` note of a reaction that `sort_model` reverses and of the reverse reactions of `convert_to_irreversible`, as RAVEN does (was: the value of the original direction)
 
 ### Gap filling
 

@@ -89,9 +89,21 @@ def subsystem_order_scores(model: cobra.Model) -> dict[str, int]:
     return scores
 
 
+def negate_delta_g(rxn: cobra.Reaction) -> None:
+    """Negate the Gibbs energy in ``rxn.notes["deltaG"]``, as text when it is text. A note that is
+    missing or not a number is left as it is."""
+    value = rxn.notes.get("deltaG")
+    try:
+        negated = 0.0 - float(value)
+    except (TypeError, ValueError):
+        return
+    rxn.notes["deltaG"] = str(negated) if isinstance(value, str) else negated
+
+
 def _flip(rxn: cobra.Reaction) -> None:
-    """Write ``rxn`` in the opposite direction, with its bounds and objective coefficient, so
-    that the model keeps its solutions."""
+    """Write ``rxn`` in the opposite direction, with its bounds, objective coefficient and Gibbs
+    energy, so that the model keeps its solutions."""
+    negate_delta_g(rxn)
     coefficient = rxn.objective_coefficient
     for met, coef in list(rxn.metabolites.items()):
         rxn.add_metabolites({met: -coef}, combine=False)

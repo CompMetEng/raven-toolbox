@@ -182,3 +182,12 @@ def test_reversing_a_reaction_mirrors_its_bounds_and_objective():
     assert {x.id: c for x, c in r.metabolites.items()} == {"a_c": -1, "b_c": 1}
     assert r.bounds == (-1000, 10)
     assert r.objective_coefficient == -1
+
+
+def test_reversing_a_reaction_negates_its_delta_g():
+    m = _reversible_chain()
+    m.reactions.R2.notes["deltaG"] = "-7.5"  # A is a product, so the reaction is reversed
+    m.reactions.R1.notes["deltaG"] = "2.0"  # irreversible
+    sort_model(m, sort_reversible=True)
+    assert m.reactions.R2.notes["deltaG"] == "7.5"
+    assert m.reactions.R1.notes["deltaG"] == "2.0"
