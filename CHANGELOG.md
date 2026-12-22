@@ -92,6 +92,7 @@
 * Accept an iterator in `study_weights`
 * Warn in `set_gam` when a cofactor name is not in the biomass reaction (was: only the other cofactors changed), and accept one name as a string
 * Use the absolute difference for a measured value of 0 and leave out NaN in `fit_parameters` (was: a residual of infinity or NaN for every parameter value, so the initial guess came back)
+* Raise `ValueError` in `rescale_pseudoreaction` and `scale_biomass` when a pseudoreaction does not produce the metabolite that the config names, as RAVEN does (was: the product was scaled like a substrate)
 
 ### Annotation
 

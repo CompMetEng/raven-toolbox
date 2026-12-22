@@ -580,3 +580,14 @@ def test_scale_biomass_uses_metabolite_mass():
         metabolite_mass={"pc_c": 760.0})
     scale_biomass(m, config, "lipid", 0.2)
     assert sum_biomass(m, config)["lipid"] == pytest.approx(0.2)
+
+
+def test_rescale_refuses_a_pseudoreaction_without_its_product():
+    """Otherwise the product would be scaled like a substrate."""
+    model, cfg = _toy_biomass_model()
+    rxn = next(r for r in model.reactions if r.name == cfg.get("protein").pseudoreaction_name)
+    next(m for m in rxn.products if m.name == "protein").name = "protein pool"
+    before = dict(rxn.metabolites)
+    with pytest.raises(ValueError, match="does not produce a metabolite with the name 'protein'"):
+        rescale_pseudoreaction(model, cfg, "protein", 2.0)
+    assert rxn.metabolites == before

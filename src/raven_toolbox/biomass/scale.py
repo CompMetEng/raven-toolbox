@@ -96,8 +96,9 @@ def rescale_pseudoreaction(
     ------
     ValueError
         If a metabolite of the reaction other than the proton has no charge
-        (``charge is None``), because the charge balance is then unknown. Nothing is
-        changed in that case.
+        (``charge is None``), because the charge balance is then unknown, or if a
+        pseudoreaction does not produce a metabolite with the product name of its component.
+        Nothing is changed in either case.
     KeyError
         If the pseudoreaction or the proton metabolite is not in the model.
     """
@@ -108,7 +109,12 @@ def rescale_pseudoreaction(
         targets.append((_find_reaction_by_name(model, linked.pseudoreaction_name),
                         linked.metabolite_name))
     # Check all the charges first, so that nothing is changed if the balance is unknown.
-    for rxn, _ in targets:
+    for rxn, product_name in targets:
+        if not any(m.name == product_name and coef > 0 for m, coef in rxn.metabolites.items()):
+            raise ValueError(
+                f"{rxn.id!r} does not produce a metabolite with the name {product_name!r}. Give the "
+                "name of its product in metabolite_name of the component."
+            )
         uncharged = [m.id for m in rxn.metabolites if m is not proton_met and m.charge is None]
         if uncharged:
             raise ValueError(
