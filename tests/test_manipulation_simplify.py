@@ -145,6 +145,19 @@ def test_duplicates_ignore_reserved_like_contract_model():
     assert set(m.reactions.R1.gene_reaction_rule.split(" or ")) == {"g1", "g2", "g3"}
 
 
+def test_merged_gene_rules_and_ec_codes_are_sorted():
+    """The merged rule does not depend on which duplicate is first, as in RAVEN contractModel."""
+    m = _two_rxn_model("a --> b", (0, 10), "a --> b", (0, 10))
+    first, second = m.reactions
+    first.gene_reaction_rule = "g3 or g2"
+    second.gene_reaction_rule = "g1 or (g4 and g5) or g2"
+    first.annotation["ec-code"] = "2.1.1.1"
+    second.annotation["ec-code"] = ["2.1.1.1", "1.1.1.1"]
+    assert contract_model(m) == [second.id]
+    assert first.gene_reaction_rule == "(g4 and g5) or g1 or g2 or g3"
+    assert first.annotation["ec-code"] == ["1.1.1.1", "2.1.1.1"]
+
+
 # --- constrain_reversible_reactions ---------------------------------------
 
 def test_forward_only_reversible_constrained():

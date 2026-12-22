@@ -144,6 +144,8 @@
 * Remove metabolites that cancel up to rounding in `group_linear_reactions` (was: a coefficient of about 1e-17 stayed)
 * Accept infinite bounds in `constrain_reversible_reactions`, and with that in `prep_init_model` (was: `RuntimeError`)
 * Apply the tolerance of RAVEN in `constrain_reversible_reactions` on every solver and restore that of the model (was: Gurobi only, and it stayed on the model)
+* `contract_model` sorts the clauses of a merged gene rule, as RAVEN does (was: in the order of the duplicates); `merge_compartments` and `replace_metabolite` use it
+* `contract_model` keeps the EC codes of all duplicates (was: of the first one)
 
 ### Gap filling
 

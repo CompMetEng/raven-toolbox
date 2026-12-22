@@ -269,8 +269,9 @@ def contract_model(
 
     The survivor is the first reaction of the set in ``model.reactions`` order
     (as in RAVEN's ``contractModel``). Its ``gene_reaction_rule`` becomes the
-    union of the top-level OR-clauses of every duplicate, without repeated clauses, as
-    in ``contractModel``; an isozyme recorded on another duplicate is therefore kept.
+    union of the top-level OR-clauses of every duplicate, sorted and without repeated clauses,
+    as in ``contractModel``; an isozyme recorded on another duplicate is therefore kept. The
+    EC codes (``annotation["ec-code"]``) are merged in the same way.
     If every reaction in the set has an ``_EXP_<digits>`` suffix
     (the naming of :func:`~raven_toolbox.manipulation.expand.expand_model`), the suffix is removed
     from the id of the survivor, so that ``expand_model`` followed by ``contract_model``
@@ -312,6 +313,7 @@ def contract_model(
         _merge_bounds_and_objective(
             keep, rxns, [reversible_orientation(r, met_index) for r in rxns])
         _merge_gene_reaction_rules(keep, rxns)
+        _merge_ec_codes(keep, rxns)
         if all(_EXP_SUFFIX.search(r.id) for r in rxns):
             keep.id = _EXP_SUFFIX.sub("", keep.id)
 
@@ -369,16 +371,20 @@ def _top_level_or_clauses(gpr: cobra.core.gene.GPR) -> list[str]:
 
 
 def _merge_gene_reaction_rules(keep: cobra.Reaction, group: list[cobra.Reaction]) -> None:
-    """Set the GPR of ``keep`` to the union of the OR-clauses of every reaction in ``group``."""
-    clauses: list[str] = []
-    seen: set[str] = set()
-    for rxn in group:
-        for clause in _top_level_or_clauses(rxn.gpr):
-            if clause not in seen:
-                seen.add(clause)
-                clauses.append(clause)
+    """Set the GPR of ``keep`` to the sorted union of the OR-clauses of ``group``."""
+    clauses = {clause for rxn in group for clause in _top_level_or_clauses(rxn.gpr)}
     if clauses:
-        keep.gene_reaction_rule = clauses[0] if len(clauses) == 1 else " or ".join(clauses)
+        keep.gene_reaction_rule = " or ".join(sorted(clauses))
+
+
+def _merge_ec_codes(keep: cobra.Reaction, group: list[cobra.Reaction]) -> None:
+    """Set the EC codes of ``keep`` to the sorted union of the EC codes of ``group``."""
+    codes: set[str] = set()
+    for rxn in group:
+        value = rxn.annotation.get("ec-code") or []
+        codes.update([value] if isinstance(value, str) else value)
+    if codes:
+        keep.annotation["ec-code"] = sorted(codes)
 
 
 def constrain_reversible_reactions(
