@@ -53,6 +53,7 @@
 * Give a p-value of 0 the Z-score of the smallest double in `reporter_metabolites`, 37.5 (was: 15, below the Z-score of a p-value of 1e-60)
 * Leave out reactions in `fseof` whose flux changes by less than 1e-5 of its maximum (was: a constant flux was reported as a target because of the tolerance of the pFBA)
 * Divide the flux in `trace_flux_path` over all consumers of a metabolite (was: without those already on the path, so `cumulative_fraction` was too high in a cycle)
+* Return from the search for good reactions of `random_sampling(..., method="random_objective")` on genome-scale models (was: with the tolerance of the models that raven_toolbox reads, the loopless flux variability analysis did not end on yeast-GEM and Human-GEM); `assign_compartments(multi_localize=True)` uses the same analysis
 
 ### Solvers
 

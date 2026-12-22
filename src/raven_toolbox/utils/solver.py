@@ -131,6 +131,11 @@ def keep_infeasible(model: cobra.Model) -> None:
         configuration.presolve = False
 
 
+# Cutoff of the search for cycles, in which fluxes run up to 1e4. The rounding errors of yeast-GEM
+# and Human-GEM add up to less than 1e-6 with HiGHS, GLPK and Gurobi.
+_LOOP_CUTOFF = 1e-5
+
+
 def replace_infinite_bounds(model, limit: float = 10000.0) -> None:
     """Replace infinite reaction bounds with ``-limit`` and ``limit``, in place.
 
@@ -143,6 +148,32 @@ def replace_infinite_bounds(model, limit: float = 10000.0) -> None:
         if math.isinf(lower) or math.isinf(upper):
             rxn.bounds = (min(-limit, upper) if math.isinf(lower) else lower,
                           max(limit, lower) if math.isinf(upper) else upper)
+
+
+def loopless_variability(model, **kwargs):
+    """Flux variability analysis without loops, by cobra's ``cycleFreeFlux``.
+
+    cobra uses ``model.tolerance`` as the cutoff below which a flux is 0. Its search for the
+    reactions in cycles solves the same problem again for as long as the sum of the remaining fluxes
+    exceeds the cutoff. At the tolerance of :func:`set_raven_tolerance` the rounding errors of a
+    genome-scale model exceed it, and the search does not end. The cutoff here is
+    ``_LOOP_CUTOFF``; the solver keeps its tolerances.
+
+    Parameters
+    ----------
+    model : cobra.Model
+        The model, with finite bounds (see :func:`replace_infinite_bounds`).
+    **kwargs
+        Passed to ``cobra.flux_analysis.flux_variability_analysis``.
+    """
+    from cobra.flux_analysis import flux_variability_analysis
+
+    tolerance = model._tolerance
+    model._tolerance = max(tolerance, _LOOP_CUTOFF)  # the public setter also changes the solver
+    try:
+        return flux_variability_analysis(model, loopless="cycleFreeFlux", **kwargs)
+    finally:
+        model._tolerance = tolerance
 
 
 def maximize(model, reaction):

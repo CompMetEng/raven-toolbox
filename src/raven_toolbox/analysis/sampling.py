@@ -56,7 +56,7 @@ from raven_toolbox.analysis.flux_sampling import (
     _sample_achr,
     _sample_chrr,
 )
-from raven_toolbox.utils.solver import replace_infinite_bounds
+from raven_toolbox.utils.solver import loopless_variability, replace_infinite_bounds
 
 logger = logging.getLogger(__name__)
 
@@ -321,10 +321,8 @@ def find_good_reactions(
     with model:
         model.objective = model.problem.Objective(0)
         replace_infinite_bounds(model)
-        fva = flux_variability_analysis(
-            model, fraction_of_optimum=0.0,
-            loopless="cycleFreeFlux" if loopless else None,
-        )
+        variability = loopless_variability if loopless else flux_variability_analysis
+        fva = variability(model, fraction_of_optimum=0.0)
     excluded = set(exclude_reactions or ())
     return [
         rxn_id

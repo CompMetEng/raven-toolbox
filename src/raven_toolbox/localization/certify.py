@@ -55,7 +55,7 @@ from raven_toolbox.utils.milp import (
     default_backend,
     solve_milp,
 )
-from raven_toolbox.utils.solver import maximize, replace_infinite_bounds
+from raven_toolbox.utils.solver import loopless_variability, maximize, replace_infinite_bounds
 
 __all__ = ["assign_compartments"]
 
@@ -494,9 +494,8 @@ def _enrich_multilocalization(model, proposal, scores, sc, conditions, default_c
         # processes=1: run FVA in-process. Its default multiprocessing spawns workers that re-import
         # the caller's module, which crashes on Windows unless the caller guards with
         # ``if __name__ == "__main__"`` — a library must not impose that on its callers.
-        fva = flux_variability_analysis(applied, reaction_list=present,
-                                        loopless="cycleFreeFlux" if loopless else None,
-                                        fraction_of_optimum=0.0, processes=1)
+        variability = loopless_variability if loopless else flux_variability_analysis
+        fva = variability(applied, reaction_list=present, fraction_of_optimum=0.0, processes=1)
     except OptimizationError:
         return proposal
     accepted: dict[str, list[str]] = {}

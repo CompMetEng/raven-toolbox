@@ -12,6 +12,7 @@ from raven_toolbox.analysis import (
     random_sampling,
 )
 from raven_toolbox.analysis.crhmc import SamplingError
+from raven_toolbox.utils.solver import set_raven_tolerance
 
 
 @pytest.fixture
@@ -260,3 +261,21 @@ def test_the_largest_bounds_do_not_limit_the_random_objective_samples():
     assert random_sampling(m, 10, **options).samples["EX_b"].max() == pytest.approx(1800)
     limited = random_sampling(m, 10, replace_max_bound=False, **options)
     assert limited.samples["EX_b"].max() == pytest.approx(1000)
+
+
+def test_the_search_for_loops_uses_a_cutoff_above_the_rounding_errors(model, monkeypatch):
+    """cobra repeats the search while the summed fluxes exceed ``model.tolerance``."""
+    from cobra.flux_analysis import variability
+
+    cutoffs = []
+
+    def search(m):
+        cutoffs.append((m.tolerance, m.solver.configuration.tolerances.feasibility))
+        return cobra.flux_analysis.find_cyclic_reactions(m)
+
+    monkeypatch.setattr(variability, "find_cyclic_reactions", search)
+    set_raven_tolerance(model)
+    good = find_good_reactions(model)
+    assert cutoffs == [(1e-5, 1e-9)]
+    assert model.tolerance == 1e-9
+    assert not {"r_f", "r_r"} & set(good)
