@@ -108,3 +108,14 @@ def test_infeasible_parameter_values_are_not_a_fit(chain_model, guess):
     assert result.success
     assert result.parameters[0] == pytest.approx(2.0, abs=1e-3)
     assert np.isfinite(result.fitness_score)
+
+
+@pytest.mark.parametrize("extra", [0.0, np.nan])
+def test_a_measured_zero_or_a_missing_value_does_not_stop_the_fit(chain_model, extra):
+    """Ethanol is 0 below the critical dilution rate, and x / 0 is the same for every parameter."""
+    chain_model.add_reactions([cobra.Reaction("EX_etoh", lower_bound=0, upper_bound=0)])
+    result = fit_parameters(
+        chain_model, ["EX_glc"], [[2.0], [4.0]], ["GROWTH", "EX_etoh"], [[1.0, extra], [2.0, 0.0]],
+        [ParameterPosition((("GROWTH", "x"),), (True,))], initial_guess=[1.0])
+    assert result.parameters[0] == pytest.approx(2.0, abs=1e-3)
+    assert result.fitness_score == pytest.approx(0.0, abs=1e-6)

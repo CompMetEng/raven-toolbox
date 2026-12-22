@@ -6,6 +6,7 @@ the fixed flux of a maintenance reaction. :func:`set_gam` sets them, :func:`get_
 """
 from __future__ import annotations
 
+import warnings
 from collections.abc import Iterable
 
 import cobra
@@ -29,6 +30,10 @@ def set_gam(
     the same amount in the direction of its sign, so that offsets such as a proton coefficient that
     balances charge are kept. For ATP, water, ADP and phosphate at 60 and a proton at 57, setting GAM
     to 45 gives 45 and a proton at 42, whereas without ``keep_offsets_of`` the proton becomes 45.
+
+    A warning names the ``cofactor_met_names`` that are not in the biomass reaction, since the reaction
+    is then no longer balanced. A GAM of 0 removes the cofactors from the reaction, after which
+    another GAM cannot be set.
 
     If both ``ngam_rxn`` and ``ngam_value`` are given, both bounds of the NGAM reaction are set to
     ``ngam_value``. An empty ``ngam_rxn`` counts as not given.
@@ -93,7 +98,10 @@ def set_gam(
         raise ValueError("ngam_value needs an ngam_rxn: the NGAM reaction to set is not given")
     rxn = model.reactions.get_by_id(biomass_rxn)
     ngam = model.reactions.get_by_id(ngam_rxn) if ngam_rxn else None
-    cofactor_set = set(cofactor_met_names)
+    cofactor_set = {cofactor_met_names} if isinstance(cofactor_met_names, str) else set(cofactor_met_names)
+    missing = sorted(cofactor_set - {met.name for met in rxn.metabolites})
+    if missing:
+        warnings.warn(f"{biomass_rxn} has no metabolites with the names {missing}.", stacklevel=2)
 
     targets: dict[cobra.Metabolite, float] = {}
     shift = 0.0

@@ -328,3 +328,15 @@ def test_min_uptake_does_not_depend_on_the_objective_direction():
         m.objective_direction = direction
         assert min_uptake(m, 1.0, config) == pytest.approx(10.0)
         assert m.objective_direction == direction
+
+
+def test_set_gam_warns_about_cofactors_that_the_biomass_reaction_lacks():
+    """A phosphate that stays at the old GAM leaves the biomass reaction unbalanced."""
+    with pytest.warns(UserWarning, match="Phosphate"):
+        set_gam(_toy(), 45.0, biomass_rxn="BIO", cofactor_met_names=("ATP", "Phosphate"))
+
+
+def test_set_gam_accepts_one_name():
+    model = _toy()
+    set_gam(model, 45.0, biomass_rxn="BIO", cofactor_met_names="ATP")
+    assert get_gam(model, biomass_rxn="BIO") == 45.0

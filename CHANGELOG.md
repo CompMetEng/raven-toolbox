@@ -68,6 +68,8 @@
 * Treat parameter values without a solution as a bad fit in `fit_parameters`, and raise `ValueError` when the initial guess has none (was: the fluxes of an infeasible solve could be scored as a fit)
 * Minimise the uptake in `min_uptake` whatever the objective direction of the model (was: maximised for a model with direction `min`)
 * Accept an iterator in `study_weights`
+* Warn in `set_gam` when a cofactor name is not in the biomass reaction (was: only the other cofactors changed), and accept one name as a string
+* Use the absolute difference for a measured value of 0 and leave out NaN in `fit_parameters` (was: a residual of infinity or NaN for every parameter value, so the initial guess came back)
 
 ### Annotation
 

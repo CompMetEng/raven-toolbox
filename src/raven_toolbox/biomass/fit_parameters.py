@@ -122,8 +122,11 @@ def _evaluate(
             rss = np.inf
             continue
         resulting_fluxes[i] = fit_flux
-        residual = fit_flux / values_to_fit[i] - 1.0 if fit_to_ratio else fit_flux - values_to_fit[i]
-        rss += float(residual @ residual)
+        measured = values_to_fit[i]
+        residual = fit_flux - measured
+        if fit_to_ratio:
+            residual /= np.where(measured == 0, 1.0, measured)
+        rss += float(np.nansum(residual**2))
 
     return rss, resulting_fluxes
 
@@ -157,12 +160,14 @@ def fit_parameters(
         measurements.
     values_to_fit:
         Measured values for ``rxns_to_fit``, shaped *data points ×
-        len(rxns_to_fit)*, columns in ``rxns_to_fit`` order.
+        len(rxns_to_fit)*, columns in ``rxns_to_fit`` order. NaN marks a value that was
+        not measured, which is left out.
     parameter_positions:
         One :class:`ParameterPosition` per fitted parameter.
     fit_to_ratio:
         When True (default), the residual is the predicted flux divided by the
-        measured value minus 1. When False, it is the predicted minus the
+        measured value minus 1; a measured value of 0 has no ratio, and the
+        residual is the predicted flux. When False, it is the predicted minus the
         measured flux.
     initial_guess:
         Starting value for each parameter (default 1 for every parameter).
