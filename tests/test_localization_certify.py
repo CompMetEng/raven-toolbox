@@ -166,6 +166,21 @@ def test_multilocalize_recovers_evidence_backed_dual():
     assert _grows(apply_assignment(m, res))
 
 
+@pytest.mark.parametrize("bound", [1000, float("inf")])
+def test_multilocalize_with_a_loop_through_both_compartments(bound):
+    """The two copies of r1 and the transports form a loop, whose flux has no limit but the bounds."""
+    m = _multiloc()
+    tB = cobra.Reaction("tB")
+    m.add_reactions([tB])
+    tB.add_metabolites({m.metabolites.B_c: -1, m.metabolites.B_m: 1})
+    for rid in ("tA", "r1", "tB"):
+        m.reactions.get_by_id(rid).bounds = (-bound, bound)
+    scores = LocalizationScores(pd.DataFrame({"c": [0.9], "m": [0.9]}, index=["g1"]))
+    res = assign_compartments(m, scores, ["r1"], multi_localize=True)
+    assert res.certified
+    assert set(res.placements["r1"]) == {"c", "m"}
+
+
 def test_multilocalize_rejects_dead_duplicate():
     # Soundness: g1 scores m strongly (0.9 > threshold) so an m-duplicate of r1 IS proposed, but with
     # nothing transportable the m copy is disconnected (no A in m, no B sink) and carries no flux -> the

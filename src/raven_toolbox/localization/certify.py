@@ -55,7 +55,7 @@ from raven_toolbox.utils.milp import (
     default_backend,
     solve_milp,
 )
-from raven_toolbox.utils.solver import maximize
+from raven_toolbox.utils.solver import maximize, replace_infinite_bounds
 
 __all__ = ["assign_compartments"]
 
@@ -397,6 +397,7 @@ def _usable_transports(applied, proposal, biomass_id, conditions):
         with applied:
             _apply_medium(applied, medium)
             maximize(applied, biomass_id)
+            replace_infinite_bounds(applied)
             blocked_now = set(find_blocked_reactions(applied, processes=1))
             unblocked = set(applied.reactions.list_attr("id")) - blocked_now
         for trid, bc in tr_of.items():
@@ -488,6 +489,7 @@ def _enrich_multilocalization(model, proposal, scores, sc, conditions, default_c
 
     # FVA over just the candidate duplicates, in solutions that still meet the growth floor.
     applied.reactions.get_by_id(sc.biomass_reaction).lower_bound = float(proposal.min_growth)
+    replace_infinite_bounds(applied)
     try:
         # processes=1: run FVA in-process. Its default multiprocessing spawns workers that re-import
         # the caller's module, which crashes on Windows unless the caller guards with
@@ -838,7 +840,9 @@ def _diagnose_growth_gap(applied, proposal, biomass_reaction, movable_ids, touch
         return None
     bio = applied.reactions.get_by_id(biomass_reaction)
     bio_comp = _rxn_compartment(applied.reactions.get_by_id(biomass_reaction))
-    blocked = set(find_blocked_reactions(applied, processes=1))
+    with applied:
+        replace_infinite_bounds(applied)
+        blocked = set(find_blocked_reactions(applied, processes=1))
     precursors = {base(m) for m, coeff in bio.metabolites.items() if coeff < 0}
     for rid in proposal.placements:
         if rid not in movable_ids or rid in proposal.added_reactions:

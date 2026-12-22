@@ -192,6 +192,7 @@
 * Keep the first of several rows with one gene id in `LocalizationScores`, with a warning, as in RAVEN (was: `ValueError` in `predict_localization`)
 * Read numeric gene ids as text in `load_deeploc` and `load_mulocdeep` (was: numbers that match no gene of the model)
 * Keep the raw confidence and join columns that get the same name in `LocalizationScores.with_compartments`
+* Test the copies of a reaction in several compartments in `assign_compartments(..., multi_localize=True)` for models with infinite bounds (was: a loop with an unlimited flux ended the test, and every copy was left out)
 
 ### Tasks
 
