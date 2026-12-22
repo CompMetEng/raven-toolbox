@@ -371,3 +371,38 @@ def test_a_solve_after_a_change_of_the_bounds_has_an_iteration_limit(monkeypatch
     model.reactions.PGI.knock_out()
     assert model.slim_optimize() == pytest.approx(0.8631595522084156)
     assert model.solver.problem.highs.getOptionValue("simplex_iteration_limit")[1] == 10**6
+
+
+def test_a_solve_without_a_verdict_is_repeated_without_presolve(monkeypatch):
+    """A presolved solve of ecYeastGEM can end with the model status Unknown."""
+    runs = []
+
+    class Undecided(highspy.Highs):
+        def run(self):
+            runs.append((self.getOptionValue("solver")[1], self.getOptionValue("presolve")[1]))
+            return super().run()
+
+        def getModelStatus(self):
+            if self.getOptionValue("presolve")[1] != "off":
+                return highspy.HighsModelStatus.kUnknown
+            return super().getModelStatus()
+
+    monkeypatch.setattr(highs_interface.highspy, "Highs", Undecided)
+    assert textbook("highs").slim_optimize() == pytest.approx(0.8739215069684303)
+    assert runs == [("choose", "choose"), ("choose", "off")]
+
+
+def test_an_infeasible_problem_is_not_solved_again_with_presolve(monkeypatch):
+    runs = []
+
+    class Recorder(highspy.Highs):
+        def run(self):
+            runs.append(self.getOptionValue("solver")[1])
+            return super().run()
+
+    monkeypatch.setattr(highs_interface.highspy, "Highs", Recorder)
+    model = textbook("highs")
+    model.reactions.ATPM.bounds = (900, 1000)
+    model.solver.optimize()
+    assert model.solver.status == "infeasible"
+    assert runs == ["choose", "ipm"]  # the second is the confirmation by the interior-point method

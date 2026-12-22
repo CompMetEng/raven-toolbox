@@ -79,6 +79,8 @@
 * Solve a linear program in the HiGHS interface with the interior-point method when the simplex method from scratch takes more than ten iterations per row, and more than 10000 (was: no limit)
 * Start from scratch in the HiGHS interface when both the objective or a coefficient and the bounds or constraints changed since the last solve, when that solve gave no optimum and left no usable basis, or when the interior-point method made it (was: continued from the previous basis, which crashed HiGHS 1.16.1 in the removal of loops from Human-GEM)
 * Use HiGHS as the default solver when Gurobi has only the licence that `pip install gurobipy` includes, which is limited to 2000 variables (was: Gurobi, so a genome-scale model failed with "Model too large for size-limited license")
+* Solve again without presolve in the HiGHS interface when a linear program ends without a verdict, before the interior-point method (was: status `undefined` in a flux variability analysis of ecYeastGEM)
+* Do not solve a problem without an optimum a second time with presolve on the highs interface (was: twice, by optlang)
 
 ### Lipids
 

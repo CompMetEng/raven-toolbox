@@ -180,17 +180,23 @@ class Problem:
         h.run()
         status = _status_of(h.getModelStatus())
         # the primal simplex can also end without a verdict or as infeasible
-        failed = {interface.ITERATION_LIMIT}
+        failed = {interface.ITERATION_LIMIT, interface.UNDEFINED}
         if only_cost_changed:
-            failed |= {interface.UNDEFINED, interface.INFEASIBLE}
-        if continued and status in failed and not self._integer:
+            failed.add(interface.INFEASIBLE)
+        # Solve again from scratch, and then without presolve: on an enzyme-constrained model
+        # (ecYeastGEM), a presolved solve can end without a verdict where one without presolve does not.
+        presolves = ["choose", "off"] if self.presolve_auto else [None]
+        for presolve in presolves if continued else presolves[1:]:
+            if status not in failed or self._integer:
+                break
             h.clearSolver()
             h.setOptionValue("simplex_iteration_limit", _iteration_limit(h.getNumRow(), False))
             h.setOptionValue("simplex_strategy", _CHOOSE_SIMPLEX)
-            if self.presolve_auto:
-                h.setOptionValue("presolve", "choose")
+            if presolve:
+                h.setOptionValue("presolve", presolve)
             h.run()
             status = _status_of(h.getModelStatus())
+            failed = {interface.ITERATION_LIMIT, interface.UNDEFINED}
         second_opinion = not self._integer and status in (
             interface.INFEASIBLE, interface.UNDEFINED, interface.ITERATION_LIMIT)
         if second_opinion:
@@ -793,6 +799,16 @@ class Model(interface.Model):
         value.problem = self
 
     # solving ----------------------------------------------------------------------------------------
+
+    def optimize(self):
+        """Solve the problem and return its status.
+
+        With ``configuration.presolve = "auto"``, optlang repeats every solve without an optimum with
+        presolve. Here :meth:`Problem.optimize` repeats the solves that end without a verdict.
+        """
+        self.update()
+        self._status = self._optimize()
+        return self._status
 
     def _optimize(self):
         return self.problem.optimize()
