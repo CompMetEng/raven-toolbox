@@ -137,7 +137,7 @@ def fseof(
     Notes
     -----
     Reaction fluxes are classified as in RAVEN's ``FSEOF``: a reaction is a target when some
-    absolute flux exceeds 1e-10, the standard deviation of its absolute flux is above 0 and
+    absolute flux exceeds 1e-10, its absolute flux changes by more than 1e-5 of its maximum and
     the correlation reaches ``correlation_threshold``; it is ``knockout`` when the slope is
     negative and the last absolute flux is at most 1e-8, ``knockdown`` for a negative slope
     otherwise.
@@ -195,6 +195,9 @@ def fseof(
 
 
 _TRACK_EPS = 1e-10  # a track must exceed this somewhere to be fitted, as in FSEOF.m
+# A flux that changes by less than this fraction of its maximum is constant, as in FSEOF.m: the pFBA
+# lowers the growth by up to 1e-6 of its maximum, which gives a constant flux a small linear trend.
+_CONSTANT_FRACTION = 1e-5
 _KNOCKOUT_EPS = 1e-8  # last absolute flux at or below this is a knockout, as in FSEOF.m
 
 
@@ -207,7 +210,8 @@ def _classify(model, scan, enforced, corr_threshold) -> pd.DataFrame:
         # Slope and correlation are taken on absolute flux, as in RAVEN's FSEOF, so a
         # reversible reaction running backwards counts by its magnitude.
         magnitude = np.abs(flux)
-        if not (magnitude > _TRACK_EPS).any() or magnitude.std() <= 0:
+        largest = magnitude.max()
+        if largest <= _TRACK_EPS or np.ptp(magnitude) <= _CONSTANT_FRACTION * largest:
             continue
         fit = linregress(enforced, magnitude)
         slope, corr = float(fit.slope), float(fit.rvalue)
