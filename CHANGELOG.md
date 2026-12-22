@@ -246,6 +246,7 @@
 * Raise `ValueError` in `score_for_init` for a cell type that does not occur in the chosen tissue (was: every gene was left out when the cell type occurred in another tissue)
 * Accept expression of several cell types of one tissue without a threshold in `score_for_init` (was: `ValueError`)
 * Raise `ValueError` in `score_for_init` for a per-gene threshold whose length differs from the number of genes (was: the values were read in order and the remaining genes got the lowest score)
+* Keep the highest level of repeated rows of a gene, tissue and cell type in `parse_hpa`, as RAVEN does (was: all rows, which changed the average)
 
 ### Comparison
 

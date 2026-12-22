@@ -47,6 +47,7 @@ HPA_LEVEL_SCORES: dict[str, float] = {
 }
 
 _HPA_HEADERS = ("Gene", "Gene name", "Tissue", "Cell type", "Level", "Reliability")
+_HPA_LEVEL_ORDER = ("High", "Medium", "Low", "Not detected")
 _HPA_RNA_HEADERS = ("Gene", "Gene name", "Tissue")  # extra TPM columns follow
 
 
@@ -94,7 +95,9 @@ def parse_hpa(path: str | Path) -> HPAData:
     The delimiter is detected automatically (HPA ships tab-separated files). The expected
     columns are ``Gene``, ``Gene name``, ``Tissue``, ``Cell type``, ``Level`` and
     ``Reliability``; a missing column raises :class:`ValueError`. Returns an
-    :class:`HPAData` with one row per (gene, tissue, cell type).
+    :class:`HPAData` with one row per (gene, tissue, cell type). When the file has several,
+    the row with the highest level is kept (High, Medium, Low, Not detected, then any other
+    level), as in RAVEN's ``parseHPA``.
 
     Parameters
     ----------
@@ -107,7 +110,10 @@ def parse_hpa(path: str | Path) -> HPAData:
         "Gene": "gene_id", "Gene name": "gene_name", "Tissue": "tissue",
         "Cell type": "celltype", "Level": "level", "Reliability": "reliability",
     })[["gene_id", "gene_name", "tissue", "celltype", "level", "reliability"]]
-    return HPAData(df.reset_index(drop=True))
+    rank = df["level"].map({level: i for i, level in enumerate(_HPA_LEVEL_ORDER)})
+    by_level = rank.fillna(len(_HPA_LEVEL_ORDER)).sort_values(kind="stable").index
+    kept = df.loc[by_level].drop_duplicates(["gene_id", "tissue", "celltype"]).sort_index()
+    return HPAData(kept.reset_index(drop=True))
 
 
 def parse_hpa_rna(path: str | Path) -> HPARnaData:

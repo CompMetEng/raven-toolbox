@@ -238,3 +238,15 @@ def test_rna_gene_scores_unknown_tissue_raises(rna_tsv):
 def test_hpa_gene_scores_invalid_multiple_celltype(hpa_tsv):
     with pytest.raises(ValueError, match="multiple_celltype"):
         hpa_gene_scores(parse_hpa(hpa_tsv), "liver", multiple_celltype="weighted")
+
+
+def test_parse_hpa_keeps_the_highest_level_of_a_repeated_row(tmp_path):
+    rows = [("G1", "hepatocytes", level) for level in ("Low", "N/A", "High", "Not detected")]
+    rows += [("G1", "Kupffer cells", "Medium"), ("G2", "hepatocytes", "N/A"), ("G2", "hepatocytes", "Not detected")]
+    path = tmp_path / "repeated.tsv"
+    path.write_text("Gene\tGene name\tTissue\tCell type\tLevel\tReliability\n" + "".join(
+        f"{gene}\t{gene}\tliver\t{celltype}\t{level}\tApproved\n" for gene, celltype, level in rows))
+    hpa = parse_hpa(path)
+    assert list(zip(hpa.df["gene_id"], hpa.df["celltype"], hpa.df["level"], strict=True)) == [
+        ("G1", "hepatocytes", "High"), ("G1", "Kupffer cells", "Medium"), ("G2", "hepatocytes", "Not detected")]
+    assert hpa_gene_scores(hpa, "liver", multiple_celltype="average") == {"G1": 17.5, "G2": -8.0}
