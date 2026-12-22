@@ -46,6 +46,7 @@ import pandas as pd
 __all__ = [
     "LocalizationScores",
     "DEFAULT_COMPARTMENT_MAP",
+    "COMPARTMENTS_COMPARTMENT_MAP",
     "load_deeploc",
     "load_mulocdeep",
     "load_compartments",
@@ -144,6 +145,12 @@ DEFAULT_COMPARTMENT_MAP: dict[str, str] = {
     "lipid particle": "lp",
     "lipid droplet": "lp",
 }
+
+#: :data:`DEFAULT_COMPARTMENT_MAP` without ``cytoplasm``, for :func:`load_compartments`.
+#: COMPARTMENTS scores "Cytoplasm" for every protein inside the cell and outside the nucleus, so a
+#: protein of an organelle has its highest score for the cytoplasm and for the organelle.
+COMPARTMENTS_COMPARTMENT_MAP: dict[str, str] = {
+    label: comp for label, comp in DEFAULT_COMPARTMENT_MAP.items() if label != "cytoplasm"}
 
 
 def _apply_map(df: pd.DataFrame, compartment_map: Mapping[str, str] | None) -> pd.DataFrame:
@@ -329,8 +336,8 @@ def load_compartments(path: str | Path, *,
     :class:`LocalizationScores`.
 
     Reads the tidy ``*_<channel>_full.tsv`` layout (no header): column 1 = protein or gene id,
-    column 4 = GO compartment term name, last column = confidence score. Rows are aggregated per
-    (gene, compartment) by the maximum confidence; ``min_confidence`` drops weak annotations
+    column 4 = GO compartment term name, last numeric column = confidence score (the text-mining
+    channel has a web address behind it). Rows are aggregated per (gene, compartment) by the maximum confidence; ``min_confidence`` drops weak annotations
     (the integrated and text-mining channels score 0 to 5).
 
     The per-organism files (for example ``yeast_compartment_integrated_full.tsv``) are available
@@ -344,6 +351,7 @@ def load_compartments(path: str | Path, *,
     compartment_map : mapping of str to str or None
         Renames the GO compartment term names to model compartment ids (default ``None``, which
         keeps the term names). A term absent from the map is dropped (see the module docstring).
+        :data:`COMPARTMENTS_COMPARTMENT_MAP` is the default map for this source.
     min_confidence : float
         Drops annotations whose confidence score is below it (default ``0.0``).
     """
@@ -351,10 +359,15 @@ def load_compartments(path: str | Path, *,
     if raw.shape[1] < 5:
         raise ValueError(f"{path}: expected a COMPARTMENTS full TSV (>=5 columns), "
                          f"got {raw.shape[1]}")
+    # the text-mining channel has a web address behind the confidence
+    for column in reversed(raw.columns[4:]):
+        score = pd.to_numeric(raw[column], errors="coerce")
+        if score.notna().any():
+            break
     long = pd.DataFrame({
         "gene_id": raw[0].astype(str),
         "compartment": raw[3].astype(str),
-        "score": pd.to_numeric(raw[raw.columns[-1]], errors="coerce"),
+        "score": score,
     }).dropna(subset=["score"])
     long = long[long["score"] >= min_confidence]
     wide = (long.pivot_table(index="gene_id", columns="compartment", values="score",
