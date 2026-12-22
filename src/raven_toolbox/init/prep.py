@@ -339,10 +339,11 @@ def prep_init_model(
         larger merged model that may reach a different extraction optimum.
     scale : bool
         Keyword-only; default ``True``. When ``False``, the merged model's stoichiometry is
-        not rescaled. Without scaling, a small ``big_m`` can make the MILP infeasible. The
-        `INIT parameter calibration study
-        <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/init-param-calibration.md>`_
-        on raven-docs compares the pipeline with and without scaling.
+        not rescaled. Without scaling, ftINIT was infeasible for five of five cell
+        lines on Human-GEM with ``prove_abs_gap=1.0``, and an earlier build with the default
+        gaps was feasible (`ftINIT reproducibility study
+        <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/ftinit-determinism.md>`_
+        on raven-docs).
     verbose : bool
         Keyword-only; default ``False``. Prints one line per phase plus per-task progress
         during essential-reaction discovery.

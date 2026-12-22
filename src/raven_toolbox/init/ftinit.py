@@ -32,17 +32,14 @@ essential reactions. ``allow_excretion`` relaxes ``S·v = 0`` to ``≥ 0``; ``re
 sets the score of positive reversible reactions to 0 (used in the staging schedule); such a
 reaction that produces a metabolomics-detected metabolite still gets an indicator.
 
-Needs a MILP solver (cobra's configured optlang solver). In the `INIT solver benchmark
-<https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/init-solver-benchmark.md>`_
-on raven-docs (Human-GEM, one cell line), Gurobi completed the full pipeline in 92 s; GLPK
-completed it in 2182 s with both main steps stopped at the time limit (Jaccard index 0.892
-against the Gurobi result); optlang's ``scipy`` interface failed because it handles
-continuous variables only. The constants ``force_on`` and ``force_on_ess`` (default 0.1) and
-``big_m`` (default 1000) are parameters whose values depend on the scale of the model; calibration
-tables are in the `INIT parameter calibration
-study
-<https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/init-param-calibration.md>`_
-on raven-docs. Each scored reaction's on/off (direction) constraints use its own big-M,
+Needs a MILP solver: Gurobi, HiGHS or GLPK (see ``backend`` of ``run_ftinit``). On Human-GEM
+(five cell lines), the models built with HiGHS and with GLPK differed from the Gurobi model by a
+median of 114 to 171 reactions; two builds with different seeds of Gurobi by 125. The
+`ftINIT reproducibility study
+<https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/ftinit-determinism.md>`_
+on raven-docs has the measurements. The constants ``force_on`` and ``force_on_ess`` (default 0.1)
+and ``big_m`` (default 1000) have the values of RAVEN and were not varied.
+Each scored reaction's on/off (direction) constraints use its own big-M,
 as RAVEN's ``ftINITInternalAlg`` does: its flux capacity ``max(min(ub, big_m),
 min(-lb, big_m), 0)`` (an infinite bound counts as ``big_m``), raised to ``force_on`` so
 that the "on" floor stays feasible. ``big_m`` is therefore the cap on that capacity. Free and
@@ -84,7 +81,7 @@ _FORCE_ON = 0.1  # min flux for a reaction to count as "on" (RAVEN forceOnLim)
 _BIG_M = 1000.0  # cap on a scored reaction's per-reaction big-M (RAVEN's bigMCap)
 _EXTRACT_SEED = 1234  # default of ``seed``; RAVEN's ftINIT uses 1 in the first run and 1234 after it
 _EXTRACT_THREADS = 1  # RAVEN forces single-threaded solving; see the ``threads`` parameter
-_EXTRACT_TOL = 1e-9   # RAVEN optimizeProb Feasibility/Optimality/IntFeas tolerances (Gurobi's floor)
+_EXTRACT_TOL = 1e-9   # Gurobi's minimum; RAVEN has 1e-8 for feasibility, 1e-9 for the other two
 _EXTRACT_PRESOLVE = 2  # RAVEN optimizeProb Presolve (aggressive)
 
 
@@ -218,12 +215,7 @@ def run_ftinit(
         Relative MIP gap. The default None leaves the solver default (Gurobi: MIPGap≈1e-4).
         It is applied by the gurobi and highs backends, and a named series of :func:`raven_toolbox.init.ftinit`
         ignores it (every step has its own run schedule), so it acts on a step without a
-        schedule. In a single step-0 solve of Human-GEM (one cell line; `INIT parameter
-        calibration study
-        <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/init-param-calibration.md>`_
-        on raven-docs) the solve took 24 to 25 s for every ``mip_gap`` from 0.0002 to 0.1, and
-        the Jaccard index of the reaction set against the one from ``mip_gap`` 0.0002 fell
-        below 0.97 from ``mip_gap`` 0.03.
+        schedule.
     mip_gap_abs : float or None
         Absolute gap that is made relative to the objective. The default None disables it.
         When set and ``prove_abs_gap`` is None, an estimate solve is added before the final
@@ -298,8 +290,8 @@ def run_ftinit(
         <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/ftinit-determinism.md>`_
         on raven-docs measures the spread between seeds. The gurobi and highs backends apply it.
     feas_tol : float
-        Gurobi's ``FeasibilityTol``. The default is 1e-9 (RAVEN's value and Gurobi's minimum;
-        Gurobi's own default is 1e-6). See the note on tolerances below.
+        Gurobi's ``FeasibilityTol``. The default is 1e-9 (Gurobi's minimum; RAVEN uses
+        1e-8, and Gurobi's own default is 1e-6). See the note on tolerances below.
     opt_tol : float
         Gurobi's ``OptimalityTol``. The default is 1e-9 (Gurobi's own default is 1e-6).
     int_feas_tol : float
@@ -1162,12 +1154,8 @@ def ftinit(
         and 10000 s). The default None leaves the solver default.
     mip_gap_abs : float or None
         Absolute gap, made relative to the objective, for a step without a run schedule; the
-        default is 10.0. A step with a schedule uses the gaps of its own runs. On genome-scale
-        models, the gaps and the time limit determine whether the MILP is tractable; the `INIT
-        parameter calibration study
-        <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/init-param-calibration.md>`_
-        on raven-docs gives the calibration table. Neither gap applies when ``prove_abs_gap``
-        is set.
+        default is 10.0. A step with a schedule uses the gaps of its own runs. Neither gap
+        applies when ``prove_abs_gap`` is set.
     time_limit : float or None
         Caps the time limit of each run of every step, scheduled or not, in seconds. The
         default None applies the time limit of each scheduled run, or no limit for a step
@@ -1184,7 +1172,7 @@ def ftinit(
         can reach ``time_limit`` and are then adopted as unproven incumbents. The `ftINIT
         reproducibility study
         <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/ftinit-determinism.md>`_
-        on raven-docs sweeps this setting and reports the run times.
+        on raven-docs compares the difference between seeds with and without this setting.
     resolve_ties : bool
         Opt-in; the default False gives RAVEN's behaviour. It reduces the arbitrariness of the
         tie-break in the degenerate MILP and gives a more parsimonious and more reproducible
@@ -1205,7 +1193,7 @@ def ftinit(
         Gurobi's ``Threads`` (default 1, RAVEN's value), forwarded to every step. More than one
         thread makes the result depend on thread timing.
     feas_tol : float
-        Gurobi's ``FeasibilityTol`` (default 1e-9, RAVEN's value), forwarded to every step.
+        Gurobi's ``FeasibilityTol`` (default 1e-9; RAVEN uses 1e-8), forwarded to every step.
     opt_tol : float
         Gurobi's ``OptimalityTol`` (default 1e-9, RAVEN's value), forwarded to every step.
     int_feas_tol : float
@@ -1225,8 +1213,8 @@ def ftinit(
     The stability of the extraction under small input changes is a separate property that
     neither ``seed`` nor ``threads`` determines. The `ftINIT reproducibility study
     <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/ftinit-determinism.md>`_
-    on raven-docs measures the spread between seeds and the run time for the default
-    escalation, for ``resolve_ties`` and for ``resolve_ties`` with ``prove_abs_gap``. The
+    on raven-docs measures the spread between seeds for the default escalation, for
+    ``resolve_ties`` and for ``resolve_ties`` with ``prove_abs_gap``. The
     tie-break phases of ``resolve_ties`` can exhaust ``time_limit``; the result is then an
     unproven tie-break, not a unique optimum, and a warning is issued.
 
