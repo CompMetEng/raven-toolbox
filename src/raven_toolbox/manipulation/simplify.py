@@ -170,7 +170,9 @@ def remove_no_flux_reactions(
     For the test, the bounds in the directions that a reaction can run are multiplied by 1000, up
     to the largest finite bound of the model (at least 1000), as in RAVEN. A trace flux, such as
     that of a vitamin in the medium, is then above the cutoff of 1e-6 (or the tolerance of the
-    model, when that is larger). Forced fluxes are not changed, and the model keeps its bounds.
+    model, when that is larger). The bound of a forced flux that is nearest to zero is not changed,
+    and the model keeps its bounds. A reaction that only a forced flux elsewhere prevents from
+    carrying flux can be kept, as in RAVEN.
 
     Parameters
     ----------
@@ -199,7 +201,7 @@ def remove_no_flux_reactions(
 
 
 def _widen_bounds(model: cobra.Model) -> None:
-    """Multiply the bounds that are not forced fluxes by 1000, up to the largest finite bound."""
+    """Multiply the bounds away from zero by 1000, up to the largest finite bound."""
     widest = max([1000.0, *(abs(b) for r in model.reactions for b in r.bounds if math.isfinite(b))])
     for rxn in model.reactions:
         lower, upper = rxn.bounds

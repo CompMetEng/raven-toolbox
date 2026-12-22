@@ -196,8 +196,8 @@ def _open_exchanges(model: cobra.Model) -> dict[str, tuple[float, float]]:
 
 
 def _restore_reactions(model: cobra.Model, saved: dict) -> None:
-    """Put back the bounds, stoichiometry and objective coefficient saved per reaction id."""
-    for rid, (lb, ub, stoich, objective) in saved.items():
+    """Put back the bounds, stoichiometry, objective coefficient and Gibbs energy saved per reaction id."""
+    for rid, (lb, ub, stoich, objective, delta_g) in saved.items():
         rxn = model.reactions.get_by_id(rid)
         if dict(rxn.metabolites) != stoich:
             rxn.add_metabolites(stoich, combine=False)
@@ -205,6 +205,8 @@ def _restore_reactions(model: cobra.Model, saved: dict) -> None:
             rxn.bounds = (lb, ub)
         if rxn.objective_coefficient != objective:
             rxn.objective_coefficient = objective
+        if "deltaG" in rxn.notes:
+            rxn.notes["deltaG"] = delta_g
 
 
 def _equation_metabolites(equation: str) -> list[str]:
@@ -445,13 +447,14 @@ def prep_init_model(
             )
 
     # Opening the exchanges, orienting essentials and tightening reversibility change the bounds,
-    # the stoichiometry direction and the objective coefficient of these reactions only. They are
-    # restored on ref_model after the merge, so that the extracted model keeps the bounds of the
-    # template.
+    # the stoichiometry direction, the objective coefficient and the Gibbs energy of these
+    # reactions only. They are restored on ref_model after the merge, so that the extracted model
+    # keeps the values of the template.
     changeable = [r for r in ref_model.reactions
                   if r.id in essential_pre or r.lower_bound < 0 or _is_exchange_reaction(r)]
     saved = {
-        r.id: (r.lower_bound, r.upper_bound, dict(r.metabolites), r.objective_coefficient)
+        r.id: (r.lower_bound, r.upper_bound, dict(r.metabolites), r.objective_coefficient,
+               r.notes.get("deltaG"))
         for r in changeable
     }
 

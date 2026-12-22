@@ -203,3 +203,19 @@ def test_a_reaction_with_a_negative_forced_direction_is_reversed():
     assert rxn.reaction == "2 b --> a"
     assert rxn.bounds == (0, 1000)
     assert rxn.notes["deltaG"] == "5.0"
+
+
+def test_prep_init_model_keeps_the_gibbs_energy_of_the_template():
+    """R6 can only run in reverse, so it is reversed for the merge and restored afterwards."""
+    m = cobra.Model("t")
+    rxns = {"EX_C": (-10, 0, {"C_c": -1}), "R6": (-1000, 1000, {"D_c": -1, "C_c": 1}),
+            "R7": (0, 1000, {"D_c": -1, "X_c": 1}), "EX_X": (0, 1000, {"X_c": -1})}
+    m.add_metabolites([cobra.Metabolite(i, compartment="c") for i in ("C_c", "D_c", "X_c")])
+    for rid, (lb, ub, stoich) in rxns.items():
+        r = cobra.Reaction(rid, lower_bound=lb, upper_bound=ub)
+        m.add_reactions([r])
+        r.add_metabolites({m.metabolites.get_by_id(k): v for k, v in stoich.items()})
+        r.notes["deltaG"] = 7.0
+    out = prep_init_model(m, ext_comp="c", scale=False).ref_model
+    assert out.reactions.R6.reaction == m.reactions.R6.reaction
+    assert {r.id: r.notes["deltaG"] for r in out.reactions} == dict.fromkeys(rxns, 7.0)

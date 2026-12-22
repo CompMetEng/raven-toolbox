@@ -1257,6 +1257,7 @@ def ftinit(
     # RAVEN nudges tiny reaction scores off zero once, before per-step grouping.
     rxn_scores = _nudge_scores(rxn_scores)
 
+    to_zero: set[str] = set()          # reactions without a score in the last step
     turned_on: dict[str, float] = {}   # merged reaction id -> flux (accumulated)
     left_in: set[str] = set()          # merged reactions with score 0 in the last step
     # RAVEN seeds every reaction's "carried flux" at force_on (0.1) and updates it after
