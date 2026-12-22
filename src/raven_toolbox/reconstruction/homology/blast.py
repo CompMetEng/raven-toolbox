@@ -8,7 +8,6 @@ PATH, bundled binary, in that order).
 from __future__ import annotations
 
 import io
-import os
 import subprocess
 import tempfile
 from collections.abc import Sequence
@@ -18,6 +17,7 @@ import pandas as pd
 
 from raven_toolbox.binaries import resolve_binary
 from raven_toolbox.reconstruction.homology.hits import HIT_COLUMNS, validate_hits
+from raven_toolbox.utils.parallel import available_cpus
 
 # Tabular output columns requested from BLAST+/DIAMOND, in order.
 _OUTFMT_FIELDS = ["qseqid", "sseqid", "evalue", "pident", "length", "bitscore", "ppos"]
@@ -43,14 +43,6 @@ def _parse_tabular(text: str, from_id: str, to_id: str, sep: str) -> pd.DataFram
 
 def _as_list(x):
     return [x] if isinstance(x, (str, Path)) else list(x)
-
-
-def _available_cpus() -> int:
-    """Number of CPUs this process may run on, the count MATLAB's ``feature('numcores')``
-    reports as assigned by the OS and RAVEN passes to the aligners."""
-    if hasattr(os, "sched_getaffinity"):
-        return max(1, len(os.sched_getaffinity(0)))
-    return max(1, os.cpu_count() or 1)
 
 
 def _run(cmd: list[str]) -> str:
@@ -115,7 +107,7 @@ def run_blast(
     ref_fastas = _as_list(ref_fastas)
     if len(model_ids) != len(ref_fastas):
         raise ValueError("model_ids and ref_fastas must have the same length.")
-    threads = _available_cpus() if threads is None else threads
+    threads = available_cpus() if threads is None else threads
     blastp = resolve_binary("blastp", binary=blastp)
     makeblastdb = resolve_binary("makeblastdb", binary=makeblastdb)
     outfmt = "10 " + " ".join(_OUTFMT_FIELDS)  # 10 = CSV
@@ -198,7 +190,7 @@ def run_diamond(
     ref_fastas = _as_list(ref_fastas)
     if len(model_ids) != len(ref_fastas):
         raise ValueError("model_ids and ref_fastas must have the same length.")
-    threads = _available_cpus() if threads is None else threads
+    threads = available_cpus() if threads is None else threads
     diamond = resolve_binary("diamond", binary=diamond)
 
     frames = []

@@ -89,7 +89,7 @@ def test_threads_default_to_every_available_cpu(runner, monkeypatch):
     import raven_toolbox.reconstruction.homology.blast as blast
 
     calls = []
-    monkeypatch.setattr(blast, "_available_cpus", lambda: 7)
+    monkeypatch.setattr(blast, "available_cpus", lambda: 7)
     monkeypatch.setattr(blast, "resolve_binary", lambda name, binary=None: name)
     monkeypatch.setattr(blast, "_run", lambda cmd: calls.append(cmd) or "")
     runner("org", "org.faa", ["m"], ["m.faa"])

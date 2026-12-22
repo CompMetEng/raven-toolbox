@@ -27,9 +27,9 @@ import pandas as pd
 
 from raven_toolbox.binaries import resolve_binary
 from raven_toolbox.io.yaml import read_yaml_model
-from raven_toolbox.reconstruction.homology.blast import _available_cpus
 from raven_toolbox.reconstruction.kegg.assemble import assemble_model_from_ko_genes
 from raven_toolbox.reconstruction.kegg.parse import _resolve_artefact, read_kegg_table
+from raven_toolbox.utils.parallel import available_cpus
 
 _NOTE = "Included by KEGG HMM reconstruction"
 # HMMER reports 0 for an E-value below the range of a double. The floor keeps its logarithm
@@ -77,7 +77,7 @@ def run_hmmsearch(
         Path of the ``hmmsearch`` executable. When None (default), it is resolved by
         :func:`raven_toolbox.binaries.resolve_binary`.
     """
-    threads = _available_cpus() if threads is None else threads
+    threads = available_cpus() if threads is None else threads
     exe = resolve_binary("hmmsearch", binary=hmmsearch)
     nprofiles = _count_profiles(library)
     z_opt = ["-Z", str(nprofiles)] if nprofiles > 0 else []

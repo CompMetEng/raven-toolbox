@@ -29,7 +29,6 @@ import concurrent.futures
 import contextlib
 import math
 import multiprocessing
-import os
 import time
 import warnings
 from dataclasses import dataclass, field
@@ -46,6 +45,7 @@ from raven_toolbox.analysis._polytope.options import default_options
 from raven_toolbox.analysis._polytope.polytope import PolytopeNumerical
 from raven_toolbox.analysis._polytope.sampler import SamplingWarning
 from raven_toolbox.analysis._polytope.solver import SolverNotAvailable, load_library
+from raven_toolbox.utils.parallel import available_cpus
 from raven_toolbox.utils.solver import set_raven_tolerance
 
 __all__ = ["CRHMCInfo", "SamplingError", "SamplingWarning", "sample_crhmc", "select_crhmc_draws"]
@@ -310,7 +310,7 @@ class _Fva:
         t = time.perf_counter()
         model = self.model
         idx = np.arange(len(self.ids)) if idx is None else np.asarray(idx, dtype=int)
-        workers = min(_available_cores(), _POOL_MAX_PROCESSES, idx.size)
+        workers = min(available_cpus(), _POOL_MAX_PROCESSES, idx.size)
         out = None
         with model:
             if lb is not None:
@@ -673,13 +673,6 @@ def _returned_ess(t: sp.spmatrix, solutions: np.ndarray, n_returned) -> np.ndarr
     return ess
 
 
-def _available_cores() -> int:
-    try:
-        return len(os.sched_getaffinity(0))
-    except AttributeError:
-        return os.cpu_count() or 1
-
-
 def _is_bool(x) -> bool:
     return isinstance(x, (bool, np.bool_))
 
@@ -928,7 +921,7 @@ def sample_crhmc(
     if solver_build == "openmp" and build != "openmp":
         raise SamplingError("sample_crhmc: the OpenMP build of the solver is not available. Use solver_build='serial' or 'auto'.")
     if threads is None:
-        threads = _available_cores() if n_workers == 1 else 1
+        threads = available_cpus() if n_workers == 1 else 1
     threads = max(1, min(4, int(math.floor(threads))))
     if build != "openmp":
         threads = 1

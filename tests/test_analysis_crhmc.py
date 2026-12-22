@@ -488,7 +488,7 @@ def test_a_single_point_domain_reports_rhat_one_and_no_effective_sample_size():
 def test_the_pool_of_the_flux_variability_analysis_gives_the_same_ranges_and_falls_back(monkeypatch):
     monkeypatch.setattr(crhmc_module, "_POOL_MIN_REACTIONS", 1)
     monkeypatch.setattr(crhmc_module, "_POOL_MIN_REACTIONS_STARTED", 1)
-    monkeypatch.setattr(crhmc_module, "_available_cores", lambda: 2)
+    monkeypatch.setattr(crhmc_module, "available_cpus", lambda: 2)
     model = parallel_model()
     serial = crhmc_module._Fva(_work_copy(model), False).ranges()
     fva = crhmc_module._Fva(_work_copy(model), True)
@@ -518,7 +518,7 @@ def test_a_pool_process_that_dies_or_a_task_that_fails_does_not_hang_the_analysi
 
     monkeypatch.setattr(crhmc_module, "_POOL_MIN_REACTIONS", 1)
     monkeypatch.setattr(crhmc_module, "_POOL_MIN_REACTIONS_STARTED", 1)
-    monkeypatch.setattr(crhmc_module, "_available_cores", lambda: 2)
+    monkeypatch.setattr(crhmc_module, "available_cpus", lambda: 2)
     monkeypatch.setattr(crhmc_module, "_pool_task", getattr(t, task))
     model = parallel_model()
     serial = crhmc_module._Fva(_work_copy(model), False).ranges()
@@ -541,7 +541,7 @@ def _ranges_in_daemon():
     import warnings as w
 
     crhmc_module._POOL_MIN_REACTIONS = crhmc_module._POOL_MIN_REACTIONS_STARTED = 1
-    crhmc_module._available_cores = lambda: 2
+    crhmc_module.available_cpus = lambda: 2
     with w.catch_warnings(record=True) as caught:
         w.simplefilter("always")
         out = crhmc_module._Fva(_work_copy(parallel_model()), True).ranges()

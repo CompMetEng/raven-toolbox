@@ -15,21 +15,25 @@ except PackageNotFoundError:  # running from a source tree without an install
     __version__ = "0.0.0+unknown"
 
 
-def _default_solver_for_cobra() -> None:
-    """Set the default solver of cobra (Gurobi if it works, else HiGHS) once cobra is imported.
+def _defaults_for_cobra() -> None:
+    """Set the default solver and number of processes of cobra once cobra is imported.
 
-    Importing raven_toolbox does not import cobra, so the solver is set when cobra is loaded: now if it
-    is loaded already, otherwise right after its import finishes. See
-    :func:`raven_toolbox.utils.solver.set_default_solver`.
+    The solver is Gurobi if it works and HiGHS otherwise; the processes are limited to the CPUs
+    that this process may use. Importing raven_toolbox does not import cobra, so the defaults are
+    set when cobra is loaded: now if it is loaded already, otherwise right after its import
+    finishes. See :func:`raven_toolbox.utils.solver.set_default_solver` and
+    :func:`raven_toolbox.utils.parallel.limit_default_processes`.
     """
     import importlib.abc
     import importlib.util
     import sys
 
     def apply() -> None:
+        from raven_toolbox.utils.parallel import limit_default_processes
         from raven_toolbox.utils.solver import set_default_solver
 
         set_default_solver()
+        limit_default_processes()
 
     if "cobra" in sys.modules:
         apply()
@@ -56,4 +60,4 @@ def _default_solver_for_cobra() -> None:
     sys.meta_path.insert(0, _CobraFinder())
 
 
-_default_solver_for_cobra()
+_defaults_for_cobra()

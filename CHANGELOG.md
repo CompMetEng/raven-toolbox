@@ -59,6 +59,7 @@
 * Remove a reaction from a model on the highs interface after a metabolite that it had lost (was: `KeyError` in the next solve)
 * Change coefficients of a model on the highs interface without rewriting the expression of the metabolite each time (`unslimer` on yeast-GEM takes 2.4 s, was: 23 s)
 * Raise `TypeError` for an unknown keyword in `optimize_model`
+* Limit the default number of processes of cobra to the CPUs that the process may use when raven_toolbox is imported (was: the CPUs of the machine less one, for example 63 processes in a batch job with 2 CPUs); a number set in `cobra.Configuration().processes` stays
 
 ### Lipids
 
