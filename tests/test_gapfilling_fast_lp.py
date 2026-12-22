@@ -65,13 +65,6 @@ def test_cannot_connect_is_list(linear_gap):
     assert isinstance(result.cannot_connect, list)
 
 
-def test_swift_variant_runs(linear_gap):
-    draft, template = linear_gap
-    result = fill_gaps_fast_lp(draft, template, variant="swift", verbose=False)
-    assert isinstance(result, FastLPResult)
-    assert isinstance(result.added_reactions, list)
-
-
 def test_no_gaps_returns_early(linear_gap):
     _, template = linear_gap
     # Use template as both model (all reactions connected) and template
@@ -135,3 +128,81 @@ def test_parallel_matches_serial(two_independent_gaps):
     assert serial.added_reactions == parallel.added_reactions
     assert serial.newly_connected == parallel.newly_connected
     assert serial.candidates_per_reaction == parallel.candidates_per_reaction
+
+
+def _reaction(rid, stoichiometry, bounds):
+    rxn = cobra.Reaction(rid, lower_bound=bounds[0], upper_bound=bounds[1])
+    rxn.add_metabolites({_met(mid): c for mid, c in stoichiometry.items()})
+    return rxn
+
+
+def _models(draft, template):
+    models = cobra.Model("draft"), cobra.Model("template")
+    for model, reactions in zip(models, (draft, template), strict=True):
+        model.add_reactions([_reaction(rid, *args) for rid, args in reactions.items()])
+    return models
+
+
+def test_a_template_reaction_that_runs_in_reverse_is_added():
+    """T is written B -> A in the template, and D needs it from A to B."""
+    draft, template = _models(
+        {"EX_A": ({"A_c": -1}, (-1000, 1000)), "D": ({"B_c": -1}, (0, 1000))},
+        {"T": ({"B_c": -1, "A_c": 1}, (-1000, 0))})
+    result = fill_gaps_fast_lp(draft, template, n_proc=1, verbose=False)
+    assert result.newly_connected == ["D", "EX_A"]
+    assert result.added_reactions == ["T"]
+
+
+def test_a_blocked_reaction_that_can_only_run_in_reverse_is_connected():
+    draft, template = _models(
+        {"EX_A": ({"A_c": -1}, (-1000, 1000)), "D": ({"B_c": 1}, (-1000, 1000))},
+        {"T": ({"A_c": -1, "B_c": 1}, (0, 1000))})
+    result = fill_gaps_fast_lp(draft, template, n_proc=1, verbose=False)
+    assert (result.newly_connected, result.added_reactions) == (["D", "EX_A"], ["T"])
+
+
+def test_the_lp_minimises_the_flux_of_the_draft_reactions_too():
+    """T1 needs a flux of 1 in the template and of 20 in the draft; T2 and T3 need 2 and 0."""
+    draft, template = _models(
+        {"EX_A": ({"A_c": -1}, (-1000, 1000)), "long": ({"A_c": -1, "L_c": 0.05}, (0, 1000)),
+         "D": ({"B_c": -1}, (0, 1000))},
+        {"T1": ({"L_c": -1, "B_c": 1}, (0, 1000)), "T2": ({"A_c": -1, "M_c": 1}, (0, 1000)),
+         "T3": ({"M_c": -1, "B_c": 1}, (0, 1000))})
+    result = fill_gaps_fast_lp(draft, template, n_proc=1, verbose=False)
+    assert result.candidates_per_reaction["D"] == ["T2", "T3"]
+
+
+def test_infinite_bounds_and_a_loop_in_the_template():
+    """The flux through the loop of L1 and L2 has no limit."""
+    inf = float("inf")
+    draft, template = _models(
+        {"EX_A": ({"A_c": -1}, (-inf, inf)), "D": ({"B_c": -1}, (0, inf))},
+        {"T": ({"A_c": -1, "B_c": 1}, (0, inf)), "L1": ({"X_c": -1, "Y_c": 1}, (0, inf)),
+         "L2": ({"Y_c": -1, "X_c": 1}, (0, inf))})
+    result = fill_gaps_fast_lp(draft, template, n_proc=1, verbose=False)
+    assert "T" in result.candidates_per_reaction["D"]
+    assert result.model.reactions.T.upper_bound == inf
+
+
+def test_the_objective_over_all_reactions_is_set_once(two_independent_gaps, monkeypatch):
+    """Setting it for every blocked reaction took more than 2000 s for 964 reactions of iJO1366."""
+    from raven_toolbox.gapfilling import fast_lp
+
+    calls = []
+    minimise = fast_lp._minimise_total_flux
+    monkeypatch.setattr(fast_lp, "_minimise_total_flux", lambda model: calls.append(model) or minimise(model))
+    solve = fast_lp._solve_core
+    coefficients = []
+
+    def recorded(working, *args, **kwargs):
+        active = solve(working, *args, **kwargs)
+        objective = working.solver.objective
+        coefficients.append(set(objective.get_linear_coefficients(working.variables).values()))
+        return active
+
+    monkeypatch.setattr(fast_lp, "_solve_core", recorded)
+    draft, template = two_independent_gaps
+    result = fill_gaps_fast_lp(draft, template, verbose=False, n_proc=1)
+    assert len(result.candidates_per_reaction) > 1
+    assert len(calls) == 1
+    assert coefficients == [{1.0}] * len(result.candidates_per_reaction)

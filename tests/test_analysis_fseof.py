@@ -1,8 +1,11 @@
 """Tests for FSEOF (analysis/flux_scanning.py)."""
 import cobra
+import numpy as np
+import pandas as pd
 import pytest
 
 from raven_toolbox.analysis import FSEOFResult, fseof
+from raven_toolbox.analysis.flux_scanning import _classify
 
 
 @pytest.fixture
@@ -262,3 +265,13 @@ def test_equal_scores_keep_model_order():
     table = _classify(m, scan, enforced, 0.9)
     expected = [ids[i] for c in (2, 1, 0) for i in range(600) if i % 3 == c]
     assert list(table["reaction"]) == expected
+
+
+@pytest.mark.parametrize("change, is_target", [(1e-6, False), (1e-4, True)])
+def test_a_flux_with_only_the_trend_of_the_pfba_is_constant(change, is_target):
+    """The pFBA lowers the growth by up to 1e-6, so a constant flux gets a small linear trend."""
+    m = cobra.Model("m")
+    m.add_reactions([cobra.Reaction("uptake")])
+    enforced = np.linspace(1, 9, 9)
+    scan = pd.DataFrame([10 * (1 - change * enforced / 9)], index=["uptake"], columns=enforced)
+    assert bool(len(_classify(m, scan, enforced, 0.9))) == is_target

@@ -210,7 +210,7 @@ def test_add_new_reaction_with_existing_mets():
     new = m.reactions.get_by_id("r_0002")
     assert new.name == "ADP phosphorylation"
     assert new.gene_reaction_rule == "YBR456W"
-    assert new.annotation["ec-code"] == "2.7.4.6"
+    assert new.annotation["ec-code"] == ["2.7.4.6"]
     assert new.annotation["kegg.reaction"] == "R00187"
     assert new.notes.get("confidence_score") == 3
 
@@ -295,6 +295,22 @@ def test_update_existing_reaction_by_stoichiometry():
     assert rxn.gene_reaction_rule == "YAL999W"
     assert rxn.lower_bound == -100
     assert rxn.notes.get("note") == "updated"
+
+
+def test_the_first_of_two_duplicate_reactions_is_updated():
+    """As in RAVEN curateModelFromTables."""
+    m = _base_model()
+    first = m.reactions.get_by_id("r_0001")
+    second = cobra.Reaction("r_0002", lower_bound=0, upper_bound=1000)
+    m.add_reactions([second])
+    second.add_metabolites(first.metabolites)
+    rxns = pd.DataFrame([{"rxnNames": "ATP hydrolysis", "grRules": "", "lb": "", "ub": "", "rev": "",
+                          "subSystems": "", "eccodes": "3.6.1.3", "rxnNotes": ""}])
+    coeffs = pd.DataFrame([{"rxnNames": "ATP hydrolysis", "metNames": met.name, "comps": met.compartment,
+                            "coefficient": c} for met, c in first.metabolites.items()])
+    with pytest.warns(UserWarning, match="overwritten"):
+        result = batch_curate(m, rxns_df=rxns, rxns_coeffs_df=coeffs, rxn_id_prefix="r_")
+    assert result.updated_reactions == ["r_0001"]
 
 
 def test_rxn_with_unknown_met_raises():
@@ -1530,3 +1546,23 @@ def test_spaces_inside_the_quotes_of_a_header_cell_are_ignored(tmp_path, header)
     batch_curate_from_tsv(m, mets_tsv=path, met_id_prefix="s_")
     new = m.metabolites.s_0004
     assert new.name == "NADH" and new.compartment == "c" and new.formula == "H2O"
+
+
+def test_several_ec_codes_are_stored_as_a_list():
+    """``eccodes`` holds codes joined by ";", as in RAVEN; the annotation holds a list, as after
+    read_yaml_model."""
+    m = _base_model()
+    rxns_df, coeffs_df = _atp_tables(eccodes="3.6.1.3; 3.6.1.-")
+    with pytest.warns(UserWarning, match="overwritten"):
+        batch_curate(m, rxns_df=rxns_df, rxns_coeffs_df=coeffs_df, rxn_id_prefix="r_")
+    assert m.reactions.get_by_id("r_0001").annotation["ec-code"] == ["3.6.1.3", "3.6.1.-"]
+
+
+@pytest.mark.parametrize("name", ["NADH", "ATP"])
+def test_a_metabolite_listed_twice_is_refused_before_any_change(name):
+    m = _base_model()
+    before = _snapshot(m)
+    mets_df = pd.DataFrame([{"metNames": name, "comps": "c", "charge": c} for c in (-1, -2)])
+    with pytest.raises(ValueError, match=rf"metabolites are listed more than once.*{name}\[c\]"):
+        batch_curate(m, mets_df=mets_df)
+    assert _snapshot(m) == before

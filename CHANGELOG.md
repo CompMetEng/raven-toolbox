@@ -17,6 +17,27 @@
 * Add `highspy` as a required dependency; the highs backend of `solve_milp` runs on it and applies every setting (was: `scipy.optimize.milp`, which applied three)
 * Add the BLAST+, DIAMOND and HMMER bundles for macOS on Intel and the BRENDA data to the registries, from the manifest of 2026-12-21; the registry leaves out the MATLAB-only bundles of the manifest
 * Replace `load_delta_g_csv` and `save_delta_g_csv` with `load_delta_g` and `save_delta_g` (was: comma-delimited files) (#211)
+* Write the metabolites of `equations` and `equations_no_compartments` in `compare_models` by name, as RAVEN does (was: by id)
+* Name the struct in the `.mat` file of `export_for_git` `model`, as RAVEN does (was: the model id)
+* Raise `ValueError` for a lower bound above the upper bound in `set_reaction_bounds` and `apply_condition` (was: stored on the reaction, while the solver kept the previous bounds)
+* Mirror the bounds and the objective coefficient of a reaction that `sort_model` reverses (was: only the stoichiometry was reversed, which changed the solutions of the model)
+* Merge metabolites with the same name by default in `merge_compartments`, as RAVEN does (was: with the same id without the compartment suffix)
+* Merge duplicates in `merge_compartments` with `contract_model`: the widest bounds and the genes of all of them (was: the values of the first one), and leave out metabolites without a reaction
+* Name new metabolites `m_0001`, `m_0002`, ... in `add_reactions_from_equations`, `change_reaction_equations`, `add_reactions_from_model` and `add_transport_reactions`, as RAVEN does (was: `m1`, `m2`)
+* Raise `ValueError` in `get_model_from_homology` for a template of which less than 5 % of the genes are in its hits, as in RAVEN (was: a warning and an empty draft)
+* Raise `ValueError` in `get_model_from_homology` for a template that `preferred_order` leaves out (was: the template contributed nothing) and for two templates with the same id (was: the first was ignored)
+* Name the metabolites that `apply_assignment` and `relocate_reactions` add `<base id>_<compartment>` (was: `<id>__<compartment>`, for example `A_c__m`) and the transports `tr_<key>_<compartment>` (was: `tr_<number>_<compartment>`)
+* Count a transport in `predict_localization` for a metabolite that the placement uses in several compartments (was: for every metabolite outside the default compartment, so a pathway with evidence for one compartment was moved to the default compartment)
+* Assign a gene in `predict_localization` only to compartments with one of its reactions (was: the score of a compartment counted without a reaction there)
+* Reward each detected metabolite with 5 in `ftinit`, as RAVEN does (`prod_weight`, was: 0.5)
+* Raise `ValueError` in `run_ftinit` and `ftinit` for a reaction score that is NaN or infinite (was: an error of the solver), and in `run_ftinit` for an essential reaction whose bounds allow no flux in the forced direction (was: the flux was fixed at 0)
+* Test the current bounds of the exchange reactions by default in `remove_no_flux_reactions` and `simplify_model(delete_no_flux=True)`, as RAVEN does (`open_exchanges=False`, was: `True`); `prep_init_model` opens them itself
+* Raise `ValueError` for an unknown metabolite in `add_reactions_from_equations` and `change_reaction_equations` by default, as RAVEN does (`allow_new_mets=False`, was: `True`)
+* Raise `ValueError` for an unknown gene in `add_reactions_from_equations` by default, as RAVEN does (`allow_new_genes=False`, was: `True`)
+* Replace the largest bounds of the model with infinity by default in `random_sampling(..., method="random_objective")`, as RAVEN does (`replace_max_bound=True`, was: `False`); with HiGHS, samples of yeast-GEM had 383 reactions in loops at 900 or more with the finite bounds and none with infinite bounds
+* Leave `proton_met` out of the mass fractions of `sum_biomass` and `scale_biomass`, as RAVEN does (was: each proton that balances the charge counted, with the offset of the strategy, so the fractions of yeast-GEM added up to 1 and now add up to 1.007 until the biomass is scaled again)
+* Convert a metabolite in `metabolite_mass` from mmol/gDW to g/gDW in a component with `mass_strategy="grams"`, as RAVEN does (was: the entry was ignored)
+* Remove the option `variant` of `fill_gaps_fast_lp` with the variant `"swift"`, as RAVEN does (was: `"fast"`, now the only method, or `"swift"`, which maximised the flux of the template reactions and could return a different set in each run)
 
 ### Analysis
 
@@ -25,6 +46,18 @@
 * New: `binaries.ensure_bundle` downloads and unpacks bundles of shared libraries for the samplers (#220)
 * Report sampler errors as `SamplingError`, with a fallback and a time limit for the workers of `sample_crhmc` (#220)
 * Fix the flux variability analysis and the freeing of blocked reactions in `sample_crhmc` (#220)
+* Score a flux that changes direction in `analyze_sampling` as a change that does not agree with the expression (was: compared with the sign of the expression change)
+* Compare a reverse flux that starts or stops by its magnitude in `analyze_sampling` (was: a reverse flux that stops counted as an increase)
+* Maximise the target and the growth in `fseof` for a model whose objective is minimised (was: minimised)
+* Accept one metabolite name in `compare_fluxes` (was: each letter was a name)
+* Recognise currency metabolites named with their compartment, as `ATP [cytoplasm]`, in `trace_flux_path`
+* Draw a random objective again in `random_sampling(..., method="random_objective")` when it is unbounded (was: `OptimizationError`, so `replace_max_bound=True` failed on a model with a loop), and accept models with infinite bounds or an unbounded objective
+* Raise `SamplingError` for infinite bounds in `random_sampling` with `"achr"` and `"chrr"`, as with `"crhmc"` (was: `TypeError` or `OptimizationError`)
+* Give a p-value of 0 the Z-score of the smallest double in `reporter_metabolites`, 37.5 (was: 15, below the Z-score of a p-value of 1e-60)
+* Leave out reactions in `fseof` whose flux changes by less than 1e-5 of its maximum (was: a constant flux was reported as a target because of the tolerance of the pFBA)
+* Divide the flux in `trace_flux_path` over all consumers of a metabolite (was: without those already on the path, so `cumulative_fraction` was too high in a cycle)
+* Return from the search for good reactions of `random_sampling(..., method="random_objective")` on genome-scale models (was: with the tolerance of the models that raven_toolbox reads, the loopless flux variability analysis did not end on yeast-GEM and Human-GEM); `assign_compartments(multi_localize=True)` uses the same analysis
+* Draw the samples of `random_sampling(..., method="random_objective")` with the bounds of the model, with a warning, when the random objectives are unbounded without its largest bounds, as on Human-GEM with open exchange reactions (was: `OptimizationError`)
 
 ### Solvers
 
@@ -32,24 +65,217 @@
 * New: `backend="highs"` and `default_backend` solve a model of any interface with HiGHS (#219)
 * Solve every MILP of `run_ftinit` and `ftinit` through `solve_milp` and apply `mip_gap_abs` on every backend (was: Gurobi only) (#223)
 * Report `feasible` in `FtInitResult.status` for a solution that optlang reports as `suboptimal` (#223)
+* Solve on the solver that `backend` names in `solve_milp` and `run_ftinit`, on a copy when the model is on another interface (was: `backend="glpk"` solved a model of another interface with its own solver)
+* Restore the solver settings of the model after `solve_milp` (was: the settings of the MILP stayed on the model)
+* Return no values from the glpk backend when GLPK holds no solution (was: a flux of 0 for every variable at a time limit without a solution)
+* New: `RAVEN_MILP_SETTINGS`, `integer_model`, `add_indicators` and `backend_interface` in `utils.milp`
+* Copy a model on the highs interface in which reactions lost a metabolite (was: `AssertionError` in `model.copy()`)
+* Remove a reaction from a model on the highs interface after a metabolite that it had lost (was: `KeyError` in the next solve)
+* Change coefficients of a model on the highs interface without rewriting the expression of the metabolite each time (`unslimer` on yeast-GEM takes 2.4 s, was: 23 s)
+* Raise `TypeError` for an unknown keyword in `optimize_model`
+* Limit the default number of processes of cobra to the CPUs that the process may use when raven_toolbox is imported (was: the CPUs of the machine less one, for example 63 processes in a batch job with 2 CPUs); a number set in `cobra.Configuration().processes` stays
+* New: `utils.solver.keep_infeasible` stops optlang from solving an infeasible problem again with the presolver of GLPK, which accepts violations of up to 1e-3 at any tolerance; `set_raven_tolerance` applies it
+* Solve again from scratch in the HiGHS interface when a solve that continues from the previous basis takes more iterations than the model has rows, and more than 1000 (was: no limit; some solves of a flux variability analysis of Human-GEM did not end in 100 minutes)
+* Solve a linear program in the HiGHS interface with the interior-point method when the simplex method from scratch takes more than ten iterations per row, and more than 10000 (was: no limit)
+* Start from scratch in the HiGHS interface when both the objective or a coefficient and the bounds or constraints changed since the last solve, when that solve gave no optimum and left no usable basis, or when the interior-point method made it (was: continued from the previous basis, which crashed HiGHS 1.16.1 in the removal of loops from Human-GEM)
+* Use HiGHS as the default solver when Gurobi has only the licence that `pip install gurobipy` includes, which is limited to 2000 variables (was: Gurobi, so a genome-scale model failed with "Model too large for size-limited license")
+* Solve again without presolve in the HiGHS interface when a linear program ends without a verdict, or with presolve when the model has it switched off, before the interior-point method (was: status `undefined` in a flux variability analysis of ecYeastGEM)
+* Do not solve a problem without an optimum a second time with presolve on the highs interface (was: twice, by optlang)
+* Solve again in the HiGHS interface when the optimum exceeds the feasibility tolerance in the units of the model, because HiGHS applies the tolerance to the scaled problem (was: the growth of yeast-GEM stayed the same after the deletion of the heme gene YOR278W, with a violation of 8e-8 at a tolerance of 1e-9)
+* Keep the tolerances, the time limit and the presolve setting in a copy of a model on the highs interface (was: the copy was solved at 1e-7, and 1e-6 for integers, while `model.tolerance` gave the value of the original)
+* Keep the options that `solver.problem.set_option` has set in a copy of a model on the highs interface, and in the model after a solve of an infeasible problem (was: the defaults of HiGHS)
+* Keep the status `infeasible` of the simplex method in the HiGHS interface when the interior-point method ends without a verdict (was: `undefined`)
+* Solve models with different numbers of threads in turn on the highs interface (was: status `undefined` for the model with a set number)
+* Copy a model on the highs interface without rewriting its expressions (Human-GEM takes 1.9 s, was: 11.4 s)
+* Solve again in the HiGHS interface when the row values of HiGHS differ from those of the variables by more than the feasibility tolerance (was: fluxes that violated the mass balances by 3e-3 in a flux variability analysis of iJO1366, for which HiGHS reported no violation)
 
 ### Lipids
 
 * New: the `lipids` package converts between pooled and SLIME lipid models with `slimer`, `unslimer` and `set_lipid_composition` (#216)
 * New: `chain_balance` and `balance_chain_abundance` expand chain-specific reactions in `slimer` (#217)
 * Give each expansion of `reactions.tsv` its own row with the `participants` column (was: the row order decided) (#217)
+* Accept `--condition O400` in `python -m raven_toolbox.lipids.expand` (was: only `--condition=O400`, the other form was ignored)
+* Write NumPy abundances as plain numbers in `write_config`
+* Read the members of a pool from the config in `set_lipid_composition` and `slimer` (was: from the pooling reaction, so a chain with abundance 0 in one condition stayed out in the next)
+* Raise `CompositionError` for a pool in which every chain has abundance 0 (was: `ZeroDivisionError`)
+* Count the chains of a class from its formula in `chain_balance` (was: from its positions, which gave monolysocardiolipin 4 chains)
+* Accept a number of positions such as `2.0` in `classes.tsv` (was: `ValueError`)
 
 ### Biomass
 
 * Add the optional fields `metabolite_name`, `scale_with` and `metabolite_mass` to `BiomassComponent` and `BiomassConfig` (#213, #215)
+* Raise `ValueError` in `sum_biomass` for a formula with parentheses, decimals or other signs (was: these parts were left out of the mass)
+* Scale the linked pseudoreactions of `scale_with` in `scale_biomass` with `balance_out` (was: `KeyError`)
+* Treat parameter values without a solution as a bad fit in `fit_parameters`, and raise `ValueError` when the initial guess has none (was: the fluxes of an infeasible solve could be scored as a fit)
+* Minimise the uptake in `min_uptake` whatever the objective direction of the model (was: maximised for a model with direction `min`)
+* Accept an iterator in `study_weights`
+* Warn in `set_gam` when a cofactor name is not in the biomass reaction (was: only the other cofactors changed), and accept one name as a string
+* Use the absolute difference for a measured value of 0 and leave out NaN in `fit_parameters` (was: a residual of infinity or NaN for every parameter value, so the initial guess came back)
+* Raise `ValueError` in `rescale_pseudoreaction` and `scale_biomass` when a pseudoreaction does not produce the metabolite that the config names, as RAVEN does (was: the product was scaled like a substrate)
 
 ### Annotation
 
 * Assign SBO:0000243 (gene) to genes in `add_sbo_terms` (#212)
+* Skip exchange reactions in `guess_composition` (was: an endless loop, or no formula for a metabolite with an exchange reaction)
+* Read identifiers as text in `load_delta_g` (was: an identifier such as `0012` or `NA` was read as a number or a missing value and matched nothing)
 
 ### Model I/O
 
 * Write the group members and annotations of `export_for_git` in a fixed order (was: changed between processes) (#210)
+* Write a missing charge or confidence score as NaN in `write_matlab_model`, as RAVEN does (was: 0)
+* Keep metabolite notes, the gene order and genes without a reaction in `write_matlab_model` and `read_matlab_model`
+* Read whole-number charges as `int` in `read_matlab_model` (was: `float`)
+* Read reactions with both bounds above 1000 in `read_yaml_model` and `read_matlab_model` (was: `ValueError`)
+* Write a minimised objective as the maximisation of its negative in `write_yaml_model`, `write_matlab_model`, `export_to_excel` and `export_for_git`, whose formats store no direction (was: read back as a maximisation of the same objective)
+
+### Curation
+
+* Store EC codes as a list in `batch_curate` (was: one string joined by `;`)
+* Read gene tables as text in `rename_model_genes` and `process_protein_fasta_file` (was: `5723799` could become `5723799.0`)
+* Keep the header of a sequence without a value in `header_col` in `process_protein_fasta_file` (was: an empty header)
+* Raise `ValueError` for a NaN score in `ConfidenceEntry` (was: score 1)
+* Do not count an empty `pubmed` annotation as a citation in `score_gene_association_confidence`
+* Update the first of several reactions with the same stoichiometry in `batch_curate`, as RAVEN does (was: the last)
+* Keep the formulas of the model in `guess_composition` and copy them to metabolites with the same name (was: a guess from an unbalanced reaction replaced them)
+* Refuse a composition with a negative number of atoms in `guess_composition` (was: the sign was dropped)
+* Write a sequence once per distinct value of `header_col` in `process_protein_fasta_file`, as RAVEN does (was: genes with identical proteins were lost, except the last one)
+* Raise `ValueError` in `batch_curate` for a metabolite that `mets_df` lists twice, as RAVEN does (was: two metabolites with the same name and compartment)
+
+### Conditions
+
+* New: `copies: true` in a `bounds` entry of `apply_condition` also sets the split copies of the reaction in an enzyme-constrained model, as in RAVEN
+* Reset exchange reactions with a negative upper bound in `apply_condition` (was: `ValueError`)
+* Divide by the charge of `charge_balance_met` in `apply_condition`, and raise `ValueError` if it is 0 or unknown (was: a charge of 1 was assumed)
+
+### Experiments
+
+* Report an infeasible condition on every solver in `simulate_conditions` (was: `TypeError` with scipy)
+* Set both bounds at once in `apply_flux_data_constraints` and `simulate_conditions` (was: `ValueError` when the new lower bound was above the previous upper bound)
+* Leave unmeasured growth rates, and fluxes of -1000 and 1000, out of `dataset_rmse` (was: an error of NaN, and a difference of up to 1000 mmol/gDW/h)
+* Treat a simulated flux of at most 1e-9 as 0 for a zero-flux reaction in `dataset_rmse` (was: rounding of the solver counted as a value and lowered the error)
+* Raise `ValueError` for a condition without a weight in `simulate_conditions` and `dataset_rmse` (was: a distance of NaN)
+* Raise `ValueError` for a condition without a measured uptake of its carbon source in `simulate_conditions` (was: a bound of NaN, or forced secretion for a positive value)
+* Use the first value of a reaction with two columns in `simulate_conditions` and `dataset_rmse` (was: the last column, also when it was empty)
+* Find the oxygen column by `oxygen`, `dioxygen` or `O2` in any case in `simulate_conditions`, and warn when `make_anaerobic` is given without such a column (was: `oxygen` only)
+* Leave the bounds of the biomass reaction unchanged for an unmeasured growth rate in `apply_flux_data_constraints` (was: bounds of NaN)
+* Raise `ValueError` for a number with a comma in `load_flux_data` (was: read as not measured)
+
+### Manipulation
+
+* Mirror the bounds and the objective coefficient of duplicates written in opposite directions in `contract_model` (was: combined as stored)
+* Keep the flux range of a reaction with a negative upper bound in `convert_to_irreversible`, and raise `ValueError` when the model already has the id `<id>_REV`
+* Keep bounds outside the default range in `expand_model` (was: `ValueError` for a lower bound above 1000)
+* Set both bounds at once in `set_exchange_bounds` (was: `ValueError` for an exchange reaction with a forced flux)
+* Accept NumPy scalars in `set_variance_bounds` and `set_exchange_bounds`
+* Use the metabolite with the same name in the target compartment in `copy_to_compartment`, as RAVEN does (was: only one with a matching id)
+* Keep reaction annotations and gene names in `merge_compartments` and `copy_to_compartment`
+* Match the metabolites of a model only with those of the models before it in `merge_models`, as RAVEN does (was: also with each other)
+* Keep the solver of the first model in `merge_models`
+* Leave the model unchanged when a specification of `add_reactions_from_equations` is invalid (was: the metabolites of the specifications before it stayed in the model)
+* Leave the model unchanged when an equation of `change_reaction_equations` is invalid (was: the reactions before it were changed)
+* Sum the coefficients of metabolites with one name and compartment in `add_reactions_from_model` and `merge_models` (was: the last one)
+* Identify metabolites without a name by their id where metabolites are matched by name (was: all of them were the same metabolite)
+* Continue the transport ids of the model with the same number of digits in `add_transport_reactions`
+* Give the reverse reaction the negative of the objective coefficient in `convert_to_irreversible` (was: 0 for a positive coefficient, so a cycle of a reaction and its reverse could raise the objective without limit)
+* Skip `from_compartment` among the target compartments in `add_transport_reactions` (was: a transport from a metabolite to itself, which cobra writes as ` <=> A`)
+* Leave out reactions whose metabolites all cancel in `copy_to_compartment`, with a warning (was: a reaction without metabolites)
+* Remove metabolites that cancel up to rounding in `group_linear_reactions` (was: a coefficient of about 1e-17 stayed)
+* Accept infinite bounds in `constrain_reversible_reactions`, and with that in `prep_init_model` (was: `RuntimeError`)
+* Apply the tolerance of RAVEN in `constrain_reversible_reactions` on every solver and restore that of the model (was: Gurobi only, and it stayed on the model)
+* `contract_model` sorts the clauses of a merged gene rule, as RAVEN does (was: in the order of the duplicates); `merge_compartments` and `replace_metabolite` use it
+* `contract_model` keeps the EC codes of all duplicates (was: of the first one)
+* Count a reaction that only runs backwards in that direction alone in `remove_dead_end_reactions` (was: in both directions, so metabolites that nothing consumes were kept)
+* Let `sort_model(sort_reaction_order=True)` reverse the reversible reaction of a subsystem with only one (was: only in subsystems with two or more)
+* Keep the gene rule when an empty rule is appended with `change_gene_reaction_rules(..., replace=False)` (was: the rule was removed)
+* Keep a forced export in `set_exchange_bounds(..., close_others=True)` (was: its bound was set to 0)
+* Reverse the sign of the `deltaG` note of a reaction that `sort_model` or `constrain_reversible_reactions` reverses and of the reverse reactions of `convert_to_irreversible`, as RAVEN does (was: the value of the original direction)
+* Count a flux below 1e-7 as zero by default in `constrain_reversible_reactions` (`eps`, was: 1e-10), so that HiGHS and Gurobi constrain the same reactions of Human-GEM (was: 18 differed)
+* Keep reactions with a trace flux in `remove_no_flux_reactions` and `simplify_model(delete_no_flux=True)`, as RAVEN does: the bounds are widened for the test (was: the reactions of a nutrient with an uptake near the tolerance of the solver were removed)
+
+### Gap filling
+
+* Solve the MILPs of `connect_blocked_reactions`, `fill_gaps_milp`, `fill_tasks` and `get_min_nr_fluxes` through `solve_milp`, so they run on every solver interface (was: an error on the scipy interface)
+* Add template reactions that run in reverse, and connect draft reactions that can only run in reverse, in `fill_gaps_fast_lp`, as RAVEN does (was: only forward fluxes were counted)
+* Minimise the flux of all reactions in `fill_gaps_fast_lp`, as RAVEN does (was: of the template reactions only)
+* Raise `ValueError` in the gap-filling functions for a model without a feasible flux distribution
+* Warn in `connect_blocked_reactions` when the optimum of the MILP is not proven
+* Replace only infinite bounds with `big_m` in `get_min_nr_fluxes` and `fill_gaps_milp` (was: `big_m` also limited reactions with a larger finite bound)
+* New: `time_limit` in `get_min_nr_fluxes`; a solution found at the limit is returned with the status `"time_limit"`
+* Do not produce metabolites with a backward-only reaction in `analyse_topology`
+* Accept models with infinite bounds in `gap_report` and `remove_no_flux_reactions` (was: an error when a flux was unbounded)
+* Run the flux variability analysis of the whole model twice in `gap_report` (was: once per blocked metabolite)
+* Accept one id as a string for `ignore_mets`, `seeds` and `targets` (was: read as a list of characters)
+* Maximise and minimise a reaction in the search for blocked reactions (`gap_report`, `connect_blocked_reactions`, `fill_gaps_fast_lp`) only when no earlier solution has a flux in it (yeast-GEM: 55 s with HiGHS, was: 146 s)
+* Repeat a problem that the solver calls infeasible in the search for blocked reactions, and continue with a warning when the verdict stays (was: `Infeasible`, although the model has a solution; GLPK on ecYeastGEM)
+* List every metabolite that cannot be produced in `needed_for_production` (each includes itself) and cover all of them in `min_to_connect` of `gap_report` (was: a metabolite that is consumed only with other missing metabolites was left out)
+* Set the objective of `fill_gaps_fast_lp` once instead of for every blocked reaction (was: more than 2000 s for iJO1366 without 200 of its reactions)
+
+### Reconstruction
+
+* Replace an E-value of 0 in `assign_kos` by the smallest other E-value when that is below 1e-250 (was: always 1e-250, so a related KO with an E-value of 1e-290 replaced the KO with 0)
+* Report up to 500 targets per query in `run_diamond`, as BLAST+ does (was: 25, the default of DIAMOND)
+* Leave a gene to the next template of `preferred_order` in `get_model_from_homology` when the template before it loses the mapping (was: the gene could end in no template)
+* Compare the template gene with the model of its own template for `only_genes_in_models` in `get_model_from_homology` (was: with the genes of all templates)
+* Keep the references of the template reactions in `get_model_from_homology`, as in RAVEN (was: only with `preserve_notes=True`)
+* Replace the characters of a model id that a gene rule cannot hold by `_` in the placeholder genes of `get_model_from_homology`
+
+### Localization
+
+* Maximise the growth in `assign_compartments` and `relocate_reactions` for a model whose objective is minimised (was: minimised)
+* Solve the MILPs of `predict_localization` and `assign_compartments` with `solve_milp`, on every solver interface (was: `ValueError` on scipy; `mip_gap` was used by Gurobi only; a time limit below 1 s became 0)
+* New: argument `base_metabolite` in `predict_localization` and `apply_localization` for models with a different metabolite id per compartment
+* Add the transports of a pathway that `predict_localization` splits (was: not added when the metabolite was already in the other compartment)
+* Keep a reaction in its compartment in `predict_localization` when another placement has the same score
+* Accept a numpy number as `transport_cost` in `predict_localization` (was: `AttributeError`)
+* Copy annotation, notes and subsystem to the metabolites and reactions that `apply_assignment` adds
+* Skip a transport reaction in `relocate_reactions`, with a warning (was: turned into a source of the metabolite)
+* Add no transport in `relocate_reactions` for a metabolite that a reaction of the model transports
+* Match the gap-filling candidates of `assign_compartments` to the model by `base_metabolite` (was: by metabolite id)
+* Keep the first of several rows with one gene id in `LocalizationScores`, with a warning, as in RAVEN (was: `ValueError` in `predict_localization`)
+* Read numeric gene ids as text in `load_deeploc` and `load_mulocdeep` (was: numbers that match no gene of the model)
+* Keep the raw confidence and join columns that get the same name in `LocalizationScores.with_compartments`
+* Test the copies of a reaction in several compartments in `assign_compartments(..., multi_localize=True)` for models with infinite bounds (was: a loop with an unlimited flux ended the test, and every copy was left out)
+* Read every name of a UniProt entry in `load_uniprot` and `fetch_uniprot_localization` (was: `b0720 JW0710` was one gene, which matched no gene of a model)
+
+### Tasks
+
+* Report a compartment that the model does not have in `ALLMETSIN[...]` as a task error (was: ignored)
+* Find the essential reactions of a task in a model with infinite bounds in `find_task_essential_reactions` (was: the task was reported as failed)
+* Fail a task in `check_tasks` with GLPK when it is infeasible by less than 1e-3 (was: passed, or failed for a `should_fail` task)
+* Ignore the changed bounds of a reaction that is not in the model, with a warning, as RAVEN does (was: the task failed)
+* Fail a task whose changed bounds exclude each other, for example a lower bound above the upper bound of the model (was: `ValueError`, which ended the whole task list)
+
+### Data
+
+* Merge the manifest of `RAVEN_PYTHON_MANIFEST` into the registries of data files and binaries (was: read only when the registry was empty, which it never is)
+* Download a data file in several processes at the same time (was: they wrote to the same partial file, with `SHA256 mismatch` or `FileNotFoundError`)
+* Raise `OSError` in `fetch_kegg_files` for an incomplete download and leave no partial file (was: the partial file was used by the next run)
+
+### Context-specific models
+
+* Continue with the next run of a step in `ftinit` when a run has no solution, as RAVEN does (was: `OptimizationError` when the first run of the last step found none in its 5 s)
+* Warn in `ftinit` about an unproven gap only when the schedule of the step does not accept the gap (was: also for an accepted gap)
+* Leave out reactions with score 0 from `FtInitResult.on_reactions` (was: a producer of a detected metabolite was included and the next step forced it to carry flux)
+* Treat a gene with score NaN as unscored in `remove_low_score_genes` (was: it could be removed)
+* Count a gene that a rule names twice once in `score_reactions_from_genes` and `remove_low_score_genes`
+* Merge the metabolites of a linear pathway in the order of the model in `merge_linear`, as RAVEN does (was: in the order in which the reactions name them, so another reaction of a group could remain; on yeast-GEM the result equals that of RAVEN)
+* Keep the objective in `merge_linear`: a merged reaction has the summed coefficients of its reactions (was: no objective)
+* Leave out rows with a level that has no score in `hpa_gene_scores` with a warning, for example `N/A` and `Not representative` in HPA files, as RAVEN does (was: `ValueError`, also for a level of another tissue)
+* Count a reaction as a producer of a detected metabolite in `ftinit(..., metabolomics=...)` only in a direction that its bounds allow (was: also the products of a reaction that can only run backwards)
+* Keep the metabolites that the tasks use in the model of `ftinit`, as RAVEN does, so that `check_tasks` finds them (was: removed when no reaction was left)
+* Raise `ValueError` in `prep_init_model` for an external compartment that is not in the model, as RAVEN does (was: no reaction was classified as import or extracellular)
+* Raise `ValueError` in `score_for_init` for a cell type that does not occur in the chosen tissue (was: every gene was left out when the cell type occurred in another tissue)
+* Accept expression of several cell types of one tissue without a threshold in `score_for_init` (was: `ValueError`)
+* Raise `ValueError` in `score_for_init` for a per-gene threshold whose length differs from the number of genes (was: the values were read in order and the remaining genes got the lowest score)
+* Keep the highest level of repeated rows of a gene, tissue and cell type in `parse_hpa`, as RAVEN does (was: all rows, which changed the average)
+* Remove reactions that form an isolated loop with a negative summed score in `ftinit`, as RAVEN does (was: every loop was kept)
+* Open the exchange reactions while `prep_init_model` and `ftinit` select reactions, and return the bounds of the template, as RAVEN does (was: the reactions of a nutrient outside the medium of the template were left out of the model or removed whatever their score)
+
+### Comparison
+
+* Compare gene rules by logic in `diff_models`: `a or (a and b)` equals `a` (was: reported as a difference)
+* Show coefficients with 15 digits in `diff_models` (was: 6, so a small difference was shown as `A=1 B=1`)
+* Compare the coefficients of equations in `compare_models` with 15 digits (was: 6, so equations with a small difference counted as shared)
 
 ## 3.0.0b3 (2026-11-22)
 

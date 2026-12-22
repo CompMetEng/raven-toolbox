@@ -22,20 +22,24 @@ solves a similar problem.
 """
 from __future__ import annotations
 
-import contextlib
 import math
 from collections.abc import Iterable
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, replace
 
 import cobra
 from cobra.util import linear_reaction_coefficients
+from optlang.symbolics import add
 
-from raven_toolbox.gapfilling.templates import unique_templates
-from raven_toolbox.manipulation.transfer import add_reactions_from_model
+from raven_toolbox.gapfilling.templates import add_from_templates, as_models, unique_templates
+from raven_toolbox.utils.milp import (
+    RAVEN_MILP_SETTINGS,
+    add_indicators,
+    integer_model,
+    solve_milp,
+)
 
-# Integrality tolerance for the MILP, as RAVEN's optimizeProb sets IntFeasTol.
-_INTEGRALITY_TOL = 1e-9
+# The settings of RAVEN's gapFillMILP.
+_SETTINGS = replace(RAVEN_MILP_SETTINGS, time_limit=600)
 
 
 @dataclass
@@ -49,7 +53,9 @@ class MILPGapFillResult:
     model:
         Draft model with ``added_reactions`` incorporated.
     exit_status:
-        Solver status string (for example ``"optimal"``, ``"infeasible"``), or
+        Status of :func:`~raven_toolbox.utils.milp.solve_milp` (for example ``"optimal"``,
+        ``"infeasible"``; ``"time_limit"`` with added reactions is a selection that is not proven
+        minimal), or
         ``"not_restored"`` when the solver reported a solution but the
         selected repairs do not bring the objective to ``min_growth`` in
         ``model``. The selection is still returned for inspection.
@@ -58,23 +64,6 @@ class MILPGapFillResult:
     added_reactions: list[str] = field(default_factory=list)
     model: cobra.Model = field(default_factory=cobra.Model)
     exit_status: str = "not_solved"
-
-
-def _as_models(templates: cobra.Model | Iterable[cobra.Model]) -> list[cobra.Model]:
-    return [templates] if isinstance(templates, cobra.Model) else list(templates)
-
-
-def _merge_templates(
-    model: cobra.Model, templates: list[cobra.Model]
-) -> tuple[cobra.Model, list[str]]:
-    working = model.copy()
-    template_ids: list[str] = []
-    for t in templates:
-        new = [r.id for r in t.reactions]
-        if new:
-            added = add_reactions_from_model(working, t, new, genes=False, note=None)
-            template_ids += [r.id for r in added]
-    return working, template_ids
 
 
 def fill_gaps_milp(
@@ -90,7 +79,8 @@ def fill_gaps_milp(
     Solves a global MILP that selects the fewest template reactions that make
     the model's objective (sum of coefficient times flux) reach ``min_growth``. The
     draft reactions keep their bounds. A template reaction with a positive lower
-    bound is only forced to carry that flux when it is selected.
+    bound is only forced to carry that flux when it is selected. The solver settings are those
+    of RAVEN's ``gapFillMILP``, with a time limit of 600 s.
 
     Parameters
     ----------
@@ -112,10 +102,11 @@ def fill_gaps_milp(
     -------
     MILPGapFillResult
     """
-    templates = unique_templates(model, _as_models(templates))
+    templates = unique_templates(model, as_models(templates))
 
     # ---- Merge draft + templates ----
-    working, template_ids = _merge_templates(model, templates)
+    working, template_ids = add_from_templates(model, templates)
+    working = integer_model(working)
 
     if verbose:
         print(
@@ -150,88 +141,28 @@ def fill_gaps_milp(
             )
 
     # ---- Build MILP ----
-    prob = working.problem
-    indicators: list = []
-    extra_cons: list = []
-    obj_terms: list = []
-
-    # Database reaction candidates
-    db_indicators: dict[str, Any] = {}
-
-    for rid in template_ids:
-        rxn = working.reactions.get_by_id(rid)
-        y = prob.Variable(f"_gf_db_{rid}", type="binary")
-        indicators.append(y)
-        db_indicators[rid] = y
-        obj_terms.append(y)
-
-        ub = rxn.upper_bound if math.isfinite(rxn.upper_bound) else big_m
-        lb = rxn.lower_bound if math.isfinite(rxn.lower_bound) else -big_m
-
-        # v_k <= ub * y (zero when y=0)
-        extra_cons.append(
-            prob.Constraint(
-                rxn.flux_expression - ub * y, ub=0, name=f"_gf_dbub_{rid}"
-            )
-        )
-        # v_k >= lb * y: zero when y=0, at least lb when selected
-        extra_cons.append(
-            prob.Constraint(
-                rxn.flux_expression - lb * y, lb=0, name=f"_gf_dblb_{rid}"
-            )
-        )
-        # A positive lower bound only applies when the reaction is selected.
-        if rxn.lower_bound > 0:
-            rxn.lower_bound = 0
-        if rxn.upper_bound < 0:
-            rxn.upper_bound = 0
-
-    working.add_cons_vars(indicators + extra_cons)
-
-    # Growth floor on the objective as a whole: sum(coeff * flux) >= min_growth
-    floor = prob.Constraint(
-        sum(coeff * working.reactions.get_by_id(rxn.id).flux_expression for rxn, coeff in obj_coeffs.items()),
-        lb=min_growth,
-        name="_gf_growth_floor",
-    )
-    working.add_cons_vars([floor])
-
-    # MILP objective: minimise the number of added template reactions
-    if obj_terms:
-        working.objective = prob.Objective(sum(obj_terms), direction="min")
-    else:
+    if not template_ids:
         if verbose:
             print("fill_gaps_milp: no repair candidates found.")
         return MILPGapFillResult(model=model.copy(), exit_status="infeasible")
+    indicators = add_indicators(working, template_ids, prefix="_gf_db_", big_m=big_m)
+    # Growth floor on the objective as a whole: sum(coeff * flux) >= min_growth
+    working.add_cons_vars([working.problem.Constraint(
+        _objective_expression(working, obj_coeffs), lb=min_growth, name="_gf_growth_floor")])
+    working.objective = working.problem.Objective(add(list(indicators.values())), direction="min")
 
     # ---- Solve ----
     if verbose:
-        print(
-            f"fill_gaps_milp: solving MILP "
-            f"({len(db_indicators)} database candidates)..."
-        )
-
-    # A fractional indicator within the solver's default integrality tolerance
-    # (about 1e-5 on GLPK and Gurobi) times big_m lets a "closed" candidate
-    # carry enough flux to meet a small growth floor. RAVEN's optimizeProb uses
-    # the same tight tolerance for MILPs.
-    with contextlib.suppress(Exception):
-        working.solver.configuration.tolerances.integrality = _INTEGRALITY_TOL
-
-    # Solve through optlang: cobra's optimize() reads primal values even when
-    # there are none, which Gurobi refuses for an infeasible MILP.
-    status = working.solver.optimize()
-
-    if status != "optimal":
+        print(f"fill_gaps_milp: solving MILP ({len(indicators)} database candidates)...")
+    result = solve_milp(working.solver, _SETTINGS)
+    status = result.status
+    if result.objective is None:
         if verbose:
             print(f"fill_gaps_milp: solver returned '{status}'.")
         return MILPGapFillResult(model=model.copy(), exit_status=status)
 
     # ---- Extract solution ----
-    threshold = 0.5
-    added_rxn_ids = [
-        rid for rid, y in db_indicators.items() if (y.primal or 0) > threshold
-    ]
+    added_rxn_ids = [rid for rid, y in indicators.items() if result.values[y.name] > 0.5]
 
     if verbose:
         print(
@@ -239,15 +170,7 @@ def fill_gaps_milp(
         )
 
     # ---- Build output model ----
-    filled = model.copy()
-
-    # Add selected template reactions
-    remaining = set(added_rxn_ids)
-    for t in templates:
-        ids_from_t = [r.id for r in t.reactions if r.id in remaining]
-        if ids_from_t:
-            add_reactions_from_model(filled, t, ids_from_t, genes=False, note=None)
-            remaining -= set(ids_from_t)
+    filled, _ = add_from_templates(model, templates, added_rxn_ids)
 
     # The rounded selection must meet the floor on its own; a solution that
     # relied on fractional indicators does not.
@@ -266,6 +189,13 @@ def fill_gaps_milp(
     )
 
 
+def _objective_expression(model: cobra.Model, obj_coeffs: dict):
+    """The objective of the draft, sum(coeff * flux), written with the reactions of ``model``."""
+    pairs = [(model.reactions.get_by_id(rxn.id), coeff) for rxn, coeff in obj_coeffs.items()]
+    return add([term for rxn, coeff in pairs
+                for term in (coeff * rxn.forward_variable, -coeff * rxn.reverse_variable)])
+
+
 def _meets_floor(model: cobra.Model, obj_coeffs: dict, min_growth: float) -> bool:
     """Whether ``model`` is feasible with the MILP's growth floor applied.
 
@@ -276,7 +206,6 @@ def _meets_floor(model: cobra.Model, obj_coeffs: dict, min_growth: float) -> boo
     if any(rxn.id not in model.reactions for rxn in obj_coeffs):
         return False
     with model:
-        expression = sum(coeff * model.reactions.get_by_id(rxn.id).flux_expression for rxn, coeff in obj_coeffs.items())
-        model.objective = model.problem.Objective(expression, direction="max")
+        model.objective = model.problem.Objective(_objective_expression(model, obj_coeffs), direction="max")
         value = model.slim_optimize(error_value=math.nan)
         return model.solver.status == "optimal" and value >= floor

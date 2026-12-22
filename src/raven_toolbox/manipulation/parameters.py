@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Iterable, Sequence
+from numbers import Real
 
 import cobra
 from cobra import Metabolite, Reaction
@@ -40,7 +41,7 @@ def _resolve(model: cobra.Model, reactions) -> list[Reaction]:
 
 
 def _broadcast(value, n: int) -> list[float]:
-    if isinstance(value, (int, float)):
+    if isinstance(value, Real):  # int, float and the NumPy scalars
         return [float(value)] * n
     vals = [float(v) for v in value]
     if len(vals) != n:
@@ -99,7 +100,7 @@ def _exchange_reactions(model: cobra.Model, media_only: bool) -> list[Reaction]:
     return [r for r in rxns if next(iter(r.metabolites)).compartment in extracellular_ids]
 
 
-def _resolve_met(model: cobra.Model, exchanged: list[Metabolite], token) -> Metabolite | None:
+def _resolve_met(exchanged: list[Metabolite], token) -> Metabolite | None:
     """Match ``token`` (a Metabolite, id or name) against the exchanged metabolites only.
 
     A metabolite that is in the model but not exchanged is treated like a metabolite that
@@ -198,7 +199,7 @@ def set_exchange_bounds(
         targets = []
         lbs, ubs, unused = [], [], []
         for token, lo, hi in zip(tokens, lbs_in, ubs_in, strict=True):
-            met = _resolve_met(model, exchanged, token)
+            met = _resolve_met(exchanged, token)
             if met is None:
                 unused.append(token)
                 continue
@@ -224,16 +225,17 @@ def set_exchange_bounds(
     touched: set[Reaction] = set()
     for met, lo, hi in zip(targets, lbs, ubs, strict=True):
         for rxn in met_to_rxns[met]:
-            rxn.lower_bound, rxn.upper_bound = lo, hi
+            rxn.bounds = (lo, hi)
             touched.add(rxn)
 
     if close_others:
         for rxn in exch_rxns:
             if rxn in touched:
                 continue
+            lower, upper = rxn.bounds
             if direction == "backward":
-                rxn.lower_bound = 0
+                rxn.bounds = (max(lower, 0.0), max(upper, 0.0))
             else:
-                rxn.upper_bound = 0
+                rxn.bounds = (min(lower, 0.0), min(upper, 0.0))
 
     return unused

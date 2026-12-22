@@ -157,3 +157,14 @@ def test_default_seeds_follow_ravens_exchange_rule():
     result = analyse_topology(model, cobra.Model("t"), verbose=False)
     assert result.reachable_metabolites == {"A_c", "B_c"}
     assert result.blocked_metabolites == {"D_c", "E_c"}
+
+
+def test_a_backward_only_reaction_does_not_produce_its_products():
+    draft = cobra.Model("draft")
+    uptake = cobra.Reaction("EX_S", lower_bound=-1000, upper_bound=0)
+    uptake.add_metabolites({_met("S_c"): -1})
+    backward = cobra.Reaction("R", lower_bound=-1000, upper_bound=0)
+    backward.add_metabolites({_met("S_c"): -1, _met("T_c"): 1})
+    draft.add_reactions([uptake, backward])
+    result = analyse_topology(draft, cobra.Model("t"), targets="T_c", verbose=False)
+    assert result.blocked_metabolites == {"T_c"}

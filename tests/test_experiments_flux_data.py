@@ -283,3 +283,15 @@ def test_nested_parentheses_in_reaction_id(tmp_path):
     fd = load_flux_data(p)
     assert fd.exch_mets == ["X", "O2"]
     assert fd.exch_rxn_ids == ["EX_a(e)", "EX_b"]
+
+
+@pytest.mark.parametrize("cell", ["0,41", "-13,33", "1,000"])
+@pytest.mark.parametrize("column", [1, 2, 3, 4])
+def test_a_number_with_a_comma_raises(tmp_path, cell, column):
+    """A spreadsheet with a decimal comma would otherwise load as a file without measurements."""
+    row = ["c1", "0.5", "0.4", "-10", "1"]
+    row[column] = cell
+    p = tmp_path / "fd.tsv"
+    _write_tsv(p, [["condition", "Ptot", "grRate", "glc (EX_glc)", "weight"], row])
+    with pytest.raises(ValueError, match="comma"):
+        load_flux_data(p)

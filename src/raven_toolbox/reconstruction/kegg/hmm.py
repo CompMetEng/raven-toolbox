@@ -38,8 +38,8 @@ from tqdm import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
 
 from raven_toolbox.binaries import resolve_binary
-from raven_toolbox.reconstruction.homology.blast import _available_cpus
 from raven_toolbox.reconstruction.kegg.taxonomy import organisms_in_domain
+from raven_toolbox.utils.parallel import available_cpus
 
 logger = logging.getLogger(__name__)
 
@@ -401,7 +401,7 @@ def build_ko_hmm(
         Path of the ``hmmbuild`` executable. When None (default), it is resolved by
         :func:`raven_toolbox.binaries.resolve_binary`.
     """
-    threads = _available_cpus() if threads is None else threads
+    threads = available_cpus() if threads is None else threads
     ko_fasta = Path(ko_fasta)
     out_hmm = Path(out_hmm)
     label = out_hmm.stem

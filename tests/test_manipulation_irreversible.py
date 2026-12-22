@@ -4,6 +4,7 @@ Every reversible reaction is split, including exchange reactions, matching
 MATLAB behavior.
 """
 import cobra
+import pytest
 
 from raven_toolbox.manipulation import convert_to_irreversible
 
@@ -182,37 +183,33 @@ def test_reverse_reaction_annotation_is_a_copy_not_an_alias():
     assert model.reactions.get_by_id("r1").annotation["ec-code"] == "1.1.1.1"
 
 
-def test_negative_objective_coefficient_moves_to_reverse_reaction():
-    """A negative objective coefficient on a split reaction is moved onto
-    the new reverse reaction (sign-flipped positive) and zeroed on the
-    forward reaction, matching MATLAB's convertToIrrev."""
+@pytest.mark.parametrize("coefficient", [-1.0, 1.0])
+def test_reverse_reaction_gets_the_opposite_objective_coefficient(coefficient):
     model = _build_model_with_bounds([
         ("r1", {"A": -1.0, "B": 1.0}, -500.0, 1000.0),
     ])
-    model.objective = {model.reactions.get_by_id("r1"): -1.0}
+    model.objective = {model.reactions.get_by_id("r1"): coefficient}
 
     convert_to_irreversible(model)
 
-    fwd = model.reactions.get_by_id("r1")
-    rev = model.reactions.get_by_id("r1_REV")
-    assert fwd.objective_coefficient == 0.0
-    assert rev.objective_coefficient == 1.0
+    assert model.reactions.get_by_id("r1").objective_coefficient == coefficient
+    assert model.reactions.get_by_id("r1_REV").objective_coefficient == -coefficient
 
 
-def test_positive_objective_coefficient_stays_on_forward_reaction():
-    """A non-negative objective coefficient is left untouched on the
-    forward reaction; the new reverse reaction gets no credit for it."""
+@pytest.mark.parametrize(("coefficient", "optimum"), [(1.0, 10.0), (-1.0, 0.0)])
+def test_split_keeps_the_optimum(coefficient, optimum):
+    """r1 and its reverse form a cycle, which must not add to the objective."""
     model = _build_model_with_bounds([
-        ("r1", {"A": -1.0, "B": 1.0}, -500.0, 1000.0),
+        ("EX_A", {"A": 1.0}, 0.0, 10.0),
+        ("r1", {"A": -1.0, "B": 1.0}, -1000.0, 1000.0),
+        ("EX_B", {"B": -1.0}, 0.0, 1000.0),
     ])
-    model.objective = {model.reactions.get_by_id("r1"): 1.0}
+    model.objective = {model.reactions.get_by_id("r1"): coefficient}
+    assert model.slim_optimize() == pytest.approx(optimum)
 
     convert_to_irreversible(model)
 
-    fwd = model.reactions.get_by_id("r1")
-    rev = model.reactions.get_by_id("r1_REV")
-    assert fwd.objective_coefficient == 1.0
-    assert rev.objective_coefficient == 0.0
+    assert model.slim_optimize() == pytest.approx(optimum)
 
 
 # --------------------------------------------------------------------------- #
@@ -258,3 +255,28 @@ def test_rxns_param_forward_only_reaction_in_list_is_not_split():
     ])
     added = convert_to_irreversible(model, rxns=["r1"])
     assert added == []
+
+
+def test_reaction_that_only_runs_backward_keeps_its_flux_range():
+    model = _build_model_with_bounds([("r1", {"A": -1.0, "B": 1.0}, -10.0, -5.0)])
+    convert_to_irreversible(model)
+    assert model.reactions.r1.bounds == (0.0, 0.0)
+    assert model.reactions.r1_REV.bounds == (5.0, 10.0)
+
+
+def test_existing_reverse_id_raises_and_leaves_the_model_unchanged():
+    model = _build_model_with_bounds([
+        ("r1", {"A": -1.0, "B": 1.0}, -10.0, 10.0), ("r1_REV", {"A": -1.0}, 0.0, 10.0)])
+    with pytest.raises(ValueError, match="r1"):
+        convert_to_irreversible(model)
+    assert model.reactions.r1.bounds == (-10.0, 10.0)
+    assert len(model.reactions) == 2
+
+
+@pytest.mark.parametrize(("value", "expected"), [("-5.5", "5.5"), (3, -3.0), (0.0, 0.0), ("n/a", "n/a"), (None, None)])
+def test_reverse_reaction_gets_the_opposite_delta_g(value, expected):
+    model = _build_model_with_bounds([("R1", {"a": -1, "b": 1}, -10, 10)])
+    model.reactions.R1.notes["deltaG"] = value
+    convert_to_irreversible(model)
+    assert model.reactions.R1.notes["deltaG"] == value
+    assert model.reactions.R1_REV.notes["deltaG"] == expected

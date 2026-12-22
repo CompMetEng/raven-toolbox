@@ -126,3 +126,23 @@ def test_tie_with_a_positive_alternative_not_reported():
         _model("G1 or G2 or G3"), {"G1": -1.0, "G2": -1.0, "G3": 1.0}, tied_reactions=tied
     )
     assert tied == []
+
+
+def test_nan_scores_count_as_unscored():
+    """A gene scored NaN has no data, so it stays, also next to a negative gene."""
+    nan = float("nan")
+    assert _result("G1 or G2", {"G1": nan, "G2": nan}) == _norm("G1 or G2")
+    assert _result("G1 or G2 or G3", {"G1": nan, "G2": -1.0, "G3": 2.0}) == _norm("G1 or G3")
+    # The complex has the score of its scored subunit.
+    assert _result("(G1 and G2) or G3", {"G1": nan, "G2": -1.0, "G3": 2.0}) == "G3"
+
+
+def test_gene_named_twice_counts_once():
+    """The average of -3 and 4 is positive; counting G1 twice made it negative."""
+    scores = {"G1": -3.0, "G2": 4.0, "G3": 1.0}
+    out, _ = remove_low_score_genes(_model("(G1 and G1 and G2) or G3"), scores,
+                                    complex_scoring="average")
+    assert "G2" in out.reactions.R.gene_reaction_rule
+    tied: list[str] = []
+    remove_low_score_genes(_model("G1 or G1"), scores, tied_reactions=tied)
+    assert tied == []

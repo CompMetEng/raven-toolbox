@@ -70,6 +70,9 @@ class LocalizationScores:
     confidence of the call. :func:`load_deeploc` populates ``raw_confidence`` with
     ``keep_raw_confidence=True``, so downstream consumers (notably
     :func:`raven_toolbox.localization.triage_localization`) can tell a 0.97 call from a 0.40 one.
+
+    Of the rows with the same gene id the first is kept, with a warning, as in RAVEN's
+    ``parseScores``.
     """
 
     df: pd.DataFrame
@@ -80,6 +83,9 @@ class LocalizationScores:
             # accept but normalise
             self.df = self.df.copy()
             self.df.index.name = "gene_id"
+        self.df = _first_rows(self.df)
+        if self.raw_confidence is not None:
+            self.raw_confidence = _first_rows(self.raw_confidence)
 
     @property
     def genes(self) -> list[str]:
@@ -91,9 +97,21 @@ class LocalizationScores:
 
     def with_compartments(self, mapping: Mapping[str, str]) -> LocalizationScores:
         """Rename compartment columns via ``{old: new}`` (for example predictor labels →
-        model compartments). Unmapped columns are kept; multiple sources can be merged
-        with ``df.combine_first`` afterwards."""
-        return LocalizationScores(self.df.rename(columns=dict(mapping)))
+        model compartments). Unmapped columns are kept, and columns that get the same name become
+        one with the highest score. Several sources are merged with :func:`combine_scores`."""
+        df = self.df.rename(columns=dict(mapping))
+        if df.columns.has_duplicates:
+            df = df.T.groupby(level=0, sort=False).max().T
+        return LocalizationScores(df, self.raw_confidence)
+
+
+def _first_rows(table):
+    """``table`` without the later rows of a gene id that occurs more than once."""
+    if not table.index.has_duplicates:
+        return table
+    warnings.warn("There are duplicate genes in the localization scores; the first row of each is "
+                  "used", stacklevel=4)
+    return table[~table.index.duplicated(keep="first")]
 
 
 # --------------------------------------------------------------------- compartment mapping
@@ -149,7 +167,7 @@ def _wide_mapped(df: pd.DataFrame, *, id_column, compartment_map, source: str) -
     """Mapped, un-normalised gene x model-compartment table (non-numeric metadata columns
     dropped)."""
     id_col = id_column if id_column is not None else df.columns[0]
-    wide = df.set_index(id_col).apply(pd.to_numeric, errors="coerce").dropna(axis=1, how="all")
+    wide = _first_rows(df.set_index(id_col)).apply(pd.to_numeric, errors="coerce").dropna(axis=1, how="all")
     if wide.shape[1] == 0:
         raise ValueError(f"{source}: no numeric compartment columns found in {list(df.columns)}")
     wide = _apply_map(wide.fillna(0.0), compartment_map)
@@ -216,12 +234,13 @@ def load_deeploc(path: str | Path, *,
         keeps DeepLoc's raw probabilities, so a downstream assignment can weight confident genes
         more heavily.
     """
-    raw = pd.read_csv(path)
+    raw = pd.read_csv(path, converters={0: str.strip})  # a numeric gene id stays text
     wide = _wide_mapped(raw, id_column=None, compartment_map=compartment_map, source=str(path))
     if membrane_split:
         if "Soluble" not in raw.columns:
             raise ValueError("membrane_split needs DeepLoc's 'Soluble' column (membrane-type output)")
-        sol = pd.to_numeric(raw.set_index(raw.columns[0])["Soluble"], errors="coerce").fillna(1.0)
+        soluble = raw.drop_duplicates(raw.columns[0]).set_index(raw.columns[0])["Soluble"]
+        sol = pd.to_numeric(soluble, errors="coerce").fillna(1.0)
         is_membrane = ((1.0 - sol).reindex(wide.index).fillna(0.0) >= membrane_threshold)
         for lumen_id, membrane_id in membrane_split.items():
             if lumen_id not in wide.columns:
@@ -259,8 +278,9 @@ def load_mulocdeep(path: str | Path, *,
     min_confidence : float
         Works as in :func:`load_deeploc` (default ``0.0``).
     """
-    df = (pd.read_csv(path, sep=None, engine="python") if sep is None
-          else pd.read_csv(path, sep=sep))
+    as_text = {0 if id_column is None else id_column: str.strip}  # a numeric gene id stays text
+    df = (pd.read_csv(path, sep=None, engine="python", converters=as_text) if sep is None
+          else pd.read_csv(path, sep=sep, converters=as_text))
     wide = _wide_mapped(df, id_column=id_column, compartment_map=compartment_map, source=str(path))
     return _finalise(wide, min_confidence=min_confidence)
 
@@ -475,8 +495,8 @@ def _uniprot_scores(df: pd.DataFrame, *, id_column, location_column,
     ids: list[str] = []
     hit_rows: list[dict[str, float]] = []
     for gid, text in zip(df[id_col].astype(str), df[location_column].astype(str), strict=True):
-        gid = gid.strip()
-        if not gid:
+        names = [name for name in re.split(r"[\s;/]+", gid) if name]
+        if not names:
             continue
         clean = re.sub(r"\{[^}]*\}", " ", text.lower())      # drop evidence braces
         # One block per isoform; the Note= free text is cut within each block, so a later
@@ -486,12 +506,12 @@ def _uniprot_scores(df: pd.DataFrame, *, id_column, location_column,
             seg = re.sub(r"note=.*", " ", block, flags=re.DOTALL)
             hits.update(code for pattern, code in patterns if pattern.search(seg))
         if hits:
-            ids.append(gid)
-            hit_rows.append({c: 1.0 for c in hits})
+            for name in names:  # an entry can list several ordered locus names (b0720 JW0710)
+                ids.append(name)
+                hit_rows.append({c: 1.0 for c in hits})
     out = pd.DataFrame(hit_rows, index=ids, columns=codes).fillna(0.0)
     if out.index.has_duplicates:
-        warnings.warn("There are duplicate genes in the input file", stacklevel=3)
-        out = out[~out.index.duplicated(keep="first")].sort_index()
+        out = _first_rows(out).sort_index()
     out.index.name = "gene_id"
     return _normalise_rows(LocalizationScores(out))
 

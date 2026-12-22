@@ -199,6 +199,15 @@ def test_load_stores_the_missing_sentinel_literally(tmp_path):
     assert m.metabolites.get_by_id("glc_e").notes["deltaG"] == "1.0"
 
 
+def test_load_reads_ids_that_look_like_numbers_or_missing_values(tmp_path):
+    m = cobra.Model("ids")
+    m.add_metabolites([cobra.Metabolite(i) for i in ("0012", "3", "NA")])
+    path = tmp_path / "met.tsv"
+    path.write_text("mets\tdeltaG\n0012\t-1.5\n3\t2\nNA\t4\n")
+    assert load_delta_g(m.metabolites, path) == 3
+    assert [x.notes["deltaG"] for x in m.metabolites] == ["-1.5", "2.0", "4.0"]
+
+
 def test_custom_columns_and_note_key(tmp_path):
     m = _toy_model()
     m.metabolites.get_by_id("atp_c").notes["dG_kJ"] = "-30.5"
@@ -251,3 +260,14 @@ def test_explicit_sep_overrides_the_extension(tmp_path):
     assert path.read_text().splitlines()[0] == "id;deltaG"
     fresh = _toy_model()
     assert load_delta_g(fresh.metabolites, path, sep=";") == 1
+
+
+def test_transport_reactions_need_one_metabolite_in_two_compartments_not_two_without_names():
+    m = cobra.Model("m")
+    for rxn_id, mets in (("R1", {"a_c": -1, "b_m": 1}), ("R2", {"d_c": -1, "d_m": 1})):
+        r = cobra.Reaction(rxn_id)
+        m.add_reactions([r])
+        r.add_metabolites({cobra.Metabolite(i, compartment=i[-1]): c for i, c in mets.items()})
+    add_sbo_terms(m)
+    assert m.reactions.R1.annotation["sbo"] == "SBO:0000176"
+    assert m.reactions.R2.annotation["sbo"] == "SBO:0000655"

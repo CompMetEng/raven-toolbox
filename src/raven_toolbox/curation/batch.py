@@ -5,7 +5,8 @@ import csv
 import math
 import re
 import warnings
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from cobra.core.gene import GPR
 
 from raven_toolbox.utils.gpr import parse_gr_rule, rule_tokens
 from raven_toolbox.utils.ids import next_ids
-from raven_toolbox.utils.parse import subsystem_to_str
+from raven_toolbox.utils.parse import eccodes_to_list, name_compartment_index, subsystem_to_str
 
 #: Core columns recognised in ``mets_df``. Anything else is treated as a
 #: MIRIAM annotation column (the header becomes the namespace key).
@@ -171,7 +172,7 @@ def batch_curate(
     * the required columns;
     * the metabolites of the coefficient rows;
     * the bounds (several rows that update one reaction are checked one after the other);
-    * a gene listed twice in ``genes_df``;
+    * a metabolite listed twice in ``mets_df`` or a gene listed twice in ``genes_df``;
     * the gene rules;
     * the numeric cells, the charges, the ``rev`` cells and the ``rxnIdx`` cells described
       above.
@@ -223,7 +224,7 @@ def batch_curate(
         mets_df = _prepare_mets(mets_df)
     if genes_df is not None:
         genes_df = _prepare_genes(genes_df)
-        _check_genes(model, genes_df)
+        _check_listed_once(genes_df["genes"].map(_text), "genes", "genes_df")
     plan = None
     if rxns_df is not None:
         rxns_df, rxns_coeffs_df = _prepare_reaction_tables(rxns_df, rxns_coeffs_df)
@@ -353,7 +354,7 @@ def _apply_mets(
 ) -> None:
     miriam_cols = [c for c in df.columns if c not in DEFAULT_CORE_MET_COLUMNS]
     any_charge = "charge" in df.columns and bool(df["charge"].map(_has_value).any())
-    name_index = _name_compartment_index(model)
+    name_index = name_compartment_index(model)
 
     new_rows: list[pd.Series] = []
     updates: list[tuple[cobra.Metabolite, pd.Series]] = []
@@ -440,6 +441,8 @@ def _prepare_mets(df: pd.DataFrame) -> pd.DataFrame:
     for position, comp in enumerate(df["comps"], start=1):
         if not _has_value(comp):
             raise ValueError(f"Row {position} of the metsInfo table has no compartment")
+    _check_listed_once((f"{_text(name)}[{_text(comp)}]" for name, comp in
+                        zip(df["metNames"], df["comps"], strict=True)), "metabolites", "mets_df")
     return _parse_numeric_columns(
         df, ("charge",), "metsInfo", checks={"charge": _check_whole_charge}).astype(object)
 
@@ -450,21 +453,15 @@ def _prepare_genes(df: pd.DataFrame) -> pd.DataFrame:
     return df.astype(object)
 
 
-def _check_genes(model: cobra.Model, genes_df: pd.DataFrame) -> None:
-    """Raise :class:`ValueError` for a gene id that the table lists more than once.
+def _check_listed_once(names: Iterable[str], entity: str, label: str) -> None:
+    """Raise :class:`ValueError` for a name that a table lists more than once.
 
-    This holds for a gene the model has as well as for a new one: two rows for one gene would
-    say two things about it (RAVEN would add a second gene with the same id).
+    This holds for an entity the model has as well as for a new one: two rows would say two
+    things about it.
     """
-    seen: set[str] = set()
-    repeated: list[str] = []
-    for value in genes_df["genes"]:
-        gid = _text(value)
-        if gid in seen and gid not in repeated:
-            repeated.append(gid)
-        seen.add(gid)
+    repeated = [name for name, count in Counter(names).items() if count > 1]
     if repeated:
-        raise ValueError(f"These genes are listed more than once in genes_df: {repeated}")
+        raise ValueError(f"These {entity} are listed more than once in {label}: {repeated}")
 
 
 def _row_has_content(row, columns=None) -> bool:
@@ -567,10 +564,6 @@ def _prepare_reaction_tables(rxns_df: pd.DataFrame, coeffs_df: pd.DataFrame):
             f"The coefficient in row {row} of the rxnsCoeffs table is empty or NaN; "
             "every row with a reaction, metabolite or compartment needs a coefficient")
     return rxns_df, coeffs_df
-
-
-def _name_compartment_index(model: cobra.Model) -> dict[tuple[str, str], cobra.Metabolite]:
-    return {(m.name, m.compartment): m for m in model.metabolites}
 
 
 def _update_metabolite(
@@ -700,8 +693,9 @@ def _plan_reactions(
     """
     by_index = "rxnIdx" in rxns_df.columns and "rxnIdx" in coeffs_df.columns
     coeffs_by_key = _group_coeffs(coeffs_df, by_index)
-    name_index = _name_compartment_index(model)
-    by_signature = {_stoich_signature(r): r for r in model.reactions}
+    name_index = name_compartment_index(model)
+    # the first of several reactions with the same stoichiometry, as in curateModelFromTables
+    by_signature = {_stoich_signature(r): r for r in reversed(model.reactions)}
     default_ub = _stored_default_ub(model)
     known_genes = {g.id for g in model.genes}
     if genes_df is not None:
@@ -763,7 +757,7 @@ def _apply_reactions(
         result.updated_reactions.append(existing.id)
 
     if plan.new:
-        name_index = _name_compartment_index(model)
+        name_index = name_compartment_index(model)
         rows = [(row, {name_index[key]: coef for key, coef in stoich.items()})
                 for row, stoich in plan.new]
         new_rxns = _build_new_reactions(model, rows, miriam_cols, id_prefix, any_score)
@@ -785,7 +779,7 @@ def _check_reaction_tables(model, mets_df, rxns_df, coeffs_df) -> None:
     metabolite that neither the model nor ``mets_df`` has, or when a reaction of one table has
     no row in the other."""
     by_index = "rxnIdx" in rxns_df.columns and "rxnIdx" in coeffs_df.columns
-    known = set(_name_compartment_index(model))
+    known = set(name_compartment_index(model))
     if mets_df is not None:
         known |= {(_text(n), _text(c)) for n, c in zip(mets_df["metNames"], mets_df["comps"],
                                                   strict=False)}
@@ -883,7 +877,7 @@ def _update_reaction(
         rxn.subsystem = subsystem_to_str(row["subSystems"]) if _has_value(row["subSystems"]) else ""
     if _is_written(row, "eccodes", overwrite_with_empty):
         if _has_value(row["eccodes"]):
-            rxn.annotation["ec-code"] = str(row["eccodes"])
+            rxn.annotation["ec-code"] = eccodes_to_list(row["eccodes"])
         else:
             rxn.annotation.pop("ec-code", None)
     _apply_rxn_notes(rxn, row, overwrite_with_empty, any_score)
@@ -931,7 +925,7 @@ def _build_new_reactions(
         if _has_value(row.get("subSystems")):
             rxn.subsystem = subsystem_to_str(row["subSystems"])
         if _has_value(row.get("eccodes")):
-            rxn.annotation["ec-code"] = str(row["eccodes"])
+            rxn.annotation["ec-code"] = eccodes_to_list(row["eccodes"])
         _apply_rxn_notes(rxn, row)
         if any_score and not _has_value(row.get("rxnConfidenceScores")):
             rxn.notes["confidence_score"] = 0

@@ -133,3 +133,21 @@ def test_result_indexed_by_reaction_id():
     result = analyze_sampling([1.0, -1.0], 10, a, b)
     assert list(result.index) == ["R1", "R2"]
     assert list(result.columns) == ["concordant", "expression_only", "flux_only_or_discordant"]
+
+
+@pytest.mark.parametrize(("mean_a", "mean_b"), [(1.0, -3.0), (-1.0, 3.0)])
+@pytest.mark.parametrize("t_expression", [-3.0, 3.0])
+def test_flux_that_changes_direction_is_never_concordant(mean_a, mean_b, t_expression):
+    df = 10
+    result = analyze_sampling([t_expression], df, _const({"R1": mean_a}), _const({"R1": mean_b}))
+    assert result.loc["R1", "concordant"] == 0.0
+    assert result.loc["R1", "flux_only_or_discordant"] == pytest.approx(1.0)
+    assert result.loc["R1", "expression_only"] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize(("mean_a", "mean_b", "t_expression"),
+                         [(-5.0, 0.0, -3.0), (0.0, -5.0, 3.0), (5.0, 0.0, -3.0), (0.0, 5.0, 3.0)])
+def test_reverse_flux_that_starts_or_stops_is_compared_by_magnitude(mean_a, mean_b, t_expression):
+    """Less flux with less expression and more flux with more expression are concordant."""
+    result = analyze_sampling([t_expression], 10, _const({"R1": mean_a}), _const({"R1": mean_b}))
+    assert result.loc["R1", "concordant"] > 0.95

@@ -83,10 +83,9 @@ def test_one_tissue_needs_a_threshold():
     assert score_for_init(_model(), None, t, "liver")[1]["G1"] == 0.0
 
 
-def test_unknown_hpa_level_in_another_tissue_is_an_error():
+def test_unknown_hpa_level_in_another_tissue_is_ignored():
     rows = [["G1", "g1", "liver", "", "High", ""], ["G1", "g1", "kidney", "", "Mixed", ""]]
-    with pytest.raises(ValueError):
-        score_for_init(_model(), _hpa(rows), None, "liver")
+    assert score_for_init(_model(), _hpa(rows), None, "liver")[1]["G1"] == 20.0
 
 
 def test_hpa_levels_that_differ_in_case_use_the_first_table_entry():
@@ -96,7 +95,7 @@ def test_hpa_levels_that_differ_in_case_use_the_first_table_entry():
     assert scores["G1"] == 1.0
 
 
-def test_unknown_hpa_level_is_an_error():
+def test_hpa_data_without_a_known_level_is_an_error():
     with pytest.raises(ValueError):
         score_for_init(_model(), _hpa([["G1", "g1", "liver", "", "Mixed", ""]]), None, "liver")
 
@@ -124,3 +123,28 @@ def test_ftinit_needs_exactly_one_score_source():
         ftinit(prep)
     with pytest.raises(ValueError):
         ftinit(prep, "x", transcr=_transcr(), rxn_scores={})
+
+
+def test_a_cell_type_of_another_tissue_is_refused():
+    data = TranscrData(["G1"], ["liver", "brain"], ["hepatocytes", "neurons"], np.array([[8.0, 1.0]]))
+    assert score_for_init(_model(), None, data, "liver", "Hepatocytes")[1]["G1"] > 0
+    with pytest.raises(ValueError, match="'neurons' does not exist for the tissue 'liver'"):
+        score_for_init(_model(), None, data, "liver", "neurons")
+
+
+def test_two_cell_types_of_one_tissue_can_be_compared():
+    data = TranscrData(["G1"], ["liver", "liver"], ["hepatocytes", "Kupffer cells"], np.array([[3.0, 1.0]]))
+    _, genes = score_for_init(_model(), None, data, "liver", "hepatocytes")
+    assert genes["G1"] == pytest.approx(5 * math.log(3 / 2))
+
+
+@pytest.mark.parametrize("threshold", [[1.0, 2.0], [1.0] * 5])
+def test_a_threshold_needs_one_value_per_gene(threshold):
+    with pytest.raises(ValueError, match="one value per gene"):
+        score_for_init(_model(), None, _transcr(threshold=threshold), "liver")
+
+
+@pytest.mark.parametrize("celltypes", [[], [None, None]])
+def test_cell_types_are_not_needed_to_score_a_tissue(celltypes):
+    data = TranscrData(["G1"], ["liver", "brain"], celltypes, np.array([[3.0, 1.0]]))
+    assert score_for_init(_model(), None, data, "liver")[1]["G1"] == pytest.approx(5 * math.log(3 / 2))

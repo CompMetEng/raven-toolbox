@@ -89,7 +89,7 @@ def test_threads_default_to_every_available_cpu(runner, monkeypatch):
     import raven_toolbox.reconstruction.homology.blast as blast
 
     calls = []
-    monkeypatch.setattr(blast, "_available_cpus", lambda: 7)
+    monkeypatch.setattr(blast, "available_cpus", lambda: 7)
     monkeypatch.setattr(blast, "resolve_binary", lambda name, binary=None: name)
     monkeypatch.setattr(blast, "_run", lambda cmd: calls.append(cmd) or "")
     runner("org", "org.faa", ["m"], ["m.faa"])
@@ -98,3 +98,15 @@ def test_threads_default_to_every_available_cpu(runner, monkeypatch):
     for cmd in searches:
         flag = "-num_threads" if cmd[0] == "blastp" else "--threads"
         assert cmd[cmd.index(flag) + 1] == "7"
+
+
+def test_diamond_reports_more_targets_than_its_default(monkeypatch):
+    """DIAMOND reports 25 targets per query by default, BLAST+ 500."""
+    import raven_toolbox.reconstruction.homology.blast as blast
+
+    calls = []
+    monkeypatch.setattr(blast, "resolve_binary", lambda name, binary=None: name)
+    monkeypatch.setattr(blast, "_run", lambda cmd: calls.append(cmd) or "")
+    run_diamond("org", "org.faa", ["m"], ["m.faa"])
+    searches = [c for c in calls if "makedb" not in c]
+    assert [c[c.index("--max-target-seqs") + 1] for c in searches] == ["500", "500"]

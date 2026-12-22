@@ -38,6 +38,7 @@ several expansions; participants that are not named are found by chain balance.
 """
 from __future__ import annotations
 
+import argparse
 import copy
 import itertools
 import sys
@@ -49,7 +50,7 @@ from pathlib import Path
 import cobra
 
 from . import formula as F
-from .composition import chain_balance
+from .composition import chain_balance, pool_members
 from .config import LipidConfig, ReactionRow, read_config
 from .species import (
     Chain,
@@ -187,7 +188,6 @@ class _Builder:
 
     # --- step 2: pools ---------------------------------------------------------------------
     def read_pools(self) -> None:
-        model = self.model
         label_of: dict[str, dict[str, str]] = {"acyl_coa": {}, "fatty_acid": {}}
         for chain in self.config.chains:
             for m in chain.acyl_coa:
@@ -199,10 +199,7 @@ class _Builder:
         self.fixed: dict[str, str] = {}                              # chain-specific met -> label
         for kind, by_comp in self.config.pools.items():
             for comp, entry in by_comp.items():
-                rxn = model.reactions.get_by_id(entry["rxn"])
-                members = {label_of[kind][m.id]: m.id for m, c in rxn.metabolites.items()
-                           if c < 0 and m.id in label_of[kind]}
-                self.pool[entry["met"]] = (kind, comp, members)
+                self.pool[entry["met"]] = (kind, comp, pool_members(self.model, self.config, kind, comp))
                 self.pool_rxns.append(entry["rxn"])
         for kind in label_of:
             for met_id, label in label_of[kind].items():
@@ -352,7 +349,7 @@ class _Builder:
             chosen += [m for m in matches if m not in chosen]
         return chosen
 
-    def expand(self, rxn: cobra.Reaction, parts, assignment, rows_by_key) -> dict:
+    def expand(self, rxn: cobra.Reaction, parts, assignment) -> dict:
         """The data of one expanded reaction."""
         stoich: dict[str, float] = {m.id: c for m, c in rxn.metabolites.items()
                                     if m not in {p.met for p in parts}}
@@ -412,7 +409,7 @@ class _Builder:
                 self.errors.append(str(err))
                 continue
             parents.append(rxn)
-            expansions = [self.expand(rxn, parts, a, by_key) for a in chosen]
+            expansions = [self.expand(rxn, parts, a) for a in chosen]
             used: Counter = Counter()
             for e in expansions:
                 # a row with participants belongs to the expansion with those participants; the
@@ -652,21 +649,21 @@ def slimer(model: cobra.Model, config: LipidConfig, condition: str | None = None
 
 def main(argv: list[str]) -> None:
     from raven_toolbox.io import read_yaml_model, write_yaml_model
-    args = [a for a in argv[1:] if not a.startswith("--")]
-    options = [a for a in argv[1:] if a.startswith("--")]
-    if len(args) < 3:
-        raise SystemExit(__doc__)
-    condition = None
-    for opt in options:
-        if opt.startswith("--condition="):
-            condition = opt.split("=", 1)[1]
-    model_in, model_out, config_yml = (Path(a) for a in args[:3])
-    model = read_yaml_model(str(model_in))
-    config = read_config(config_yml)
-    slimer(model, config, condition,
-           ambiguity="first" if "--first-match" in options else "strict")
-    model_out.parent.mkdir(parents=True, exist_ok=True)
-    write_yaml_model(model, str(model_out))
+    parser = argparse.ArgumentParser(prog="python -m raven_toolbox.lipids.expand",
+                                     description="Build a SLIME model from a pooled model.")
+    parser.add_argument("model_in", type=Path, help="pooled model (YAML)")
+    parser.add_argument("model_out", type=Path, help="SLIME model to write (YAML)")
+    parser.add_argument("config_yml", type=Path, help="config.yml with the lipids section")
+    parser.add_argument("--condition", help="condition of the abundance tables "
+                                            "(default: default_condition of the config)")
+    parser.add_argument("--first-match", action="store_true",
+                        help="use the first of several equal expansions instead of raising")
+    args = parser.parse_args(argv[1:])
+    model = read_yaml_model(str(args.model_in))
+    slimer(model, read_config(args.config_yml), args.condition,
+           ambiguity="first" if args.first_match else "strict")
+    args.model_out.parent.mkdir(parents=True, exist_ok=True)
+    write_yaml_model(model, str(args.model_out))
 
 
 if __name__ == "__main__":

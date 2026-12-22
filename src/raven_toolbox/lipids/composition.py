@@ -10,7 +10,8 @@ Two things in the pooled model depend on the condition:
 
 * the pooling reactions: each converts the chain-specific acyl-CoA or fatty acid
   metabolites of a compartment into the pooled one at the molar ratio of the chains in
-  ``chain_abundance.tsv`` (renormalised over the chains the compartment has);
+  ``chain_abundance.tsv`` (renormalised over the chains of which the config lists a
+  metabolite in the compartment);
 * the lipid pseudoreaction: each class in biomass takes ``abundance / mean species molar
   mass`` mmol per gDW. The mean species molar mass is the class formula without R plus one
   mean R per acyl position, weighted by the molar chain ratio of all chains. A class without
@@ -29,6 +30,27 @@ from .config import LipidConfig, read_config
 
 class CompositionError(RuntimeError):
     pass
+
+
+def pool_members(model: cobra.Model, config: LipidConfig, kind: str, comp: str) -> dict[str, str]:
+    """The chain-specific metabolites of a pool, as ``{chain label: metabolite id}``.
+
+    They are read from the config, because a chain with abundance 0 has no coefficient in the
+    pooling reaction. Of several metabolites of a chain in ``comp``, the one in the pooling
+    reaction is used.
+    """
+    rxn = model.reactions.get_by_id(config.pools[kind][comp]["rxn"])
+    pooled = {m.id for m, c in rxn.metabolites.items() if c < 0}
+    members: dict[str, str] = {}
+    for chain in config.chains:
+        ids = [i for i in getattr(chain, kind) if i in model.metabolites
+               and model.metabolites.get_by_id(i).compartment == comp]
+        if ids:
+            members[chain.label] = min(ids, key=lambda i: i not in pooled)
+    if not pooled <= set(members.values()):
+        raise CompositionError(f"{sorted(pooled - set(members.values()))} in the pooling reaction "
+                               f"{rxn.id} are not {kind} metabolites of a chain in {comp!r}")
+    return members
 
 
 def chain_fractions(config: LipidConfig, condition: str) -> dict[str, float]:
@@ -54,7 +76,8 @@ def chain_balance(config: LipidConfig, condition: str) -> tuple[float, float]:
     """The chains (mmol/gDW) that the chain abundances supply and that the class abundances need.
 
     The classes with chains in the biomass need ``abundance / mean species molar mass`` species
-    per gDW, each with one chain per acyl position; the chain abundances (g/gDW) divided by the
+    per gDW, each with one chain per R group in the class formula (``positions`` also counts
+    unoccupied positions); the chain abundances (g/gDW) divided by the
     molar mass of the chain supply them. The two agree when both come from one lipidomics
     dataset; the SLIME model needs them to agree within a few tenths of a percent to grow.
     """
@@ -65,7 +88,8 @@ def chain_balance(config: LipidConfig, condition: str) -> tuple[float, float]:
     for cls in config.classes:
         values = config.class_abundance.get(cls.name, {})
         if cls.biomass_met and cls.positions > 0 and condition in values:
-            demand += values[condition] / (mean_species_mass(cls, fraction) / 1000) * cls.positions
+            chains = F.parse(cls.formula)["R"]
+            demand += values[condition] / (mean_species_mass(cls, fraction) / 1000) * chains
     return supply, demand
 
 
@@ -93,22 +117,18 @@ def set_lipid_composition(model: cobra.Model, config: LipidConfig,
     condition = condition or config.default_condition
     fraction = chain_fractions(config, condition)
 
-    label_of: dict[str, dict[str, str]] = {"acyl_coa": {}, "fatty_acid": {}}
-    for chain in config.chains:
-        for met_id in chain.acyl_coa:
-            label_of["acyl_coa"][met_id] = chain.label
-        for met_id in chain.fatty_acid:
-            label_of["fatty_acid"][met_id] = chain.label
     for kind, by_comp in config.pools.items():
-        for entry in by_comp.values():
+        for comp, entry in by_comp.items():
             rxn = model.reactions.get_by_id(entry["rxn"])
-            members = [m for m, c in rxn.metabolites.items() if c < 0]
-            share = {m: fraction[label_of[kind][m.id]] for m in members}
-            total = sum(share.values())
-            pooled = model.metabolites.get_by_id(entry["met"])
+            members = pool_members(model, config, kind, comp)
+            total = sum(fraction[label] for label in members)
+            if total == 0:
+                raise CompositionError(
+                    f"every chain of the pooling reaction {rxn.id} has the abundance 0 in {condition!r}")
             rxn.subtract_metabolites(dict(rxn.metabolites))
-            rxn.add_metabolites({m: -v / total for m, v in share.items()})
-            rxn.add_metabolites({pooled: 1.0})
+            rxn.add_metabolites({model.metabolites.get_by_id(met_id): -fraction[label] / total
+                                 for label, met_id in members.items()})
+            rxn.add_metabolites({model.metabolites.get_by_id(entry["met"]): 1.0})
 
     layer = config.slime_layer
     rxn = model.reactions.get_by_id(config.pooled_biomass_rxn)

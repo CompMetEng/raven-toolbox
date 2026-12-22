@@ -15,6 +15,7 @@ def _model():
             {"id": "R2", "equation": "a_c --> b_c", "gene_reaction_rule": "GB"},
             {"id": "R1", "equation": "b_c --> a_c", "gene_reaction_rule": "GA"},
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     return m
 

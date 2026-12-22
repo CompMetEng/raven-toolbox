@@ -70,7 +70,8 @@ def rename_model_genes(
         If ``from_col`` or ``to_col`` is not a column of ``gene_table``.
     """
     if isinstance(gene_table, (str, Path)):
-        gene_table = pd.read_csv(gene_table, sep="\t")
+        # As text: a numeric column with an empty cell would become 5723799.0.
+        gene_table = pd.read_csv(gene_table, sep="\t", dtype=str, keep_default_na=False)
 
     for col in (from_col, to_col):
         if col not in gene_table.columns:

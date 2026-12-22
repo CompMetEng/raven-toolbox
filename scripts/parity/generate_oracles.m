@@ -65,7 +65,8 @@ end
 function biomassOracles(fixtureDir, oracleDir)
 % Mass fractions of the lipid pseudoreaction of tests/data/parity/biomass_lipid.yml: the mass
 % from the formula (R groups count as zero), with given molar masses, with a given mass and
-% the offset of a strategy, and with the strategy 'grams', which ignores given masses.
+% the offset of a strategy, and with the strategy 'grams', where a given mass marks a
+% metabolite in mmol/gDW. The proton of the pseudoreaction does not count.
 model = readYAMLmodel(fullfile(fixtureDir, 'biomass_lipid.yml'));
 cases = struct('name', {'formula', 'given', 'given_minus_water', 'grams'}, ...
     'strategy', {'mw', 'mw', 'mw_minus_water', 'grams'}, ...

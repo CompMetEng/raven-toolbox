@@ -21,7 +21,8 @@ import numpy as np
 import pandas as pd
 from scipy.stats import norm
 
-_CLAMP = 15.0  # |Z| cap for p-values of exactly 0 or 1 (RAVEN's ±15)
+_CLAMP = 15.0  # -Z of a p-value of exactly 1 (RAVEN's -15)
+_MIN_P = float(np.finfo(float).tiny)  # a p-value of 0 is one too small to be stored (realmin in RAVEN)
 
 
 @dataclass
@@ -39,8 +40,7 @@ class ReporterResult:
 
 def _gene_z(pvalues: dict[str, float]) -> dict[str, float]:
     genes = list(pvalues)
-    z = -norm.ppf([pvalues[g] for g in genes])
-    z = np.where(np.isposinf(z), _CLAMP, z)
+    z = -norm.ppf(np.maximum([pvalues[g] for g in genes], _MIN_P))
     z = np.where(np.isneginf(z), -_CLAMP, z)
     return dict(zip(genes, z, strict=True))
 
@@ -98,7 +98,8 @@ def reporter_metabolites(
     ``gene_pvalues`` maps gene id to p-value. Genes not in the model and genes with a
     NaN (or ``None``) p-value are dropped. Any other p-value outside ``[0, 1]``,
     including ±inf and for genes that are not in the model, raises ``ValueError``
-    (RAVEN raises ``RAVEN:badInput``). If ``gene_fold_changes`` (gene id to log fold change)
+    (RAVEN raises ``RAVEN:badInput``). A p-value of 0 gets the Z-score of the smallest normal
+    double (2.2e-308), so it ranks highest. If ``gene_fold_changes`` (gene id to log fold change)
     has at least one non-zero value, two extra results are returned for the up- (fc ≥ 0)
     and down- (fc < 0) regulated gene subsets, in addition to ``"all"``; with all fold
     changes zero (or none given) only ``"all"`` is returned, as in RAVEN. A metabolite

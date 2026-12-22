@@ -23,6 +23,7 @@ import shutil
 import time
 import uuid
 import zipfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.request import urlopen
@@ -188,17 +189,36 @@ def _bundle_for(executable: str, registry: dict):
     return None, None
 
 
-def _maybe_autoload(registry: dict) -> None:
-    """Populate the default registry from ``$RAVEN_PYTHON_MANIFEST`` on first use, if set.
+def _default_registry() -> dict:
+    """The registry, with the manifest of ``$RAVEN_PYTHON_MANIFEST`` merged into it when that is set."""
+    from raven_toolbox import manifest  # here, because manifest imports this module
 
-    Only fires when the caller is using the default (still-empty) ``_REGISTRY`` and the
-    environment variable points at a manifest; a caller that passes its own ``registry``
-    is left untouched. The import is local to avoid a cycle with :mod:`raven_toolbox.manifest`.
+    manifest.autoload()
+    return _REGISTRY
+
+
+@contextlib.contextmanager
+def written_whole(target: Path) -> Iterator[Path]:
+    """A new path next to ``target`` that is renamed to ``target`` when the block ends without an error.
+
+    An interrupted run leaves no partial ``target``, and processes that write the same file at the same
+    time do not share the path.
     """
-    if registry is _REGISTRY and not registry and os.environ.get("RAVEN_PYTHON_MANIFEST"):
-        from raven_toolbox import manifest as _manifest
+    part = target.with_name(f"{target.name}.{os.getpid()}-{uuid.uuid4().hex[:8]}.part")
+    try:
+        yield part
+        os.replace(part, target)
+    finally:
+        part.unlink(missing_ok=True)
 
-        _manifest.load_into_registries()
+
+def download(url: str, target: Path, sha256: str, label: str) -> None:
+    """Download ``url`` to ``target`` and verify its SHA256. ``label`` names the file in the error."""
+    with written_whole(target) as part:
+        with urlopen(url, timeout=60) as resp, open(part, "wb") as out:  # noqa: S310 (registry URLs)
+            shutil.copyfileobj(resp, out)
+        if (digest := _sha256(part)) != sha256:
+            raise ValueError(f"SHA256 mismatch for {label}: expected {sha256}, got {digest}.")
 
 
 def _sha256(path: Path) -> str:
@@ -328,18 +348,7 @@ def _download_and_extract(entry: dict, dest_dir: Path, label: str, is_complete=N
     tmp.mkdir()
     try:
         archive = tmp / "_download.zip"
-        # Download into a sibling .part file and rename on success: an interrupted
-        # download leaves the partial behind .part, never as a half-complete .zip
-        # that a later run might mistake for a finished one. Mirrors data.py.
-        part = archive.with_suffix(archive.suffix + ".part")
-        with urlopen(entry["url"], timeout=60) as resp, open(part, "wb") as out:  # noqa: S310
-            shutil.copyfileobj(resp, out)
-        digest = _sha256(part)
-        if digest != entry["sha256"]:
-            raise ValueError(
-                f"SHA256 mismatch for {label}: expected {entry['sha256']}, got {digest}."
-            )
-        os.replace(part, archive)
+        download(entry["url"], archive, entry["sha256"], label)
         with zipfile.ZipFile(archive) as zf:
             _safe_extract_zip(zf, tmp)
         archive.unlink(missing_ok=True)
@@ -376,8 +385,7 @@ def ensure_bundle(bundle_name: str, *, registry: dict | None = None) -> Path:
     FileNotFoundError
         If the registry has no bundle of this name, or none for this platform.
     """
-    registry = _REGISTRY if registry is None else registry
-    _maybe_autoload(registry)
+    registry = _default_registry() if registry is None else registry
     bundle = registry.get(bundle_name)
     if bundle is None:
         raise FileNotFoundError(f"No bundle {bundle_name!r} in the registry.")
@@ -410,8 +418,7 @@ def ensure_binary(executable: str, *, registry: dict | None = None) -> Path:
     Pass ``registry`` to consult an alternate bundle registry in place of the
     built-in one (mainly for tests or a custom manifest).
     """
-    registry = _REGISTRY if registry is None else registry
-    _maybe_autoload(registry)
+    registry = _default_registry() if registry is None else registry
     bundle_name, bundle = _bundle_for(executable, registry)
     if bundle is None:
         raise FileNotFoundError(

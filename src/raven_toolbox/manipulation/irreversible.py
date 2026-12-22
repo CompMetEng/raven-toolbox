@@ -4,8 +4,10 @@ from __future__ import annotations
 import copy
 
 import cobra
+from cobra.util.solver import linear_reaction_coefficients
 
 from raven_toolbox.utils.gpr import set_gene_rule
+from raven_toolbox.utils.sort import negate_delta_g
 
 
 def convert_to_irreversible(
@@ -23,15 +25,12 @@ def convert_to_irreversible(
       negation of the original and its bounds are ``(0, -original_lb)``.
       It takes the name of the original (with " (reversible)" appended), the
       gene-protein rule, the subsystem, the annotations and the notes
-      of the original. RAVEN's ``convertToIrrev`` copies the same
-      per-reaction fields (``eccodes``, ``rxnMiriams``,
-      ``subSystems``, ``rxnNotes``, ...).
-    - If the objective coefficient of the original reaction is negative, it
-      is moved to the new reverse reaction (with the sign flipped to positive)
-      and set to 0 on the forward reaction, so that a reversible reaction
-      credited under the objective for reverse-direction flux keeps that credit after
-      splitting. A non-negative coefficient stays on the forward reaction, and the
-      objective coefficient of the reverse reaction is 0, as in RAVEN's ``convertToIrrev``.
+      of the original, with the sign of the ``deltaG`` note reversed.
+      RAVEN's ``convertToIrrev`` copies the same per-reaction fields
+      (``eccodes``, ``rxnMiriams``, ``subSystems``, ``rxnNotes``, ...).
+    - The forward reaction keeps the objective coefficient ``c`` of the original,
+      and the reverse reaction gets ``-c``, so that a flux distribution has the
+      same objective value before and after the split.
 
     Parameters
     ----------
@@ -48,12 +47,23 @@ def convert_to_irreversible(
     list of str
         Sorted IDs of newly added reverse reactions (the ones ending in
         ``_REV``). The forward reactions keep their original IDs.
+
+    Raises
+    ------
+    ValueError
+        If the model already has a reaction with the id of a new reverse reaction.
     """
     eligible = None if rxns is None else set(rxns)
+    taken = [r.id for r in model.reactions if r.lower_bound < 0 and f"{r.id}_REV" in model.reactions
+             and (eligible is None or r.id in eligible)]
+    if taken:
+        raise ValueError(
+            f"The model already has a reaction <id>_REV for the reversible reactions {taken}.")
 
     reverse_rxns_to_add: list[cobra.Reaction] = []
     forward_updates: list[cobra.Reaction] = []
-    negative_objective: list[tuple[cobra.Reaction, cobra.Reaction, float]] = []
+    reverse_objective: dict[cobra.Reaction, float] = {}
+    objective = linear_reaction_coefficients(model)
 
     for rxn in model.reactions:
         if rxn.lower_bound >= 0:
@@ -61,33 +71,30 @@ def convert_to_irreversible(
         if eligible is not None and rxn.id not in eligible:
             continue
 
-        original_lb = rxn.lower_bound
-
         rev_rxn = cobra.Reaction(
             id=f"{rxn.id}_REV",
             name=(f"{rxn.name} (reversible)" if rxn.name else f"{rxn.id}_REV"),
         )
-        rev_rxn.lower_bound = 0.0
-        rev_rxn.upper_bound = -original_lb
+        rev_rxn.bounds = (max(0.0, -rxn.upper_bound), -rxn.lower_bound)
         rev_rxn.add_metabolites({m: -c for m, c in rxn.metabolites.items()})
         set_gene_rule(rev_rxn, rxn.gpr)
         rev_rxn.subsystem = rxn.subsystem
         rev_rxn.annotation = copy.deepcopy(rxn.annotation)
         rev_rxn.notes = copy.deepcopy(rxn.notes)
+        negate_delta_g(rev_rxn)
 
         reverse_rxns_to_add.append(rev_rxn)
         forward_updates.append(rxn)
-        if rxn.objective_coefficient < 0:
-            negative_objective.append((rxn, rev_rxn, rxn.objective_coefficient))
+        if objective.get(rxn):
+            reverse_objective[rev_rxn] = -objective[rxn]
 
     for rxn in forward_updates:
-        rxn.lower_bound = 0.0
+        rxn.bounds = (0.0, max(0.0, rxn.upper_bound))
 
     if reverse_rxns_to_add:
         model.add_reactions(reverse_rxns_to_add)
 
-    for forward, reverse, coefficient in negative_objective:
-        forward.objective_coefficient = 0.0
-        reverse.objective_coefficient = -coefficient
+    for reverse, coefficient in reverse_objective.items():
+        reverse.objective_coefficient = coefficient
 
     return sorted(r.id for r in reverse_rxns_to_add)

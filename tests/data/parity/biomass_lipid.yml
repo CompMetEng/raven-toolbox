@@ -33,6 +33,7 @@
     - name: lipid pseudoreaction
     - metabolites: !!omap
       - erg_c: -0.05
+      - h_c: -0.01
       - lipid_c: 1.0
       - pc_c: -0.02
     - lower_bound: 0.0

@@ -106,10 +106,10 @@ def test_solver_tolerances_reach_gurobi_and_default_to_raven(monkeypatch):
     model.solver = "gurobi"
     scores = _scores(model)
 
-    run_ftinit(model, scores)
+    run_ftinit(model, scores, backend="gurobi")
     assert seen[-1] == (1e-9, 1e-9, 1e-9, 2)
 
-    res = run_ftinit(model, scores, feas_tol=1e-6, opt_tol=1e-7, int_feas_tol=1e-5, presolve=1)
+    res = run_ftinit(model, scores, backend="gurobi", feas_tol=1e-6, opt_tol=1e-7, int_feas_tol=1e-5, presolve=1)
     assert seen[-1] == (1e-6, 1e-7, 1e-5, 1)
     assert res.objective == pytest.approx(8.0, abs=1e-6)  # relaxed tolerances, same optimum
 
@@ -389,8 +389,7 @@ def test_result_reports_solver_status():
 def test_time_limit_fallback_warns(monkeypatch):
     """A step that ends at the time limit warns that its kept set is arbitrary.
 
-    RAVEN accepts such an incumbent and so do we, but accepting it *silently* is what
-    makes an unchanged rebuild look like a model change.
+    RAVEN raises an error for a gap that its schedule does not accept.
     """
     import importlib
 
@@ -636,6 +635,7 @@ def _big_m_model():
 def test_each_scored_reaction_class_uses_its_own_big_m(monkeypatch, cap, metabolomics, expected):
     """Direction and off constraints use RAVEN's per-reaction big-M, capped by big_m."""
     model = _big_m_model()
+    model.solver = "glpk"
     seen = {}
     cls = model.problem.Model
     orig = cls.optimize
@@ -707,3 +707,92 @@ def test_default_backend_is_highs_without_gurobi():
     assert res.status == "optimal"
     assert res.objective == pytest.approx(-1.0, abs=1e-6)
     assert len({"R1", "R2"} & set(res.kept_reactions)) == 1
+
+
+def _chain(bounds=(0.0, 10.0)):
+    """EX makes a, R1 converts it to b, SINK takes b."""
+    m = cobra.Model("chain")
+    a, b = (cobra.Metabolite(x, name=x, compartment="c") for x in "ab")
+    for rid, mets, lb, ub in (("EX", {a: 1}, 0.0, 10.0), ("R1", {a: -1, b: 1}, *bounds),
+                              ("SINK", {b: -1}, 0.0, 10.0)):
+        r = cobra.Reaction(rid, lower_bound=lb, upper_bound=ub)
+        r.add_metabolites(mets)
+        m.add_reactions([r])
+    return m
+
+
+@pytest.mark.parametrize("backend", ["glpk", "highs"])
+def test_unscored_producer_is_kept_but_not_turned_on(backend):
+    """on_reactions holds scored reactions; the next step forces them to carry flux."""
+    res = _run_ftinit(_chain(), {"SINK": 1.0}, metabolomics={"b": ["R1"]}, backend=backend)
+    assert res.on_reactions == {"SINK"}
+    assert "R1" in res.kept_reactions
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_score_that_is_no_number_raises(value):
+    with pytest.raises(ValueError, match="R1"):
+        run_ftinit(_chain(), {"R1": value, "SINK": 1.0})
+
+
+def test_essential_direction_against_the_bounds_raises():
+    """The flux of the reaction was pinned at 0 instead of forced."""
+    with pytest.raises(ValueError, match="R1 allow no reverse flux"):
+        run_ftinit(_chain(), {}, essential_rxns=["R1"], essential_directions={"R1": -1})
+    with pytest.raises(ValueError, match="R1 allow no forward flux"):
+        run_ftinit(_chain((-10.0, 0.0)), {}, essential_rxns=["R1"])
+
+
+class _Runs:
+    """Stands for run_ftinit in _solve_step: gives the listed outcomes in turn."""
+
+    def __init__(self, *outcomes):
+        self.outcomes, self.gaps = list(outcomes), []
+
+    def __call__(self, model, scores, *, mip_gap, **kwargs):
+        self.gaps.append(mip_gap)
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        status, objective, gap = outcome
+        return FtInitResult(model, [], [], {}, objective, achieved_gap=gap, status=status)
+
+
+def _step(monkeypatch, *outcomes):
+    import importlib
+
+    from raven_toolbox.init.steps import get_init_steps
+
+    module = importlib.import_module("raven_toolbox.init.ftinit")
+    runs = _Runs(*outcomes)
+    monkeypatch.setattr(module, "run_ftinit", runs)
+    final_step = get_init_steps("1+1")[-1]  # three runs: gaps 0.0004, 0.0004 and 0.003
+    result = module._solve_step(cobra.Model("m"), {}, final_step, essential=set(), directions={},
+                                ess_force={}, force_on=0.1, big_m=1000.0, mip_gap=None,
+                                mip_gap_abs=None, time_limit=None)
+    return result, runs
+
+
+def test_run_without_a_solution_is_followed_by_the_next_run(monkeypatch):
+    """The first run of the last step has 5 s, which a genome-scale MILP can need to find any
+    solution."""
+    from cobra.exceptions import OptimizationError
+
+    result, runs = _step(monkeypatch, OptimizationError("time"), ("optimal", 100.0, 0.0001))
+    assert result.objective == 100.0 and result.gap_met
+    assert runs.gaps == [0.0004, 0.0004]
+    result, _ = _step(monkeypatch, ("time_limit", 1000.0, 0.5), OptimizationError("time"),
+                      OptimizationError("time"))
+    assert result.status == "time_limit" and not result.gap_met
+    with pytest.raises(OptimizationError, match="third"):
+        _step(monkeypatch, *(OptimizationError(x) for x in ("first", "second", "third")))
+
+
+def test_schedule_ends_at_an_accepted_gap(monkeypatch):
+    result, runs = _step(monkeypatch, ("time_limit", 1000.0, 0.009))  # 10/1000 is accepted
+    assert result.gap_met and len(runs.gaps) == 1
+    # GLPK reports no gap; its optimal solution is proven and is not solved for again.
+    result, runs = _step(monkeypatch, ("optimal", 1000.0, None))
+    assert result.gap_met and len(runs.gaps) == 1
+    result, runs = _step(monkeypatch, *[("time_limit", 1000.0, 0.5)] * 3)
+    assert not result.gap_met and len(runs.gaps) == 3

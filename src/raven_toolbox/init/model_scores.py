@@ -17,14 +17,11 @@ from dataclasses import dataclass, field
 import cobra
 import numpy as np
 
-from raven_toolbox.init.hpa import HPAData, HPARnaData, check_levels, level_score_table
+from raven_toolbox.init.hpa import HPA_LEVEL_SCORES, HPAData, HPARnaData, hpa_gene_scores
 from raven_toolbox.init.score import gene_scores_from_expression, score_reactions_from_genes
 
-#: RAVEN's ``hpaLevelScores`` (compared case-insensitively).
-RAVEN_HPA_LEVEL_SCORES: dict[str, float] = {
-    "High": 20.0, "Medium": 15.0, "Low": 10.0, "None": -8.0,
-    "Strong": 20.0, "Moderate": 15.0, "Weak": 10.0, "Negative": -8.0, "Not detected": -8.0,
-}
+#: RAVEN's ``hpaLevelScores``, the same table as :data:`~raven_toolbox.init.hpa.HPA_LEVEL_SCORES`.
+RAVEN_HPA_LEVEL_SCORES = HPA_LEVEL_SCORES
 
 
 @dataclass
@@ -64,15 +61,20 @@ def _array_gene_scores(
     if celltype:
         cols &= _match(data.celltypes, celltype)
     threshold = data.threshold
-    if threshold is not None and np.ndim(threshold) == 0:
-        threshold = np.full(len(data.genes), np.asarray(threshold, dtype=float))
+    if threshold is not None:
+        threshold = np.asarray(threshold, dtype=float).ravel()
+        if threshold.size == 1:
+            threshold = np.full(len(data.genes), threshold[0])
+        if threshold.size != len(data.genes):
+            raise ValueError("the threshold of transcr must be a single value or have one value per gene "
+                             f"({len(data.genes)}); it has {threshold.size}")
     keep = np.array([g in model_genes for g in data.genes], dtype=bool)
     keep &= ~np.all(np.isnan(levels[:, cols]), axis=1) if cols.any() else False
     zeroed = np.where(np.isnan(levels), 0.0, levels)
     n_measured = (~np.isnan(levels)).sum(axis=1)
     n_selected = (~np.isnan(levels[:, cols])).sum(axis=1)
     with np.errstate(divide="ignore", invalid="ignore"):
-        average = (zeroed.sum(axis=1) / n_measured) if threshold is None else np.asarray(threshold, float)
+        average = (zeroed.sum(axis=1) / n_measured) if threshold is None else threshold
         if multiple_cell_scoring == "max":
             current = zeroed[:, cols].max(axis=1) if cols.any() else np.zeros(len(data.genes))
         else:
@@ -81,22 +83,6 @@ def _array_gene_scores(
     average_d = {g: float(a) for g, a, k in zip(data.genes, average, keep, strict=False) if k}
     return gene_scores_from_expression(
         {g: v for g, v in current_d.items() if not math.isnan(v)}, average_d)
-
-
-def _hpa_gene_scores(
-    hpa: HPAData, model_genes: set[str], tissue: str, celltype: str | None,
-    multiple_cell_scoring: str, level_scores: Mapping[str, float],
-) -> dict[str, float]:
-    df = hpa.df
-    sel = df["tissue"].str.upper() == tissue.upper()
-    if celltype:
-        sel &= df["celltype"].str.upper() == celltype.upper()
-    sub = df.loc[sel & df["gene_id"].isin(model_genes)]
-    table = level_score_table(level_scores)
-    check_levels(df, table)
-    scored = sub.assign(score=[table[str(lv).upper()] for lv in sub["level"]])
-    agg = {"max": "max", "average": "mean"}[multiple_cell_scoring]
-    return scored.groupby("gene_id")["score"].agg(agg).to_dict()
 
 
 def score_for_init(
@@ -119,8 +105,9 @@ def score_for_init(
     expression score of the same gene; ``"reaction"`` scores a reaction from HPA alone if any of
     its genes has an HPA score and from expression otherwise. Genes without data are absent
     from the gene scores. Raises ``ValueError`` for missing data, unknown option values, a
-    tissue or cell type found in neither dataset, or expression with fewer than two tissues
-    and no threshold.
+    tissue found in neither dataset, a cell type found in neither dataset for that tissue,
+    expression with fewer than two samples (tissues or cell types) and no threshold, or a
+    threshold that has neither one value nor one value per gene.
 
     Parameters
     ----------
@@ -153,7 +140,7 @@ def score_for_init(
         ``"average"`` the mean. Any other value raises ``ValueError``.
     hpa_level_scores : Mapping[str, float] or None
         Keyword-only. Score of each HPA level name, compared case-insensitively. ``None`` and
-        an empty mapping use :data:`RAVEN_HPA_LEVEL_SCORES`.
+        an empty mapping use :data:`~raven_toolbox.init.hpa.HPA_LEVEL_SCORES`.
     data_precedence : str
         Keyword-only; default ``"gene"``. ``"gene"`` lets an HPA gene score replace an
         expression score of the same gene. ``"reaction"`` scores a reaction from HPA alone if
@@ -168,26 +155,29 @@ def score_for_init(
         raise ValueError('data_precedence must be "gene" or "reaction"')
     if isinstance(transcr, HPARnaData):
         transcr = TranscrData.from_rna(transcr)
-    if transcr is not None and len(set(transcr.tissues)) < 2 and transcr.threshold is None:
+    if transcr is not None and len(transcr.tissues) < 2 and transcr.threshold is None:
         raise ValueError("transcr must contain measurements for at least two celltypes/tissues "
                          "since the score is calculated based on the expression level compared "
                          "to the overall average")
-    tissues = {t.upper() for t in (hpa.df["tissue"] if hpa is not None else [])}
-    tissues |= {t.upper() for t in (transcr.tissues if transcr is not None else [])}
-    if tissue.upper() not in tissues:
+    in_hpa = _match(hpa.df["tissue"], tissue) if hpa is not None else np.zeros(0, dtype=bool)
+    in_transcr = _match(transcr.tissues, tissue) if transcr is not None else np.zeros(0, dtype=bool)
+    if not in_hpa.any() and not in_transcr.any():
         raise ValueError("The tissue name does not match")
     if celltype:
-        types = {c.upper() for c in (hpa.df["celltype"] if hpa is not None else [])}
-        types |= {c.upper() for c in (transcr.celltypes if transcr is not None else [])}
-        if celltype.upper() not in types:
-            raise ValueError("The cell type name does not match")
+        if hpa is not None:
+            in_hpa &= _match(hpa.df["celltype"], celltype)
+        if transcr is not None:
+            in_transcr &= _match(transcr.celltypes, celltype)
+        if not in_hpa.any() and not in_transcr.any():
+            raise ValueError(f"The cell type {celltype!r} does not exist for the tissue {tissue!r}")
 
     genes = {g.id for g in model.genes}
     array = (_array_gene_scores(transcr, genes, tissue, celltype, multiple_cell_scoring)
              if transcr is not None else {})
-    protein = (_hpa_gene_scores(hpa, genes, tissue, celltype, multiple_cell_scoring,
-                                hpa_level_scores or RAVEN_HPA_LEVEL_SCORES)
-               if hpa is not None else {})
+    protein = {} if hpa is None else {
+        gene: score for gene, score in hpa_gene_scores(
+            hpa, tissue, celltype, level_scores=hpa_level_scores,
+            multiple_celltype=multiple_cell_scoring).items() if gene in genes}
     gene_scores = {**array, **protein}
     kw = {"isozyme_scoring": isozyme_scoring, "complex_scoring": complex_scoring}
     if data_precedence == "gene":

@@ -59,16 +59,12 @@ def test_empty_protein_id_row_skipped(faa_file, tmp_path):
     assert ">NP_222.1 protein two" in content  # row with empty protein id had no effect
 
 
-def test_empty_header_col_value_still_renames_to_empty_string(faa_file, tmp_path):
-    """processProteinFastaFile.m only checks GenBank_protein for emptiness,
-    not header_col -- a row with a valid accession but an empty target
-    value still renames that sequence's header, to an empty string."""
-    table = pd.DataFrame({
-        "GenBank_protein": ["NP_111.1"],
-        "locus_tag": [""],
-    })
+@pytest.mark.parametrize("value", ["", " ", None])
+def test_header_is_kept_when_the_target_value_is_empty(faa_file, tmp_path, value):
+    """A sequence without a header cannot be told apart in a homology search."""
+    table = pd.DataFrame({"GenBank_protein": ["NP_111.1"], "locus_tag": [value]})
     out = process_protein_fasta_file(faa_file, table, "locus_tag", output_dir=tmp_path)
-    assert out.read_text().startswith(">\nMAAAAAAAAA\n")
+    assert out.read_text().startswith(">NP_111.1 protein one\nMAAAAAAAAA\n")
 
 
 def test_sequence_wrapped_at_80_columns(faa_file, gene_table, tmp_path):
@@ -80,3 +76,19 @@ def test_sequence_wrapped_at_80_columns(faa_file, gene_table, tmp_path):
     assert lines[1] == "A" * 80
     assert lines[2] == "A" * 80
     assert lines[3] == "A" * 40
+
+
+def test_numeric_headers_in_a_file_with_an_empty_cell_keep_their_text(faa_file, tmp_path):
+    path = tmp_path / "genes.tsv"
+    path.write_text("GenBank_protein\tentrez\nNP_111.1\t5723799\nNP_222.1\t\n")
+    out = process_protein_fasta_file(faa_file, path, "entrez", output_dir=tmp_path)
+    assert out.read_text().splitlines()[0] == ">5723799"
+
+
+def test_a_protein_of_several_genes_is_written_once_per_header(faa_file, tmp_path):
+    table = pd.DataFrame({"GenBank_protein": ["NP_111.1", "NP_111.1", "NP_111.1"],
+                          "locus_tag": ["LT1", "LT9", "LT1"]})
+    out = process_protein_fasta_file(faa_file, table, "locus_tag", output_dir=tmp_path)
+    headers = [line[1:] for line in out.read_text().splitlines() if line.startswith(">")]
+    assert headers == ["LT1", "LT9", "NP_222.1 protein two", "NP_999.9 unmatched"]
+    assert out.read_text().count("MAAAAAAAAA") == 2

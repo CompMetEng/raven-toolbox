@@ -17,7 +17,7 @@ Reconstruction, Analysis and Visualisation of Metabolic Networks in Python: the 
 - Reconstruction from KEGG and from protein homology (BLAST or DIAMOND).
 - Context-specific models from omics data with ftINIT, with task-aware gap-filling, the linear-merge MILP reduction and scoring with metabolomics.
 - Validation with metabolic tasks (`check_tasks`, `find_task_essential_reactions`).
-- Gap-filling: connectivity gap-filling against template models, and LP, SWIFTCORE, MILP and topological strategies.
+- Gap-filling: connectivity gap-filling against template models, and LP, MILP and topological strategies.
 - Omics integration with Human Protein Atlas data (proteomics and RNA-seq).
 - Prediction of sub-cellular localisation by MILP, with a partial-update mode and exchangeable evidence sources (DeepLoc 2, MULocDeep, COMPARTMENTS, UniProt).
 - Comparison of several models, reporter metabolites, FSEOF, and flux sampling (ACHR, CHRR and the random-objective vertex method).
@@ -55,7 +55,7 @@ cd raven-toolbox
 pip install -e ".[dev]"
 ```
 
-Genome-scale ftINIT problems need Gurobi ([ftINIT on different solvers](https://raven-docs.readthedocs.io/en/latest/parameter-tuning/studies/init-solver-benchmark.html)), and every other model is solved with the open-source HiGHS. raven_toolbox makes Gurobi the default solver of cobra when it works and HiGHS when it does not. [Installation](https://raven-docs.readthedocs.io/en/latest/installation/python.html) describes the solver configuration.
+Genome-scale ftINIT problems need Gurobi ([ftINIT on different solvers](https://raven-docs.readthedocs.io/en/latest/parameter-tuning/studies/init-solver-benchmark.html)), and every other model is solved with the open-source HiGHS. raven_toolbox makes Gurobi the default solver of cobra when its licence allows genome-scale models and HiGHS otherwise; the licence that `pip install gurobipy` includes is limited to 2000 variables. [Installation](https://raven-docs.readthedocs.io/en/latest/installation/python.html) describes the solver configuration.
 
 ### External command-line tools
 

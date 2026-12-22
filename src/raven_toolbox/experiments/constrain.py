@@ -32,8 +32,8 @@ def apply_flux_data_constraints(
     """Constrain the growth rate and exchange fluxes of a model to one measured condition.
 
     Sets the bounds of the biomass reaction to the measured growth rate and the bounds of each
-    exchange reaction measured in the condition to the measured flux; unmeasured exchanges (NaN) are
-    left unchanged. The model is changed in place.
+    exchange reaction measured in the condition to the measured flux. The bounds of a reaction that
+    was not measured (NaN) are left unchanged, also those of the biomass reaction. The model is changed in place.
 
     ``loose_strict_flux`` sets how tightly an exchange is constrained. For a measured uptake of -10
     and secretion of 5:
@@ -143,45 +143,29 @@ def apply_flux_data_constraints(
 
     if c_source:
         try:
-            c_source_rxn = model.reactions.get_by_id(c_source)
-            c_source_rxn.lower_bound = 0.0
-            c_source_rxn.upper_bound = 0.0
+            model.reactions.get_by_id(c_source).bounds = (0.0, 0.0)
         except KeyError:
             pass  # c_source not in model; silent
 
     bio_rxn = model.reactions.get_by_id(bio_rxn_id)
     gr = float(flux_data.gr_rate[cond_idx])
-    if max_min_growth == "max":
-        bio_rxn.lower_bound = 0.0
-        bio_rxn.upper_bound = gr
+    if np.isnan(gr):
+        pass
+    elif max_min_growth == "max":
+        bio_rxn.bounds = (0.0, gr)
     else:
-        bio_rxn.lower_bound = gr
-        bio_rxn.upper_bound = 1000.0
+        bio_rxn.bounds = (gr, 1000.0)
 
     for rxn_id, flux in zip(flux_data.exch_rxn_ids, fluxes, strict=True):
         if np.isnan(flux):
             continue
         rxn = model.reactions.get_by_id(rxn_id)
 
-        if abs(flux) == 1000.0:
-            if flux == -1000.0:
-                rxn.lower_bound = -1000.0
-                rxn.upper_bound = 0.0
-            else:
-                rxn.lower_bound = 0.0
-                rxn.upper_bound = 1000.0
-            continue
-
-        if loose_strict_flux == "loose":
-            if flux < 0:
-                rxn.lower_bound = float(flux)
-                rxn.upper_bound = 0.0
-            else:
-                rxn.lower_bound = 0.0
-                rxn.upper_bound = float(flux)
+        # A flux of -1000 or 1000 is an unlimited uptake or secretion, also with a percentage.
+        if loose_strict_flux == "loose" or abs(flux) == 1000.0:
+            rxn.bounds = (min(float(flux), 0.0), max(float(flux), 0.0))
         else:
             pct = float(loose_strict_flux)
             lo = flux * (1 - pct / 200.0)
             hi = flux * (1 + pct / 200.0)
-            rxn.lower_bound = float(min(lo, hi))
-            rxn.upper_bound = float(max(lo, hi))
+            rxn.bounds = (float(min(lo, hi)), float(max(lo, hi)))

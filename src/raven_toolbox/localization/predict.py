@@ -1,19 +1,20 @@
 """Sub-cellular localisation by MILP.
 
 Assigns reactions to compartments by maximising per-gene localisation evidence minus
-inter-compartment transport cost. Behaviour:
+inter-compartment transport cost. A metabolite that the placement uses in several compartments needs
+a transport between ``default_compartment`` and each of the others. Behaviour:
 
 * The caller passes the set of reactions to (re-)place (``reactions_to_relocate``);
   all other reactions are pinned. Boundary reactions and existing inter-compartment
   transports are always pinned, also when listed.
 * Incomplete models are accepted: no reaction is removed because a metabolite is not
   produced. Reactions whose genes all lack a score are reported in ``unplaced_reactions``.
-* The MILP is solved with the solver of the model (Gurobi, HiGHS or GLPK).
+* The MILP is solved with Gurobi for a model on the gurobi interface and with HiGHS for every other
+  model (:func:`raven_toolbox.utils.milp.solve_milp`).
 * ``apply=False`` returns a :class:`LocalizationProposal` (a diff) and leaves the model unchanged.
-* Multi-compartment placement is the default. A gene can be assigned to several compartments:
-  its highest-scoring compartment is free, and every additional compartment costs
-  ``multi_compartment_penalty``. Secondary compartments have lower predictor
-  scores and are picked only when their score exceeds the explicit penalty.
+* Multi-compartment placement is the default. A gene is assigned to every compartment that has one of
+  its reactions, also a reaction that stays where it is. One compartment is free, and every
+  additional compartment costs ``multi_compartment_penalty``.
   A high ``multi_compartment_penalty`` gives mono-localised genes.
 
 Limitations:
@@ -25,15 +26,32 @@ Limitations:
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field, replace
 
 import cobra
 import pandas as pd
-from optlang.interface import Variable  # untyped (resolves to Any); used for container hints
 from optlang.symbolics import Real, add, mul
 
+from raven_toolbox.localization.assign import (
+    _add_transport,
+    _base_met,
+    _move_reaction,
+    _rxn_compartment,
+    _Species,
+)
 from raven_toolbox.localization.scores import LocalizationScores
+from raven_toolbox.utils.milp import (
+    RAVEN_MILP_SETTINGS,
+    backend_interface,
+    default_backend,
+    solve_milp,
+)
+
+# Weight in the MILP of keeping every reaction in its compartment, divided over the reactions. It
+# decides between placements whose scores differ by less than this and is not part of the reported
+# objective.
+_STAY_WEIGHT = 1e-3
 
 
 @dataclass
@@ -62,15 +80,11 @@ class LocalizationResult:
 
 # --------------------------------------------------------------------- helpers
 
-def _reaction_compartment(rxn: cobra.Reaction) -> str | None:
-    """Single compartment id if all metabolites share one, else ``None`` (transport)."""
-    comps = {m.compartment for m in rxn.metabolites if m.compartment}
-    return next(iter(comps)) if len(comps) == 1 else None
-
-
-def _reaction_genes(rxn: cobra.Reaction) -> list[str]:
-    """Genes on the reaction's GPR (flat list, without the AND or OR structure)."""
-    return [g.id for g in rxn.genes]
+def _proposal(moved=(), transports=(), **fields) -> LocalizationProposal:
+    return LocalizationProposal(
+        moved=pd.DataFrame(moved, columns=["rxn_id", "from_compartment", "to_compartment"]),
+        added_transports=pd.DataFrame(transports, columns=["met_id", "compartment"]),
+        **{"gene_compartments": {}, **fields})
 
 
 # --------------------------------------------------------------------- the MILP
@@ -81,6 +95,7 @@ def predict_localization(
     reactions_to_relocate: Iterable[str],
     *,
     default_compartment: str = "c",
+    base_metabolite: Callable[[cobra.Metabolite], str] | None = None,
     transport_cost: float | Mapping[str, float] = 0.5,
     multi_compartment_penalty: float = 0.5,
     apply: bool = True,
@@ -118,12 +133,19 @@ def predict_localization(
     default_compartment : str
         Hub compartment of the added transports (default ``"c"``). Each transport connects the
         metabolite in this compartment to the metabolite in the target compartment.
+    base_metabolite : callable or None
+        Maps a metabolite to the key that its copies in all compartments share. The default
+        (``None``) is that of :func:`~raven_toolbox.localization.assign_compartments`, based on the
+        ids. A model with a different id per compartment, for example yeast-GEM, needs
+        ``lambda m: m.name``. Raises :class:`ValueError` when two metabolites in one compartment have
+        the same key.
     transport_cost : float or mapping of str to float
-        A scalar (same cost per added transport) or a mapping ``{metabolite_id_base: cost}``
-        (default ``0.5``). The base id has the compartment suffix removed, for example ``"glc__D"``
-        matches ``"glc__D_c"`` and ``"glc__D_e"``; a full metabolite id is also looked up. A
-        metabolite missing from the mapping costs ``0.5``. Negative costs favour adding the
-        transport.
+        A scalar (same cost per added transport) or a mapping ``{key: cost}`` (default ``0.5``) by
+        the key of ``base_metabolite``, for example ``"glc__D"`` for ``"glc__D_c"`` and
+        ``"glc__D_e"``; a full metabolite id is also looked up. A metabolite missing from the mapping
+        costs ``0.5``. Negative costs favour adding the transport. A metabolite that is used in a
+        compartment and elsewhere before the placement costs nothing there: the model has its
+        transport, or none was given to it.
     multi_compartment_penalty : float
         Cost (default ``0.5``) of each additional compartment of a gene (see above). A value of
         ``0`` applies no penalty.
@@ -132,23 +154,32 @@ def predict_localization(
         :class:`LocalizationResult`. If False, return the :class:`LocalizationProposal` and leave
         the model unchanged.
     mip_gap : float or None
-        Relative MIP gap at which the solver stops (default ``None``, the solver default). It is set
-        through the Gurobi parameter ``MIPGap`` and ignored by other solvers.
+        Relative MIP gap at which the solver stops (default ``None``, the gap of
+        :data:`~raven_toolbox.utils.milp.RAVEN_MILP_SETTINGS`, 1e-12).
     time_limit : float or None
-        Maximum solve time of the MILP in seconds, truncated to an integer (``None`` = no limit).
-        With no limit, a model with more than about 5,000 gene-associated reactions, or with
-        ambiguous scores, can make the solve run for a long time; ``time_limit=900`` stops it after
-        15 min with the incumbent solution. MATLAB RAVEN's ``predictLocalization`` has a default
-        ``maxTime`` of 15 min (900 s), but it solves this problem with simulated annealing, so its
-        ``maxTime`` is not a solver cutoff with an optimality guarantee.
+        Maximum solve time of the MILP in seconds (``None`` = no limit). With no limit, a model with
+        more than about 5,000 gene-associated reactions, or with ambiguous scores, can make the solve
+        run for a long time; ``time_limit=900`` stops it after 15 min with the best solution found.
+        Raises :class:`RuntimeError` when none was found. MATLAB RAVEN's ``predictLocalization`` has a
+        default ``maxTime`` of 15 min (900 s), but it solves this problem with simulated annealing,
+        so its ``maxTime`` is not a solver cutoff with an optimality guarantee.
     """
+    base = base_metabolite if base_metabolite is not None else _base_met
+    species = _Species(model, base)
+
+    def result(proposal: LocalizationProposal) -> LocalizationResult | LocalizationProposal:
+        if not apply:
+            return proposal
+        placed, transports = apply_localization(
+            model, proposal, default_compartment=default_compartment, base_metabolite=base)
+        return LocalizationResult(model=placed, proposal=proposal, added_transports=transports)
+
     # ---- 1. Scope: which reactions move, which are pinned. -----------------
-    to_relocate = set(reactions_to_relocate)
-    # Boundaries / transports always pin (even if listed).
-    to_relocate -= {r.id for r in model.reactions
-                    if r.boundary or _reaction_compartment(r) is None}
-    if not to_relocate:
-        return _empty_result(model, apply)
+    current = {r.id: _rxn_compartment(r) for r in model.reactions}
+    moving = [model.reactions.get_by_id(rid) for rid in sorted(set(reactions_to_relocate))]
+    moving = [r for r in moving if not r.boundary and current[r.id] is not None]
+    if not moving:
+        return result(_proposal())
 
     # ---- 2. Compartments universe (model + scores). ------------------------
     compartments = sorted(set(model.compartments) | set(scores.compartments))
@@ -156,172 +187,131 @@ def predict_localization(
         raise ValueError(f"default_compartment={default_compartment!r} not in known "
                          f"compartments {compartments}")
 
-    # ---- 3. Gather genes for the relocate-set, build score lookup. ---------
-    # Genes only mentioned by pinned reactions don't enter the MILP.
-    moving = [model.reactions.get_by_id(rid) for rid in sorted(to_relocate)]
-    genes_in_scope: set[str] = set()
-    unplaced: list[str] = []
-    for r in moving:
-        gs = _reaction_genes(r)
-        scored = [g for g in gs if g in scores.df.index]
-        if not gs:
-            # GPR-less reaction: place it freely (no gene coupling). Allowed.
-            continue
-        if not scored:
-            # All genes absent from predictor → no signal; report and skip.
-            unplaced.append(r.id)
-            continue
-        genes_in_scope.update(scored)
-    # Remove reactions we can't score from the placement set.
-    placeable = [r for r in moving if r.id not in set(unplaced)]
+    # ---- 3. Genes with scores; a reaction whose genes all lack a score is not placed. ---
+    table = scores.df.reindex(columns=compartments).fillna(0.0)
+    genes_of = {r.id: sorted(g.id for g in r.genes if g.id in table.index) for r in moving}
+    unplaced = [r.id for r in moving if r.genes and not genes_of[r.id]]
+    placeable = [r for r in moving if r.id not in unplaced]
     if not placeable:
-        # Everything in the relocate set lacks scored genes — return a proposal with
-        # only the unplaced list.
-        prop = LocalizationProposal(
-            moved=pd.DataFrame(columns=["rxn_id", "from_compartment", "to_compartment"]),
-            added_transports=pd.DataFrame(columns=["met_id", "compartment"]),
-            gene_compartments={}, unplaced_reactions=unplaced, objective=0.0)
-        return prop if not apply else LocalizationResult(model.copy(), prop)
+        return result(_proposal(unplaced_reactions=unplaced))
+    genes = sorted({g for r in placeable for g in genes_of[r.id]})
+    score = table.loc[genes].to_dict("index")
 
-    # ---- 4. Per-metabolite transport cost. ---------------------------------
-    def _met_cost(m_id: str) -> float:
-        if not isinstance(transport_cost, (int, float)):
-            base = m_id.rsplit("_", 1)[0]
-            return float(transport_cost.get(base, transport_cost.get(m_id, 0.5)))
-        return float(transport_cost)
+    # ---- 4. Where each species is used. ------------------------------------
+    placeable_ids = {r.id for r in placeable}
+    keys_of = {r.id: sorted({base(m) for m in r.metabolites}) for r in placeable}
+    keys = sorted({k for ks in keys_of.values() for k in ks})
+    used_now: dict[str, set[str]] = {k: set() for k in keys}
+    used_by_pinned: dict[str, set[str]] = {k: set() for k in keys}
+    for r in model.reactions:
+        here = current[r.id]
+        if here is None:
+            continue
+        for key in {base(m) for m in r.metabolites} & used_now.keys():
+            used_now[key].add(here)
+            if r.id not in placeable_ids:
+                used_by_pinned[key].add(here)
 
     # ---- 5. Build the MILP. ------------------------------------------------
-    model.solver  # noqa: B018 — ensure the solver is initialised so model.problem works
-    prob = model.problem
+    prob = backend_interface(default_backend(model.solver))
     opt = prob.Model()
 
-    # x[r, c] = 1 iff reaction r placed in c (only for r ∈ placeable)
-    x: dict[tuple[str, str], Variable] = {
-        (r.id, c): prob.Variable(f"x_{r.id}_{c}", type="binary")
-        for r in placeable for c in compartments
-    }
-    # y[g, c] = 1 iff gene g assigned to c
-    y: dict[tuple[str, str], Variable] = {
-        (g, c): prob.Variable(f"y_{g}_{c}", type="binary")
-        for g in genes_in_scope for c in compartments
-    }
-    # t[m_id, c] = 1 iff metabolite m (with id including its current compartment suffix)
-    # needs a transport to compartment c (c ≠ default). One per (base met, c).
-    met_keys: set[tuple[str, str]] = set()
-    for r in placeable:
-        for m in r.metabolites:
-            for c in compartments:
-                if c != default_compartment:
-                    met_keys.add((m.id, c))
-    t: dict[tuple[str, str], Variable] = {
-        k: prob.Variable(f"t_{k[0]}_{k[1]}", type="binary") for k in met_keys
-    }
+    def binary(name: str):
+        return prob.Variable(name, type="binary")
+
+    # x[r, c] = 1 iff reaction r is placed in c; y[g, c] = 1 iff gene g is assigned to c.
+    x = {(r.id, c): binary(f"x_{r.id}_{c}") for r in placeable for c in compartments}
+    y = {(g, c): binary(f"y_{g}_{c}") for g in genes for c in compartments}
+    # t[k, c] = 1 iff species k is transported between the default compartment and c. The model has
+    # that transport, or does without it, when k is in both before the placement.
+    t = {(k, c): binary(f"t_{n}_{c}") for n, k in enumerate(keys) for c in compartments
+         if c != default_compartment and not {c, default_compartment} <= used_now[k]}
+    # alone[k, c] = 1 only if k is in c and in no other compartment, so that it needs no transport.
+    alone = {(k, c): binary(f"alone_{n}_{c}") for n, k in enumerate(keys) for c in compartments
+             if (k, c) in t and not (c in used_now[k] and len(used_now[k]) > 1)}
 
     cons: list = []
-    # 5a. Each placeable reaction goes to exactly one compartment.
-    for r in placeable:
-        cons.append(prob.Constraint(add([mul([Real(1.0), x[r.id, c]]) for c in compartments]),
-                                     lb=1.0, ub=1.0, name=f"place_{r.id}"))
-    # 5b. Gene-reaction coupling: if r placed in c, every scored gene of r must be in c.
-    for r in placeable:
-        for g in _reaction_genes(r):
-            if g not in genes_in_scope:
-                continue
-            for c in compartments:
-                # x[r,c] − y[g,c] ≤ 0
-                cons.append(prob.Constraint(x[r.id, c] - y[g, c], ub=0.0,
-                                             name=f"gene_{r.id}_{g}_{c}"))
-    # 5c. Gene assignment: each gene in scope lands in ≥1 compartment. Multi is allowed;
-    # the multi_compartment_penalty in the objective keeps extras from coming for free.
-    for g in genes_in_scope:
-        s = add([mul([Real(1.0), y[g, c]]) for c in compartments])
-        cons.append(prob.Constraint(s, lb=1.0, name=f"gene_one_{g}"))
-    # 5d. Transport requirement: t[m,c] ≥ x[r,c] whenever r touches m and c ≠ default.
-    for r in placeable:
-        for m in r.metabolites:
-            for c in compartments:
-                if c == default_compartment:
-                    continue
-                # x[r,c] − t[m,c] ≤ 0
-                cons.append(prob.Constraint(x[r.id, c] - t[m.id, c], ub=0.0,
-                                             name=f"trans_{r.id}_{m.id}_{c}"))
 
-    opt.add(list(x.values()) + list(y.values()) + list(t.values()) + cons)
+    def constrain(expression, **bounds) -> None:
+        cons.append(prob.Constraint(expression, **bounds))
 
-    # 5e. Objective.
-    obj_terms = []
-    # + per-gene per-compartment localisation score (rows missing → 0)
-    score_lookup = scores.df  # gene_id × compartment → float
-    for g in genes_in_scope:
+    for r in placeable:
+        constrain(add([x[r.id, c] for c in compartments]), lb=1.0, ub=1.0)  # one compartment
+        for g in genes_of[r.id]:  # every scored gene of r is in the compartment of r
+            for c in compartments:
+                constrain(x[r.id, c] - y[g, c], ub=0.0)
+    pinned_in = {(g.id, current[r.id]) for r in model.reactions if r.id not in placeable_ids
+                 for g in r.genes}
+    reactions_of: dict[str, list[str]] = {g: [] for g in genes}
+    for rid, gs in genes_of.items():
+        for g in gs:
+            reactions_of[g].append(rid)
+    for g in genes:  # a gene is where its reactions are, including those that stay where they are
         for c in compartments:
-            if c not in score_lookup.columns:
-                continue
-            val = score_lookup.at[g, c]
-            s = 0.0 if pd.isna(val) else float(val)
-            if s:
-                obj_terms.append(mul([Real(s), y[g, c]]))
-    # − transport cost per added transport
-    for (m_id, _c), tvar in t.items():
-        cost = _met_cost(m_id)
-        if cost:
-            obj_terms.append(mul([Real(-cost), tvar]))
-    # − multi-compartment penalty per *extra* compartment (the primary is free).
-    # Per gene: penalty * (Σ_c y[g,c] - 1) = penalty * Σ_c y[g,c] - penalty (constant). The
-    # constant doesn't affect optimisation but is added back to the reported objective so
-    # the value matches the "primary free" intent the user reads off the proposal.
-    constant_offset = 0.0
-    if multi_compartment_penalty:
-        for yvar in y.values():
-            obj_terms.append(mul([Real(-multi_compartment_penalty), yvar]))
-        constant_offset = multi_compartment_penalty * len(genes_in_scope)
+            if (g, c) in pinned_in:
+                y[g, c].lb = 1
+            else:
+                constrain(y[g, c] - add([x[rid, c] for rid in reactions_of[g]]), ub=0.0)
+    users: dict[str, list[str]] = {k: [] for k in keys}
+    for r in placeable:
+        for key in keys_of[r.id]:
+            users[key].append(r.id)
+    for (key, c), tvar in t.items():
+        if (key, c) not in alone:  # in c and in another compartment that is not the default one
+            new = [x[rid, h] for rid in users[key] for h in compartments if h not in used_now[key]]
+            for xvar in new:
+                constrain(xvar - tvar, ub=0.0)
+            constrain(tvar - add(new), ub=0.0)
+            continue
+        single = alone[key, c]
+        if used_by_pinned[key] - {c}:
+            single.ub = 0
+        if c in used_by_pinned[key]:
+            constrain(single + tvar, lb=1.0, ub=1.0)
+        else:  # no transport to a compartment without the species, whatever its cost
+            constrain(single + tvar, ub=1.0)
+            constrain(tvar - add([x[rid, c] for rid in users[key]]), ub=0.0)
+        for rid in users[key]:
+            constrain(x[rid, c] - single - tvar, ub=0.0)
+            constrain(single - x[rid, c], ub=0.0)
 
-    opt.objective = prob.Objective(add(obj_terms) if obj_terms else Real(0.0), direction="max")
-    if time_limit is not None:
-        opt.configuration.timeout = int(time_limit)
+    # ---- 6. Objective: scores - transport costs - penalty per extra compartment. ---
+    def cost(key: str) -> float:
+        if not isinstance(transport_cost, Mapping):
+            return float(transport_cost)
+        ids = [m.id for c in compartments if (m := species.find(key, c)) is not None]
+        return float(next((transport_cost[k] for k in (key, *ids) if k in transport_cost), 0.5))
+
+    weights = {var: score[g][c] - multi_compartment_penalty for (g, c), var in y.items()}
+    costs = {key: cost(key) for key, _c in t}
+    weights.update({var: -costs[key] for (key, _c), var in t.items()})
+    stay = {x[r.id, current[r.id]]: _STAY_WEIGHT / len(placeable) for r in placeable}
+    opt.add([*x.values(), *y.values(), *alone.values(), *t.values(), *cons])
+    terms = [mul([Real(w), var]) for var, w in {**weights, **stay}.items() if w]
+    opt.objective = prob.Objective(add(terms), direction="max")
+
+    # The absolute gap is below the weight of one reaction, so that ties are decided.
+    settings = replace(RAVEN_MILP_SETTINGS, time_limit=time_limit,
+                       mip_gap_abs=0.1 * _STAY_WEIGHT / len(placeable))
     if mip_gap is not None:
-        try:  # Gurobi-specific
-            opt.problem.Params.MIPGap = mip_gap
-        except Exception:  # noqa: BLE001
-            pass
+        settings = replace(settings, mip_gap=mip_gap)
+    solution = solve_milp(opt, settings)
+    if not solution.has_solution:
+        raise RuntimeError(f"localisation MILP did not solve (status: {solution.status}).")
 
-    opt.optimize()
-    if opt.status not in ("optimal", "feasible", "suboptimal", "time_limit"):
-        raise RuntimeError(f"localisation MILP did not solve (status: {opt.status}).")
+    # ---- 7. Read the solution into a proposal. -----------------------------
+    def on(var) -> bool:
+        return solution.values[var.name] >= 0.5
 
-    # ---- 6. Read the solution into a proposal. -----------------------------
-    moved_rows: list[dict] = []
-    for r in placeable:
-        chosen = None
-        for c in compartments:
-            if (x[r.id, c].primal or 0.0) >= 0.5:
-                chosen = c
-                break
-        from_c = _reaction_compartment(r)
-        if chosen and chosen != from_c:
-            moved_rows.append({"rxn_id": r.id, "from_compartment": from_c,
-                                "to_compartment": chosen})
-    moved = pd.DataFrame(moved_rows, columns=["rxn_id", "from_compartment", "to_compartment"])
-
-    transp_rows: list[dict] = []
-    for (m_id, c), tvar in t.items():
-        if (tvar.primal or 0.0) >= 0.5:
-            transp_rows.append({"met_id": m_id, "compartment": c})
-    added_transports = pd.DataFrame(transp_rows, columns=["met_id", "compartment"])
-
-    gene_comps: dict[str, list[str]] = {}
-    for g in genes_in_scope:
-        in_c = [c for c in compartments if (y[g, c].primal or 0.0) >= 0.5]
-        gene_comps[g] = in_c
-
-    proposal = LocalizationProposal(
-        moved=moved, added_transports=added_transports, gene_compartments=gene_comps,
+    placed_in = {rid: c for (rid, c), var in x.items() if on(var)}
+    return result(_proposal(
+        moved=[(rid, current[rid], c) for rid, c in placed_in.items() if c != current[rid]],
+        transports=[(m.id, c) for (k, c), var in t.items() if on(var)
+                    and (m := species.find(k, default_compartment) or species.any_copy(k))],
+        gene_compartments={g: [c for c in compartments if on(y[g, c])] for g in genes},
         unplaced_reactions=unplaced,
-        objective=float((opt.objective.value or 0.0) + constant_offset))
-
-    if not apply:
-        return proposal
-    new_model, transports = apply_localization(model, proposal, default_compartment=default_compartment)
-    return LocalizationResult(model=new_model, proposal=proposal, added_transports=transports)
+        objective=float(sum(w for var, w in weights.items() if on(var))  # the primary is free
+                        + multi_compartment_penalty * len(genes))))
 
 
 # --------------------------------------------------------------------- apply
@@ -331,13 +321,14 @@ def apply_localization(
     proposal: LocalizationProposal,
     *,
     default_compartment: str = "c",
+    base_metabolite: Callable[[cobra.Metabolite], str] | None = None,
 ) -> tuple[cobra.Model, list[cobra.Reaction]]:
     """Apply a :class:`LocalizationProposal` to ``model``: move reactions, add the
     inter-compartment transports of the proposal, and return ``(model_copy, added)``.
 
     The returned model is a deep copy of the input (the original is unchanged). Moved
-    reactions get their metabolites' compartment suffix swapped (for example ``A_c → A_m``);
-    new compartment-specific metabolite copies are added as needed. Each added
+    reactions get the metabolites of the same species in the target compartment (for example
+    ``A_c → A_m``), which are added when the model has none. Each added
     transport is a passive diffusion ``M[default] ⇌ M[c]`` (RAVEN convention),
     named ``tr_<met>_<c>``.
 
@@ -349,73 +340,19 @@ def apply_localization(
         The reactions to move and the transports to add.
     default_compartment : str
         Compartment from which each added transport starts (default ``"c"``).
+    base_metabolite : callable or None
+        The same as in :func:`predict_localization`.
     """
     out = model.copy()
+    base = base_metabolite if base_metabolite is not None else _base_met
+    species = _Species(out, base)
+    for row in proposal.moved.itertuples():
+        _move_reaction(out.reactions.get_by_id(row.rxn_id), row.to_compartment, species)
     added: list[cobra.Reaction] = []
-
-    # 1. Move each reaction by remapping its metabolites to the target compartment.
-    for _, row in proposal.moved.iterrows():
-        rxn = out.reactions.get_by_id(row["rxn_id"])
-        target = row["to_compartment"]
-        new_stoich: dict[cobra.Metabolite, float] = {}
-        old = list(rxn.metabolites.items())
-        # Clear current stoichiometry first so cobra updates the constraints cleanly.
-        rxn.subtract_metabolites(dict(old))
-        for m, coeff in old:
-            m_new = _met_in_compartment(out, m, target)
-            new_stoich[m_new] = coeff
-        rxn.add_metabolites(new_stoich)
-
-    # 2. Add transports between default and each requested compartment.
-    for _, row in proposal.added_transports.iterrows():
-        m_id, c = row["met_id"], row["compartment"]
-        if m_id not in out.metabolites:
-            continue
-        m_src = out.metabolites.get_by_id(m_id)
-        if m_src.compartment == c:
-            continue  # already there; no transport needed
-        m_default = _met_in_compartment(out, m_src, default_compartment)
-        m_dest = _met_in_compartment(out, m_src, c)
-        if m_default.id == m_dest.id:
-            continue
-        tr_id = f"tr_{_base_met_id(m_src)}_{c}"
-        if tr_id in out.reactions:
-            continue
-        tr = cobra.Reaction(tr_id, lower_bound=-1000, upper_bound=1000)
-        tr.add_metabolites({m_default: -1.0, m_dest: 1.0})
-        tr.notes["localization"] = "added by predict_localization"
-        out.add_reactions([tr])
-        added.append(out.reactions.get_by_id(tr_id))
-
+    for row in proposal.added_transports.itertuples():
+        key = base(model.metabolites.get_by_id(row.met_id))
+        tr = _add_transport(key, row.compartment, default_compartment, species)
+        if tr is not None:
+            tr.notes["localization"] = "added by predict_localization"
+            added.append(tr)
     return out, added
-
-
-def _base_met_id(m: cobra.Metabolite) -> str:
-    """Remove the trailing ``_<compartment>`` suffix (or return the id unchanged)."""
-    if m.compartment and m.id.endswith(f"_{m.compartment}"):
-        return m.id[: -(len(m.compartment) + 1)]
-    return m.id
-
-
-def _met_in_compartment(model: cobra.Model, source: cobra.Metabolite,
-                        compartment: str) -> cobra.Metabolite:
-    """Return the copy of ``source`` in ``compartment``, created if absent."""
-    if source.compartment == compartment:
-        return source
-    base = _base_met_id(source)
-    new_id = f"{base}_{compartment}"
-    if new_id in model.metabolites:
-        return model.metabolites.get_by_id(new_id)
-    new_met = cobra.Metabolite(new_id, name=source.name, compartment=compartment,
-                               formula=source.formula, charge=source.charge)
-    new_met.notes = dict(source.notes or {})
-    model.add_metabolites([new_met])
-    return new_met
-
-
-def _empty_result(model: cobra.Model, apply_flag: bool):
-    proposal = LocalizationProposal(
-        moved=pd.DataFrame(columns=["rxn_id", "from_compartment", "to_compartment"]),
-        added_transports=pd.DataFrame(columns=["met_id", "compartment"]),
-        gene_compartments={}, unplaced_reactions=[], objective=0.0)
-    return proposal if not apply_flag else LocalizationResult(model.copy(), proposal)

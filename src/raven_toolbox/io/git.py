@@ -29,6 +29,7 @@ from raven_toolbox.io.excel import _equation, export_to_excel
 from raven_toolbox.io.mat import write_matlab_model
 from raven_toolbox.io.metadata import get_model_metadata, set_model_metadata
 from raven_toolbox.io.yaml import write_yaml_model
+from raven_toolbox.utils.solver import maximized_coefficients
 from raven_toolbox.utils.sort import sort_identifiers
 
 _ALL_FORMATS = ("yml", "xml", "mat", "xlsx", "txt")
@@ -303,13 +304,14 @@ def _write_txt(model: cobra.Model, path: Path) -> None:
     Bounds and objective coefficients are written with the digits needed to read them back
     unchanged, and no field is padded.
     """
+    objective = maximized_coefficients(model)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("Rxn id\tFormula\tGene-reaction association\tLB\tUB\tObjective\n")
         for r in model.reactions:
             fh.write(
                 f"{r.id}\t{_equation(r).strip()}\t{r.gene_reaction_rule}\t"
                 f"{_shortest(r.lower_bound)}\t{_shortest(r.upper_bound)}\t"
-                f"{_shortest(r.objective_coefficient)}\n"
+                f"{_shortest(objective.get(r.id, 0.0))}\n"
             )
 
 
@@ -379,7 +381,7 @@ def export_for_git(
     formats: Iterable[str] = _ALL_FORMATS,
     main_branch_flag: bool = False,
     sub_dirs: bool = True,
-    varname: str | None = None,
+    varname: str = "model",
     version: str | None = None,
     date: str | datetime.date | None = None,
     model_version_in_dependencies: bool = False,
@@ -408,10 +410,10 @@ def export_for_git(
     sub_dirs : bool
         A ``bool``. If True (default), write ``model/<fmt>/<prefix>.<fmt>`` (standard-GEM
         layout); otherwise all files go directly in ``path``.
-    varname : str or None
-        Variable name for the MATLAB (``.mat``) struct. ``None`` (default) lets
-        cobra use its own default (the model id); set it when a repository pins a
-        specific name (for example Human-GEM's ``humanGEM``).
+    varname : str
+        Variable name of the struct in the MATLAB (``.mat``) file (default ``"model"``, as
+        RAVEN's ``exportForGit``); set it when a repository pins a specific name (for
+        example Human-GEM's ``humanGEM``).
     version : str or None
         Version stamped into the exported copy's metadata (see
         :func:`raven_toolbox.io.set_model_metadata`); the model passed in is not changed.

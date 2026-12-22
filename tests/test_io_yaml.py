@@ -578,3 +578,17 @@ def test_read_yaml_model_hands_a_rule_parse_gr_rule_refuses_to_cobra(tmp_path):
     expected.gene_reaction_rule = "G1 G2 or G3"
     back = read_yaml_model(tmp_path / "m.yml")
     assert back.reactions.R1.gene_reaction_rule == expected.gene_reaction_rule
+
+
+def test_bounds_beyond_the_cobra_defaults_round_trip(tmp_path):
+    """Both bounds above 1000 or below -1000, in a model with wide bounds."""
+    m = cobra.Model("t")
+    a = cobra.Metabolite("a_c", name="a", compartment="c")
+    bounds = {"R1": (2000, 2000), "R2": (1500, 1e6), "R3": (-1e6, -1500), "R4": (-5, -5)}
+    m.add_reactions([cobra.Reaction(rxn_id) for rxn_id in bounds])
+    for rxn_id, pair in bounds.items():
+        m.reactions.get_by_id(rxn_id).add_metabolites({a: -1})
+        m.reactions.get_by_id(rxn_id).bounds = pair
+    write_yaml_model(m, tmp_path / "m.yml")
+    back = read_yaml_model(tmp_path / "m.yml")
+    assert {r.id: r.bounds for r in back.reactions} == bounds

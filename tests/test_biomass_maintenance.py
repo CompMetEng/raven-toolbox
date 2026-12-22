@@ -308,3 +308,35 @@ def test_fit_maintenance_discounts_rows_and_sets_up_conditions():
     )
     assert fit.gam == 40.0
     assert len(calls) == 24 * 9  # nine GAM values
+
+
+def test_study_weights_take_an_iterator():
+    assert study_weights(s for s in ["a", "a", "b"]) == pytest.approx([2**-0.5, 2**-0.5, 1.0])
+
+
+def test_min_uptake_does_not_depend_on_the_objective_direction():
+    """Two routes to biomass, the second needs twice the glucose."""
+    m = cobra.Model("t")
+    glc, bio = cobra.Metabolite("glc_e", compartment="e"), cobra.Metabolite("bio_c", compartment="c")
+    stoich = {"EX_glc": {glc: -1}, "g1": {glc: -10, bio: 1}, "g2": {glc: -20, bio: 1}, "growth": {bio: -1}}
+    m.add_reactions([cobra.Reaction(r) for r in stoich])
+    for rxn_id, mets in stoich.items():
+        m.reactions.get_by_id(rxn_id).add_metabolites(mets)
+    m.objective = "growth"
+    config = MaintenanceConfig("growth", "NGAM", "growth", "EX_glc", ())
+    for direction in ("max", "min"):
+        m.objective_direction = direction
+        assert min_uptake(m, 1.0, config) == pytest.approx(10.0)
+        assert m.objective_direction == direction
+
+
+def test_set_gam_warns_about_cofactors_that_the_biomass_reaction_lacks():
+    """A phosphate that stays at the old GAM leaves the biomass reaction unbalanced."""
+    with pytest.warns(UserWarning, match="Phosphate"):
+        set_gam(_toy(), 45.0, biomass_rxn="BIO", cofactor_met_names=("ATP", "Phosphate"))
+
+
+def test_set_gam_accepts_one_name():
+    model = _toy()
+    set_gam(model, 45.0, biomass_rxn="BIO", cofactor_met_names="ATP")
+    assert get_gam(model, biomass_rxn="BIO") == 45.0

@@ -50,6 +50,9 @@ _STATUS_NAMES = {
     "kObjectiveTarget": interface.SUBOPTIMAL,
 }
 
+_IMPRECISE = "imprecise"  # an optimum that violates the bounds by more than the tolerance
+_NO_VERDICT = frozenset({interface.ITERATION_LIMIT, interface.UNDEFINED, _IMPRECISE})
+
 
 def _status_of(model_status) -> str:
     for name, status in _STATUS_NAMES.items():
@@ -78,6 +81,21 @@ if hasattr(os, "register_at_fork"):
 
 _CHOOSE_SIMPLEX = 0  # values of the HiGHS option simplex_strategy
 _PRIMAL_SIMPLEX = 4
+_NO_LIMIT = highspy.kHighsIInf
+
+
+def _iteration_limit(rows: int, continued: bool) -> int:
+    """Iterations after which the simplex method of a linear program is stopped.
+
+    A solve that continues from a basis is then started again from scratch, and one from scratch is
+    given to the interior-point method. In the search for reactions without loops in Human-GEM, 2 of
+    9287 solves from scratch reach that limit; the others take at most 2.2 iterations per row.
+
+    Of the flux variability analysis of the reversible reactions, 1 of 3274 continued solves of
+    yeast-GEM and 57 of 11054 of Human-GEM take more iterations than the model has rows. Some of
+    those on Human-GEM do not end within 200000 iterations; from scratch each takes less than 2 seconds.
+    """
+    return max(1000, rows) * (1 if continued else 10)
 
 
 class Problem:
@@ -101,8 +119,11 @@ class Problem:
         self._status = None
         self._solution = None
         self._objective_value = None
-        self._structure_changed = True
+        self._matrix = None  # row indices, column indices and values of the coefficients
+        self._primal_lost = True  # whether the basis can have lost primal and dual feasibility
+        self._dual_lost = True
         self.presolve_auto = True  # presolve only a solve that starts from scratch
+        self.options: set[str] = set()  # names of the options set with set_option
         self.highs.changeObjectiveSense(highspy.ObjSense.kMaximize)
 
     # solution handling --------------------------------------------------------------------------
@@ -113,6 +134,7 @@ class Problem:
             highspy.Highs.resetGlobalScheduler(True)
         if self.highs.setOptionValue(name, value) != highspy.HighsStatus.kOk:
             raise ValueError(f"HiGHS does not accept {name} = {value}")
+        self.options.add(name)
 
     def forget_solves(self):
         """Move the problem to a new HiGHS object, so that the next solve starts from scratch.
@@ -133,13 +155,65 @@ class Problem:
 
     def _invalidate(self):
         """Forget the solution after a change other than the cost vector."""
-        self._structure_changed = True
+        self._primal_lost = True
         self._reset_solution()
 
     def _reset_solution(self):
         self._status = None
         self._solution = None
         self._objective_value = None
+
+    def _run(self):
+        """Run HiGHS and return the status.
+
+        An optimum that exceeds the feasibility tolerance in the units of the model is
+        ``_IMPRECISE``. HiGHS applies the tolerance to the scaled problem: in yeast-GEM, whose cells
+        need heme at 1e-6 mmol/gDW, the deletion of a heme gene left the growth unchanged with a
+        violation of 8e-8. The basis can also become inaccurate over a series of solves: in a flux
+        variability analysis of iJO1366, HiGHS reported no violation where the values of the
+        variables violated the constraints by 3e-3.
+        """
+        h = self.highs
+        if h.run() == highspy.HighsStatus.kError and h.getOptionValue("threads")[1]:
+            # HiGHS refuses a thread count that differs from that of the scheduler, which all
+            # models share
+            highspy.Highs.resetGlobalScheduler(True)
+            h.run()
+        status = _status_of(h.getModelStatus())
+        if status == interface.OPTIMAL and not self._integer:
+            tolerance = h.getOptionValue("primal_feasibility_tolerance")[1]
+            if h.getInfo().max_primal_infeasibility > tolerance or self._residual() > tolerance:
+                return _IMPRECISE
+        return status
+
+    def _residual(self) -> float:
+        """Largest difference between a row value of HiGHS and the coefficients times the variables.
+
+        A relative rounding error of 1e-12 is not counted.
+        """
+        if not self._con_names or not self._var_names:
+            return 0.0
+        if self._matrix is None:
+            matrix = self.highs.getLp().a_matrix_
+            starts, inner = np.array(matrix.start_), np.array(matrix.index_, dtype=np.intp)
+            outer = np.repeat(np.arange(len(starts) - 1), np.diff(starts))
+            by_row = matrix.format_ == highspy.MatrixFormat.kRowwise
+            self._matrix = (outer, inner, np.array(matrix.value_)) if by_row else (inner, outer, np.array(matrix.value_))
+        rows, columns, values = self._matrix
+        solution = self.highs.getSolution()
+        terms = values * np.array(solution.col_value)[columns]
+        n = len(self._con_names)
+        difference = np.abs(np.bincount(rows, terms, n) - np.array(solution.row_value))
+        return float((difference - 1e-12 * np.bincount(rows, np.abs(terms), n)).max())
+
+    def _run_from_scratch(self, presolve):
+        """Run HiGHS without a basis and with a value for its option ``presolve``."""
+        h = self.highs
+        h.clearSolver()
+        h.setOptionValue("simplex_iteration_limit", _iteration_limit(h.getNumRow(), False))
+        h.setOptionValue("simplex_strategy", _CHOOSE_SIMPLEX)
+        h.setOptionValue("presolve", presolve)
+        return self._run()
 
     def optimize(self):
         h = self.highs
@@ -148,30 +222,60 @@ class Problem:
         # simplex continues from it (flux variability analysis); the dual simplex declared many of
         # those solves infeasible and was several times slower (yeast-GEM). Any other change, and
         # the first solve, leave the choice to HiGHS, which is faster from scratch (Human-GEM).
-        only_cost_changed = not self._structure_changed and h.getBasis().valid
+        only_cost_changed = not self._primal_lost and h.getBasis().valid
+        if self._primal_lost and self._dual_lost and not self._integer:
+            # HiGHS 1.16.1 can crash when it continues from a basis that is neither primal nor dual
+            # feasible (loop removal in Human-GEM). After an optimum and a change of the bounds alone,
+            # as in a deletion, continuing is about 25 times faster than starting from scratch.
+            h.clearSolver()
+        continued = h.getBasis().valid
         h.setOptionValue("simplex_strategy", _PRIMAL_SIMPLEX if only_cost_changed else _CHOOSE_SIMPLEX)
+        h.setOptionValue("simplex_iteration_limit",
+                         _NO_LIMIT if self._integer else _iteration_limit(h.getNumRow(), continued))
         if self.presolve_auto:
             # a presolved solve discards the basis, so it only pays when there is none to continue from
             h.setOptionValue("presolve", "off" if only_cost_changed else "choose")
-        h.run()
-        self._structure_changed = False
-        status = _status_of(h.getModelStatus())
-        if only_cost_changed and status in (interface.UNDEFINED, interface.INFEASIBLE) and not self._integer:
-            # a warm start that ends without a verdict or as infeasible gets one solve from scratch
-            h.clearSolver()
-            h.setOptionValue("simplex_strategy", _CHOOSE_SIMPLEX)
-            h.setOptionValue("presolve", "choose")
-            h.run()
-            status = _status_of(h.getModelStatus())
-        if status in (interface.INFEASIBLE, interface.UNDEFINED) and not self._integer:
+        status = self._run()
+        # Solve again from scratch, and then without presolve: on an enzyme-constrained model
+        # (ecYeastGEM), a presolved solve can end without a verdict where one without presolve does not.
+        # A model that sets presolve starts with that setting.
+        setting = h.getOptionValue("presolve")[1]
+        presolves = ["choose", "off"] if self.presolve_auto else [setting, "choose" if setting == "off" else "off"]
+        imprecise = [] if continued or status != _IMPRECISE else presolves[:1]
+        # the primal simplex can also end as infeasible
+        failed = _NO_VERDICT | {interface.INFEASIBLE} if only_cost_changed else _NO_VERDICT
+        for presolve in presolves if continued else presolves[1:]:
+            if status not in failed or self._integer:
+                break
+            status = self._run_from_scratch(presolve)
+            if status == _IMPRECISE:
+                imprecise.append(presolve)
+            failed = _NO_VERDICT
+        second_opinion = not self._integer and status in (
+            interface.INFEASIBLE, interface.UNDEFINED, interface.ITERATION_LIMIT)
+        if second_opinion:
             # a second opinion from the interior-point method, which does not depend on the basis
+            simplex, solver = status, h.getOptionValue("solver")[1]
             h.setOptionValue("solver", "ipm")
             try:
-                h.run()
-                status = _status_of(h.getModelStatus())
+                status = self._run()
             finally:
-                h.setOptionValue("solver", "choose")
+                h.setOptionValue("solver", solver)
+            if status in (interface.UNDEFINED, interface.ITERATION_LIMIT):
+                if simplex == interface.INFEASIBLE:
+                    status = simplex
+                elif imprecise:
+                    status = self._run_from_scratch(imprecise[0])
+        if not self.presolve_auto:
+            h.setOptionValue("presolve", setting)
+        if status == _IMPRECISE:
+            status = interface.OPTIMAL  # no solve gave a more precise one
         self._status = status
+        # An unbounded problem leaves a primal feasible basis, an infeasible one a dual feasible basis.
+        # HiGHS 1.16.1 can crash when the simplex method continues from the basis that the
+        # interior-point method leaves (loop removal in Human-GEM), so that one is not used.
+        self._primal_lost = second_opinion or status not in (interface.OPTIMAL, interface.UNBOUNDED)
+        self._dual_lost = second_opinion or status not in (interface.OPTIMAL, interface.INFEASIBLE)
         n_col, n_row = h.getNumCol(), h.getNumRow()
         nan_cols, nan_rows = np.full(n_col, np.nan), np.full(n_row, np.nan)
         if n_col == 0 and n_row == 0:
@@ -179,7 +283,7 @@ class Problem:
             self._objective_value = self._offset if status == interface.OPTIMAL else float("nan")
             return status
         feasible = status == interface.OPTIMAL or (
-            h.getInfo().primal_solution_status == highspy.kSolutionStatusFeasible
+            status != interface.INFEASIBLE and h.getInfo().primal_solution_status == highspy.kSolutionStatusFeasible
         )
         if not feasible:
             # cobra reads the values of every solve, also one without an optimum
@@ -250,6 +354,7 @@ class Problem:
             self._var_index[variable.name] = start + i
             if variable.type != "continuous":
                 self._set_integrality(variable.name, True)
+        self._matrix = None
         self._invalidate()
 
     def remove_variables(self, names):
@@ -264,6 +369,7 @@ class Problem:
             self._objective.pop(name, None)
             self._integer.discard(name)
         self._reindex(self._var_names, self._var_index, indices[0])
+        self._matrix = None
         self._invalidate()
 
     def set_variable_bounds(self, name, lb, ub):
@@ -314,7 +420,22 @@ class Problem:
         for i, constraint in enumerate(constraints):
             self._con_names.append(constraint.name)
             self._con_index[constraint.name] = start + i
+        self._matrix = None
         self._invalidate()
+
+    def rows(self):
+        """The coefficients as ``{constraint name: {variable name: coefficient}}``."""
+        rows: dict[str, dict[str, float]] = {name: {} for name in self._con_names}
+        matrix = self.highs.getLp().a_matrix_
+        starts, indices, values = matrix.start_, matrix.index_, matrix.value_
+        by_row = matrix.format_ == highspy.MatrixFormat.kRowwise
+        outer, inner = (self._con_names, self._var_names) if by_row else (self._var_names, self._con_names)
+        for i, name in enumerate(outer):
+            for k in range(starts[i], starts[i + 1]):
+                other = inner[indices[k]]
+                constraint, variable = (name, other) if by_row else (other, name)
+                rows[constraint][variable] = values[k]
+        return rows
 
     def remove_constraints(self, names):
         indices = sorted(self._con_index[name] for name in names)
@@ -326,6 +447,7 @@ class Problem:
         for name in removed:
             del self._con_index[name]
         self._reindex(self._con_names, self._con_index, indices[0])
+        self._matrix = None
         self._invalidate()
 
     def set_constraint_bounds(self, name, lb, ub):
@@ -336,6 +458,8 @@ class Problem:
         row = self._con_index[name]
         for variable, coefficient in coefficients.items():
             self.highs.changeCoeff(row, self._var_index[variable], float(coefficient))
+        self._dual_lost = True
+        self._matrix = None
         self._invalidate()
 
     def change_constraint_name(self, old, new):
@@ -363,6 +487,7 @@ class Problem:
             h.changeColsCost(len(idx), idx, np.array(list(self._objective.values())))
         self.set_offset(offset)
         self.set_direction(direction)
+        self._dual_lost = True
         self._reset_solution()
 
     def update_objective(self, coefficients):
@@ -378,6 +503,7 @@ class Problem:
                 self._objective[name] = float(value)
             else:
                 self._objective.pop(name, None)
+        self._dual_lost = True
         self._reset_solution()
 
     def set_offset(self, offset):
@@ -391,6 +517,7 @@ class Problem:
         self._direction = direction
         sense = highspy.ObjSense.kMaximize if direction == "max" else highspy.ObjSense.kMinimize
         self.highs.changeObjectiveSense(sense)
+        self._dual_lost = True
         self._reset_solution()
 
 
@@ -505,12 +632,18 @@ class Constraint(interface.Constraint):
             self.problem.problem.change_constraint_name(old, value)
         super(Constraint, Constraint).name.fset(self, value)
 
+    def _change_expression(self, coefficients):
+        # Rewriting the expression of water or protons, with thousands of terms, for each changed
+        # reaction is slow, so the changes are kept until the expression is read.
+        self.__dict__.setdefault("_changes", {}).update(coefficients)
+
     def _get_expression(self):
-        # Removing a variable drops it from many long constraint expressions (water, protons); the
-        # substitution is kept back until the expression is read, which a removal loop never does.
-        removed = self.__dict__.pop("_removed_variables", None)
-        if removed:
-            self._expression = self._expression.xreplace(removed)
+        changes = self.__dict__.pop("_changes", None)
+        if changes:
+            current = _linear_coefficients(self._expression)
+            current.update(changes)
+            # optlang cannot clone an expression with the terms 0 that zero coefficients would leave.
+            self._expression = _sum(v * k for k, v in current.items() if v)
         return self._expression
 
     def coefficient_dict(self, names=True):
@@ -523,11 +656,10 @@ class Constraint(interface.Constraint):
         if self.problem is None:
             raise Exception("Can't change coefficients if constraint is not associated with a model.")
         self.problem.update()
-        current = self.coefficient_dict(names=False)
-        current.update(coefficients)
-        self._expression = _sum(v * k for k, v in current.items())
-        for variable in coefficients:
-            self.problem._variables_to_constraints_mapping.setdefault(variable.name, set()).add(self.name)
+        self._change_expression(coefficients)
+        for variable, value in coefficients.items():
+            linked = self.problem._variables_to_constraints_mapping.setdefault(variable.name, set())
+            (linked.add if value else linked.discard)(self.name)
         self.problem.problem.set_coefficients(self.name, {k.name: v for k, v in coefficients.items()})
 
     def get_linear_coefficients(self, variables):
@@ -687,6 +819,49 @@ class Model(interface.Model):
     def _initialize_configuration(self):
         self.configuration = Configuration(problem=self)
 
+    # copying ----------------------------------------------------------------------------------------
+
+    def __getstate__(self):
+        """The model as names, numbers and the configuration, for ``copy`` and ``pickle``.
+
+        The state of optlang has every expression as text and leaves out the configuration, and with
+        it the tolerances.
+        """
+        self.update()
+        config = self.configuration
+        return {
+            "name": self.name,
+            "variables": [(v.name, v.lb, v.ub, v.type) for v in self._variables],
+            "constraints": [(c.name, c.lb, c.ub) for c in self._constraints],
+            "coefficients": self.problem.rows(),
+            "objective": (self.objective.name, self.problem._objective, self.problem._offset, self.objective.direction),
+            "configuration": {"verbosity": config.verbosity, "timeout": config.timeout, "presolve": config.presolve,
+                              "tolerances": config.tolerances.to_dict()},
+            "options": {name: self.problem.highs.getOptionValue(name)[1] for name in self.problem.options},
+        }
+
+    def __setstate__(self, state):
+        self.__init__(name=state["name"])
+        self.add([Variable(name, lb=lb, ub=ub, type=type_) for name, lb, ub, type_ in state["variables"]])
+        self.update()
+        constraints = [Constraint(symbolics.Zero, name=name, lb=lb, ub=ub, sloppy=True)
+                       for name, lb, ub in state["constraints"]]
+        rows = [state["coefficients"].get(constraint.name, {}) for constraint in constraints]
+        for constraint, row in zip(constraints, rows, strict=True):
+            self._constraints.append(constraint)
+            constraint._problem = self
+            constraint._change_expression({self._variables[name]: value for name, value in row.items()})
+            for name in row:
+                self._variables_to_constraints_mapping[name].add(constraint.name)
+        self.problem.add_rows(constraints, rows)
+        name, coefficients, offset, direction = state["objective"]
+        self.objective = Objective(symbolics.Zero, name=name, direction=direction, sloppy=True)
+        self.problem.update_objective(coefficients)
+        self.problem.set_offset(offset)
+        self.configuration = Configuration(problem=self, **state["configuration"])
+        for name, value in state["options"].items():
+            self.problem.set_option(name, value)
+
     # variables --------------------------------------------------------------------------------------
 
     def _apply_variable_bounds(self, variable):
@@ -708,10 +883,9 @@ class Model(interface.Model):
             affected.update(self._variables_to_constraints_mapping.pop(variable.name, ()))
             variable.problem = None
             del self._variables[variable.name]
-        replacements = {variable: 0 for variable in variables}
+        removed = dict.fromkeys(variables, 0)
         for name in affected:
-            constraint = self._constraints[name]
-            constraint.__dict__.setdefault("_removed_variables", {}).update(replacements)
+            self._constraints[name]._change_expression(removed)
         # the objective rebuilds its expression from the problem when it is read
         self.problem.remove_variables(names)
 
@@ -743,16 +917,23 @@ class Model(interface.Model):
     def objective(self, value):
         super(Model, Model).objective.fset(self, value)
         value.problem = None
-        if value is None:
-            self.problem.set_objective({}, 0, "max")
-        else:
-            offset, coefficients, quadratic = parse_optimization_expression(value)
-            if quadratic:
-                raise ValueError("The HiGHS interface only supports linear objectives.")
-            self.problem.set_objective({v.name: c for v, c in coefficients.items()}, offset, value.direction)
+        offset, coefficients, quadratic = parse_optimization_expression(value)
+        if quadratic:
+            raise ValueError("The HiGHS interface only supports linear objectives.")
+        self.problem.set_objective({v.name: c for v, c in coefficients.items()}, offset, value.direction)
         value.problem = self
 
     # solving ----------------------------------------------------------------------------------------
+
+    def optimize(self):
+        """Solve the problem and return its status.
+
+        With ``configuration.presolve = "auto"``, optlang repeats every solve without an optimum with
+        presolve. Here :meth:`Problem.optimize` repeats the solves that end without a verdict.
+        """
+        self.update()
+        self._status = self._optimize()
+        return self._status
 
     def _optimize(self):
         return self.problem.optimize()

@@ -217,3 +217,14 @@ def test_kegg_model_from_sequences_passes_the_default_threads_on(tmp_path, monke
     query.get_kegg_model_from_sequences("org.faa", model_ref, tables["ko_reaction"], library,
                                         rxn_flags=tables["rxn_flags"])
     assert calls[0][calls[0].index("--cpu") + 1] == "7"
+
+
+def test_zero_evalue_is_the_best_hit():
+    """A gene whose true KO has the E-value 0 keeps it beside a related KO with 1e-290."""
+    hits = pd.DataFrame({"ko": ["K_true", "K_related"], "gene": ["g1", "g1"], "evalue": [0.0, 1e-290]})
+    assert "K_true" in assign_kos(hits)
+    # an E-value of 0 counts as 1e-250 otherwise: 240 / 250 is above min_score_ratio_g, 200 / 250 below
+    hits["evalue"] = [0.0, 1e-240]
+    assert assign_kos(hits) == {"K_true": ["g1"], "K_related": ["g1"]}
+    hits["evalue"] = [0.0, 1e-200]
+    assert assign_kos(hits) == {"K_true": ["g1"]}

@@ -17,6 +17,7 @@ from raven_toolbox.analysis._polytope import solver as ps
 from raven_toolbox.analysis._polytope.polytope import PolytopeNumerical
 from raven_toolbox.analysis._polytope.sampler import SamplingWarning
 from raven_toolbox.analysis.crhmc import SamplingError, select_crhmc_draws
+from raven_toolbox.utils.solver import set_raven_tolerance
 
 
 def _available() -> bool:
@@ -254,10 +255,11 @@ def test_without_min_flux_width_a_thin_reaction_is_sampled_exactly():
 
 
 def _enzyme_model() -> Model:
-    # U = 1e-7 * R1 stays free: it is coupled to a wide reaction
+    # U = 1e-7 * R1 stays free: it is coupled to a wide reaction. IN <= 5 gives U a range of 5e-7, clearly below the
+    # default min_flux_width of 1e-6
     m = _model(
         {"IN": {"A": 1}, "R1": {"A": -1, "B": 1, "E": -1e-7}, "OUT": {"B": -1}, "U": {"E": 1}, "R2": {"A": -1, "B": 1}},
-        {"IN": (0, 10), "R1": (0, 10), "OUT": (0, 20), "U": (0, 10), "R2": (0, 10)},
+        {"IN": (0, 5), "R1": (0, 10), "OUT": (0, 20), "U": (0, 10), "R2": (0, 10)},
         ["A", "B", "E"],
     )
     return m
@@ -439,7 +441,7 @@ def test_draws_that_are_not_finite_start_the_fallback(monkeypatch):
 
 
 def _work_copy(model):
-    work = model.copy()
+    work = set_raven_tolerance(model.copy())
     for met in work.metabolites:
         met.constraint.lb = met.constraint.ub = 0.0
     return work
@@ -486,7 +488,7 @@ def test_a_single_point_domain_reports_rhat_one_and_no_effective_sample_size():
 def test_the_pool_of_the_flux_variability_analysis_gives_the_same_ranges_and_falls_back(monkeypatch):
     monkeypatch.setattr(crhmc_module, "_POOL_MIN_REACTIONS", 1)
     monkeypatch.setattr(crhmc_module, "_POOL_MIN_REACTIONS_STARTED", 1)
-    monkeypatch.setattr(crhmc_module, "_available_cores", lambda: 2)
+    monkeypatch.setattr(crhmc_module, "available_cpus", lambda: 2)
     model = parallel_model()
     serial = crhmc_module._Fva(_work_copy(model), False).ranges()
     fva = crhmc_module._Fva(_work_copy(model), True)
@@ -516,7 +518,7 @@ def test_a_pool_process_that_dies_or_a_task_that_fails_does_not_hang_the_analysi
 
     monkeypatch.setattr(crhmc_module, "_POOL_MIN_REACTIONS", 1)
     monkeypatch.setattr(crhmc_module, "_POOL_MIN_REACTIONS_STARTED", 1)
-    monkeypatch.setattr(crhmc_module, "_available_cores", lambda: 2)
+    monkeypatch.setattr(crhmc_module, "available_cpus", lambda: 2)
     monkeypatch.setattr(crhmc_module, "_pool_task", getattr(t, task))
     model = parallel_model()
     serial = crhmc_module._Fva(_work_copy(model), False).ranges()
@@ -539,7 +541,7 @@ def _ranges_in_daemon():
     import warnings as w
 
     crhmc_module._POOL_MIN_REACTIONS = crhmc_module._POOL_MIN_REACTIONS_STARTED = 1
-    crhmc_module._available_cores = lambda: 2
+    crhmc_module.available_cpus = lambda: 2
     with w.catch_warnings(record=True) as caught:
         w.simplefilter("always")
         out = crhmc_module._Fva(_work_copy(parallel_model()), True).ranges()
@@ -564,7 +566,9 @@ def test_the_pool_threshold_is_larger_where_processes_are_started(monkeypatch):
 
 @requires_solver
 def test_flux_ranges_are_scaled_maxima_first_and_never_cross(monkeypatch):
-    model = _work_copy(parallel_model())
+    model = parallel_model()
+    model.solver = "glpk"  # Gurobi solves the maximum and the minimum of one reaction after the other
+    model = _work_copy(model)
     fva = crhmc_module._Fva(model, False)
     seen = []
     real = model.slim_optimize

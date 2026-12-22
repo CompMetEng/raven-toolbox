@@ -32,9 +32,11 @@ from raven_toolbox.localization.assign import (
     AssignmentProposal,
     _base_met,
     _check_unique_keys,
+    _rxn_compartment,
     apply_assignment,
 )
 from raven_toolbox.localization.curation import _is_impermeant
+from raven_toolbox.utils.solver import maximize
 
 __all__ = ["RelocationResult", "relocate_reactions"]
 
@@ -122,8 +124,9 @@ def relocate_reactions(
         The current assignment, as returned by :func:`assign_compartments`. It is not modified.
     decisions : dict of str to str
         Maps reaction ids to the compartment the curator wants them in. A reaction that is not in
-        ``model``, a boundary reaction, and a reaction that is already only in the requested
-        compartment are skipped (the first two with a warning in the result).
+        ``model``, a boundary reaction, a transport between compartments, and a reaction that is
+        already only in the requested compartment are skipped (all but the last with a warning in the
+        result).
     base_metabolite : callable or None
         Maps a metabolite to its compartment-agnostic key. The same as in
         :func:`assign_compartments` (default ``None``, the default key of that function).
@@ -174,7 +177,7 @@ def relocate_reactions(
         applied = apply_assignment(model, p, default_compartment=default_compartment,
                                    base_metabolite=base, universal=universal)
         if biomass_reaction and biomass_reaction in applied.reactions:
-            applied.objective = biomass_reaction
+            maximize(applied, biomass_reaction)
         return float(applied.slim_optimize(error_value=0.0) or 0.0)
 
     def _copy(p: AssignmentProposal) -> AssignmentProposal:
@@ -192,6 +195,9 @@ def relocate_reactions(
             continue
         if model.reactions.get_by_id(rid).boundary:
             warnings.append(f"{rid}: boundary/exchange reaction; skipped")
+            continue
+        if _rxn_compartment(model.reactions.get_by_id(rid)) is None:
+            warnings.append(f"{rid}: transport between compartments; skipped")
             continue
         if comps_now(rid) == [comp]:
             continue  # already there, and only there
@@ -219,7 +225,7 @@ def relocate_reactions(
             if rid in decided:
                 continue
             r = model.reactions.get_by_id(rid)
-            if r.boundary or not r.genes:
+            if r.boundary or not r.genes or _rxn_compartment(r) is None:
                 continue
             if len(proposal.placements.get(rid, [])) > 1:
                 continue  # don't collapse a deliberately dual-localised reaction by gene inference
@@ -271,6 +277,11 @@ def relocate_reactions(
 
     # ---- surgical transport reconciliation (only species of the moved reactions) ----
     current = set(proposal.added_transports)
+    in_model: set[tuple[str, str]] = set()  # species that a reaction of the model transports
+    for r in model.reactions:
+        if _rxn_compartment(r) is None:
+            at_hub = {base(m) for m in r.metabolites if m.compartment == default_compartment}
+            in_model |= {(base(m), m.compartment) for m in r.metabolites if base(m) in at_hub}
     adds: set[tuple[str, str]] = set()
     removes: set[tuple[str, str]] = set()
     for rid, (_frm, to) in moved.items():
@@ -278,7 +289,8 @@ def relocate_reactions(
         for m in model.reactions.get_by_id(rid).metabolites:
             b = base(m)
             # bridge the species into the new compartment if it also lives elsewhere and has no transport
-            if to != default_compartment and len(incidence.get(b, ())) >= 2 and (b, to) not in current:
+            if (to != default_compartment and len(incidence.get(b, ())) >= 2
+                    and (b, to) not in current and (b, to) not in in_model):
                 adds.add((b, to))
             # drop a transport at each vacated compartment that nothing touches there any more
             if prune_orphan_transports:

@@ -35,6 +35,8 @@ from pathlib import Path
 
 from tqdm import tqdm
 
+from raven_toolbox.binaries import written_whole
+
 logger = logging.getLogger(__name__)
 
 KEGG_HOST = "ftp.kegg.net"
@@ -103,20 +105,23 @@ def _build_opener(base_url: str, user: str, password: str) -> urllib.request.Ope
 # --------------------------------------------------------------------------- #
 def _copy_with_progress(
     src, dst, *, total: int | None, desc: str, progress: bool, chunk: int = 1 << 20
-) -> None:
+) -> int:
     """Copy ``src`` to ``dst`` in chunks, advancing a tqdm byte bar.
 
     ``total`` (for example from a ``Content-Length`` header) gives the bar a percentage;
     ``None`` (unknown size) gives a byte count with a transfer rate. The
-    bar is shown only when ``progress`` is true.
+    bar is shown only when ``progress`` is true. Returns the number of bytes copied.
     """
+    copied = 0
     with tqdm(
         total=total, desc=desc, unit="B", unit_scale=True, unit_divisor=1024,
         disable=not progress,
     ) as bar:
         while buf := src.read(chunk):
             dst.write(buf)
+            copied += len(buf)
             bar.update(len(buf))
+    return copied
 
 
 def fetch_kegg_files(
@@ -133,7 +138,7 @@ def fetch_kegg_files(
 ) -> list[Path]:
     """Download the raw KEGG archives into ``dest``, named by their basenames, and return the paths.
 
-    Existing files are skipped unless ``force=True``. ``progress`` shows a per-file byte
+    A file gets its name when its download is complete. Existing files are skipped unless ``force=True``. ``progress`` shows a per-file byte
     download bar, sized from the response ``Content-Length``; ``verbose`` enables the
     ``fetching`` and ``skip`` INFO log lines.
 
@@ -191,13 +196,15 @@ def fetch_kegg_files(
         url = f"{base_url.rstrip('/')}/{path.lstrip('/')}"
         if verbose:
             logger.info("fetching %s", path)
-        with opener.open(url) as resp, open(target, "wb") as handle:
+        with (written_whole(target) as part, opener.open(url) as resp, open(part, "wb") as handle):
             length = resp.headers.get("Content-Length")
-            _copy_with_progress(
+            copied = _copy_with_progress(
                 resp, handle,
                 total=int(length) if length else None,
                 desc=target.name, progress=progress,
             )
+            if length and copied < int(length):
+                raise OSError(f"incomplete download of {url}: {copied} of {length} bytes")
         out.append(target)
     return out
 

@@ -89,3 +89,13 @@ def test_renaming_two_genes_to_an_existing_one_merges_them(model):
     assert [g.id for g in model.genes] == ["SAME"]
     r1 = model.reactions.get_by_id("r1")
     assert r1.gene_reaction_rule == "SAME or SAME"
+
+
+def test_numeric_ids_in_a_file_with_an_empty_cell_keep_their_text(model, tmp_path):
+    """A numeric column with an empty cell is a float column when pandas guesses the type."""
+    model.reactions.r1.gene_reaction_rule = "5723799 or 0042"
+    path = tmp_path / "genes.tsv"
+    path.write_text("entrez\tlocus\n5723799\t101\n0042\tNA\n\t102\n")
+    result = rename_model_genes(model, path, "entrez", "locus")
+    assert result.renamed == 2
+    assert {g.id for g in model.reactions.r1.genes} == {"101", "NA"}

@@ -20,8 +20,8 @@ def model():
         ]
     )
     add_reactions_from_equations(
-        m, [{"id": "R1", "equation": "a_c --> b_c", "gene_reaction_rule": "G1"}]
-    )
+        m, [{"id": "R1", "equation": "a_c --> b_c", "gene_reaction_rule": "G1"}],
+        allow_new_mets=True, allow_new_genes=True)
     m.reactions.get_by_id("R1").objective_coefficient = 1
     return m
 
@@ -68,7 +68,8 @@ def test_no_objective(model):
 
 
 def test_multiple_objectives(model):
-    add_reactions_from_equations(model, [{"id": "R2", "equation": "b_c --> a_c"}])
+    add_reactions_from_equations(model, [{"id": "R2", "equation": "b_c --> a_c"}],
+        allow_new_mets=True, allow_new_genes=True)
     model.reactions.get_by_id("R2").objective_coefficient = 1
     obj_issues = [i for i in check_model(model) if i.category == "objective"]
     assert len(obj_issues) == 1

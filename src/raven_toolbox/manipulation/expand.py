@@ -112,7 +112,8 @@ def expand_model(model: cobra.Model) -> list[str]:
     position = {r.id: i for i, r in enumerate(model.reactions)}
     sort_key: dict[str, int] = {}
     next_tail = len(position)
-    added_ids: list[str] = []
+    added: list[cobra.Reaction] = []
+    objective: dict[str, float] = {}
     for original_rxn, clauses in expansions:
         new_rxns: list[cobra.Reaction] = []
         for i, clause in enumerate(clauses, start=1):
@@ -120,8 +121,7 @@ def expand_model(model: cobra.Model) -> list[str]:
                 id=f"{original_rxn.id}_EXP_{i}",
                 name=original_rxn.name,
             )
-            new_rxn.lower_bound = original_rxn.lower_bound
-            new_rxn.upper_bound = original_rxn.upper_bound
+            new_rxn.bounds = original_rxn.bounds
             new_rxn.add_metabolites(dict(original_rxn.metabolites.items()))
             new_rxn.subsystem = original_rxn.subsystem
             set_gene_rule(new_rxn, " and ".join(clause))
@@ -132,21 +132,23 @@ def expand_model(model: cobra.Model) -> list[str]:
             new_rxn.notes = copy.deepcopy(original_rxn.notes)
             new_rxns.append(new_rxn)
 
-        obj_coeff = original_rxn.objective_coefficient
-        model.remove_reactions([original_rxn])
-        model.add_reactions(new_rxns)
-        if obj_coeff:  # keep the original in the objective — sum over its isozyme copies
-            for new_rxn in new_rxns:
-                new_rxn.objective_coefficient = obj_coeff
+        if original_rxn.objective_coefficient:
+            objective.update((r.id, original_rxn.objective_coefficient) for r in new_rxns)
         sort_key[new_rxns[0].id] = position[original_rxn.id]
         for new_rxn in new_rxns[1:]:
             sort_key[new_rxn.id] = next_tail
             next_tail += 1
-        added_ids.extend(r.id for r in new_rxns)
+        added += new_rxns
+
+    # One batch each: cobra renumbers the reactions at every removal.
+    model.remove_reactions([rxn for rxn, _ in expansions])
+    model.add_reactions(added)
+    for rxn_id, coefficient in objective.items():
+        model.reactions.get_by_id(rxn_id).objective_coefficient = coefficient
 
     if expansions:
         # Unsplit reactions keep their original position; the expansion keys sort
         # the first copy into the slot of its original and the rest after them.
         model.reactions.sort(key=lambda r: sort_key.get(r.id, position.get(r.id, next_tail)))
 
-    return sorted(added_ids)
+    return sorted(r.id for r in added)

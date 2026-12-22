@@ -9,10 +9,11 @@ import os
 import re
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from raven_toolbox.lipids import formula as F
-from raven_toolbox.lipids.config import read_config, write_config
+from raven_toolbox.lipids.config import LipidConfig, read_config, write_config
 from raven_toolbox.lipids.profile import read_profile, write_profile
 from raven_toolbox.lipids.species import (
     LipidClass,
@@ -571,3 +572,81 @@ def test_balance_chain_abundance_scales_the_chains_to_the_classes(converted):
     model = pooled.copy()
     slimer(model, off, log=lambda *_: None)
     assert model.slim_optimize() > 0.05
+
+
+def test_abundances_given_as_numpy_numbers_are_read_back(tmp_path):
+    config = LipidConfig()
+    config.class_abundance = {"PC": {"REF": np.float64(0.5)}}
+    write_config(config, tmp_path / "config.yml")
+    assert read_config(tmp_path / "config.yml").class_abundance == {"PC": {"REF": 0.5}}
+
+
+@pytest.mark.parametrize("options, condition, ambiguity", [
+    (["--condition", "O400"], "O400", "strict"),
+    (["--condition=O400", "--first-match"], "O400", "first"),
+    ([], None, "strict"),
+])
+def test_command_line_options_of_expand(monkeypatch, tmp_path, options, condition, ambiguity):
+    from raven_toolbox.lipids import expand
+
+    calls = []
+    monkeypatch.setattr("raven_toolbox.io.read_yaml_model", lambda path: "model")
+    monkeypatch.setattr("raven_toolbox.io.write_yaml_model", lambda model, path: None)
+    monkeypatch.setattr(expand, "read_config", lambda path: "config")
+    monkeypatch.setattr(expand, "slimer", lambda *a, **k: calls.append((a, k)))
+    expand.main(["expand", "in.yml", str(tmp_path / "out.yml"), "config.yml", *options])
+    assert calls == [(("model", "config", condition), {"ambiguity": ambiguity})]
+
+
+def test_a_chain_with_abundance_zero_returns_in_another_condition():
+    import copy
+
+    from raven_toolbox.lipids.composition import set_lipid_composition
+    from raven_toolbox.lipids.expand import slimer
+
+    model, config = _toy()
+    config.chain_abundance = {"16:0": {"REF": 0.5, "NO16": 0.0}, "18:1": {"REF": 0.5, "NO16": 1.0}}
+    pool = model.reactions.r_0001
+    set_lipid_composition(model, config, "REF")
+    before = {m.id: c for m, c in pool.metabolites.items()}
+    set_lipid_composition(model, config, "NO16")
+    assert {m.id: c for m, c in pool.metabolites.items()} == {"s_0007": -1, "s_0004": 1}
+    # the SLIME model is expanded over both chains, although one has no coefficient in the pool
+    slime = slimer(model.copy(), copy.deepcopy(config), "REF", log=lambda *_: None)
+    assert len([r for r in slime.reactions if r.id.startswith("slr_") or r.id == "r_0002"]) == 4
+    set_lipid_composition(model, config, "REF")
+    assert {m.id: c for m, c in pool.metabolites.items()} == pytest.approx(before)
+
+
+def test_a_metabolite_that_the_config_does_not_name_is_an_error():
+    from raven_toolbox.lipids.composition import CompositionError, set_lipid_composition
+
+    model, config = _toy()
+    config.chains[0].acyl_coa = []
+    with pytest.raises(CompositionError, match="s_0006"):
+        set_lipid_composition(model, config, "REF")
+
+
+def test_chain_balance_counts_the_chains_and_not_the_positions():
+    """Monolysocardiolipin has four positions and three chains."""
+    from raven_toolbox.lipids import chain_balance
+    from raven_toolbox.lipids.species import Chain
+
+    chains = [Chain("16:0", "C16H32O2")]
+    config = LipidConfig(chains=chains, chain_abundance={"16:0": {"REF": 0.1}},
+                         classes=[LipidClass("MLCL", 4, "positional", "C12H19O16P2R3", biomass_met="s_1")])
+    mass = F.mass(F.parse(F.to_specific("C12H19O16P2R3", ["16:0"] * 3))) / 1000
+    config.class_abundance = {"MLCL": {"REF": mass}}
+    assert chain_balance(config, "REF")[1] == pytest.approx(3.0)
+
+
+def test_a_count_with_a_decimal_point_is_read_as_a_whole_number(tmp_path):
+    """A spreadsheet can write the number of acyl positions as 2.0."""
+    config = LipidConfig()
+    config.classes.append(LipidClass("PC", positions=2, name_style="", formula=""))
+    write_config(config, tmp_path / "config.yml")
+    table = next(tmp_path.rglob("classes.tsv"))
+    lines = [line.split("\t") for line in table.read_text().splitlines()]
+    lines[1][lines[0].index("positions")] = "2.0"
+    table.write_text("\n".join("\t".join(line) for line in lines) + "\n")
+    assert [c.positions for c in read_config(tmp_path / "config.yml").classes] == [2]

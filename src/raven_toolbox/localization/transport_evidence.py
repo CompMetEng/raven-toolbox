@@ -37,6 +37,7 @@ from raven_toolbox.binaries import resolve_binary
 from raven_toolbox.data import ensure_data_file
 from raven_toolbox.localization.substrate_ontology import SubstrateOntology, load_tc_substrates
 from raven_toolbox.localization.transporter_tables import PFAM_TRANSPORTERS, TC_FAMILY_CLASS
+from raven_toolbox.utils.parse import base_id
 
 __all__ = [
     "TransporterAnnotation",
@@ -63,13 +64,6 @@ class TransporterAnnotation:
     substrate_classes: frozenset[str] = field(default_factory=frozenset)
     mechanism: str | None = None  # "uniport" | "symport" | "antiport" | None
     substrate_chebi: frozenset[str] = field(default_factory=frozenset)
-
-
-def _default_base(m: cobra.Metabolite) -> str:
-    """Compartment-independent metabolite key: the id without a trailing ``_<compartment>``."""
-    if m.compartment and m.id.endswith(f"_{m.compartment}"):
-        return m.id[: -(len(m.compartment) + 1)]
-    return m.id
 
 
 def default_metabolite_chebi(metabolite: cobra.Metabolite) -> frozenset[str]:
@@ -234,7 +228,7 @@ def evidence_aware_transport_cost(
     dict[str, float]
         every metabolite base -> cost (unsupported metabolites map to ``base_cost``).
     """
-    base_of = base_metabolite or _default_base
+    base_of = base_metabolite or base_id
     chebi_of = metabolite_chebi or default_metabolite_chebi
     comps_of: dict[str, set[str]] = defaultdict(set)
     rep: dict[str, cobra.Metabolite] = {}

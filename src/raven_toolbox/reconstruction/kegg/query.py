@@ -26,12 +26,12 @@ import pandas as pd
 
 from raven_toolbox.binaries import resolve_binary
 from raven_toolbox.io.yaml import read_yaml_model
-from raven_toolbox.reconstruction.homology.blast import _available_cpus
 from raven_toolbox.reconstruction.kegg.assemble import assemble_model_from_ko_genes
 from raven_toolbox.reconstruction.kegg.parse import _resolve_artefact, read_kegg_table
+from raven_toolbox.utils.parallel import available_cpus
 
 _NOTE = "Included by KEGG HMM reconstruction"
-_MIN_EVALUE = 1e-250  # floor for a reported E-value of 0, to keep logs finite
+_MIN_EVALUE = 1e-250  # largest floor for a reported E-value of 0, to keep logs finite
 
 
 def _count_profiles(library: str | Path) -> int:
@@ -74,7 +74,7 @@ def run_hmmsearch(
         Path of the ``hmmsearch`` executable. When None (default), it is resolved by
         :func:`raven_toolbox.binaries.resolve_binary`.
     """
-    threads = _available_cpus() if threads is None else threads
+    threads = available_cpus() if threads is None else threads
     exe = resolve_binary("hmmsearch", binary=hmmsearch)
     nprofiles = _count_profiles(library)
     z_opt = ["-Z", str(nprofiles)] if nprofiles > 0 else []
@@ -120,7 +120,8 @@ def assign_kos(
     """Assign genes to KOs from HMM hits, applying the cut-off and ratio filters.
 
     Ports RAVEN's three steps on the KO by gene E-value matrix. An E-value of 0 is
-    replaced by 1e-250. The steps are:
+    replaced by 1e-250, or by the smallest other E-value when that is lower, so that no hit is
+    better than a hit with 0. The steps are:
 
     1. keep hits with ``evalue <= cutoff``;
     2. ``min_score_ratio_ko``: within a KO, drop genes whose
@@ -169,10 +170,11 @@ def assign_kos(
 
     # Best (smallest) E-value per (ko, gene), filtered at the cut-off.
     mat: dict[str, dict[str, float]] = {}
+    floor = min([_MIN_EVALUE, *(e for e in hits["evalue"] if e > 0)])
     for ko, gene, evalue in zip(hits["ko"], hits["gene"], hits["evalue"], strict=True):
         if evalue > cutoff:
             continue
-        e = evalue if evalue > 0 else _MIN_EVALUE
+        e = max(evalue, floor)
         per_ko = mat.setdefault(ko, {})
         if gene not in per_ko or e < per_ko[gene]:
             per_ko[gene] = e

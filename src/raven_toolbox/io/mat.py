@@ -34,8 +34,9 @@ import scipy.sparse
 
 from raven_toolbox.io.metadata import get_model_metadata
 from raven_toolbox.io.yaml import _default_bounds
-from raven_toolbox.utils.gpr import set_gene_rule
-from raven_toolbox.utils.solver import set_raven_tolerance
+from raven_toolbox.utils.gpr import copy_gene, set_gene_rule
+from raven_toolbox.utils.parse import eccodes_to_list
+from raven_toolbox.utils.solver import maximized_coefficients, set_raven_tolerance
 
 # Field order RAVEN's exporter emits. Writing in this order means a model
 # round-tripped through here keeps the same field order as one written by
@@ -47,7 +48,7 @@ _FIELD_ORDER = (
     "rxnDeltaG", "rxnNotes", "rxnReferences", "rxnConfidenceScores",
     "metComps", "metSmiles", "inchis", "metFormulas", "metMiriams",
     "metDeltaG", "metCharges", "comps", "compNames", "geneMiriams",
-    "geneShortNames", "metFrom", "rxnFrom",
+    "geneShortNames", "metFrom", "metNotes", "rxnFrom",
 )
 
 # Model-level metaData keys that live inside the `annotation` struct, in the
@@ -61,7 +62,7 @@ _ANNOTATION_KEYS = (
 # RAVEN-only per-entry data that read_yaml_model parks in `notes`, mapped to
 # the RAVEN field carrying it. Kept in step with _MET_FIELDS/_RXN_FIELDS in
 # raven_toolbox.io.yaml, which define the same mapping for the YAML format.
-_MET_NOTE_FIELDS = (("inchis", "inchis"), ("metFrom", "metFrom"))
+_MET_NOTE_FIELDS = (("inchis", "inchis"), ("metFrom", "metFrom"), ("metNotes", "note"))
 _RXN_NOTE_FIELDS = (
     ("rxnNotes", "note"),
     ("rxnReferences", "references"),
@@ -96,14 +97,15 @@ def _cell_of_cells(values) -> np.ndarray:
     return out
 
 
-def _col(values, *, default: float = 0.0) -> np.ndarray:
-    """An n-by-1 double column vector.
+def _col(values) -> np.ndarray:
+    """An n-by-1 double column vector, NaN where a value is missing (None or '').
 
     Every numeric field in a RAVEN model is a double — see the module
-    docstring for what an integer column costs.
+    docstring for what an integer column costs. NaN is RAVEN's marker for an
+    unknown charge, confidence score or deltaG, distinct from a genuine 0.
     """
     return np.array(
-        [[default if value is None else float(value)] for value in values],
+        [[np.nan if value in (None, "") else float(value)] for value in values],
         dtype=np.float64,
     )
 
@@ -179,20 +181,6 @@ def _any_set(values) -> bool:
     return any(value not in ("", None) for value in values)
 
 
-def _deltaG(objects) -> np.ndarray | None:
-    """A ``*DeltaG`` column, or None when no object carries one.
-
-    Unknown values are NaN, as RAVEN's field definition requires — distinct
-    from a genuine 0 kJ/mol.
-    """
-    raw = [(obj.notes or {}).get("deltaG") for obj in objects]
-    if not any(value not in (None, "") for value in raw):
-        return None
-    return _col(
-        [np.nan if value in (None, "") else value for value in raw], default=np.nan
-    )
-
-
 def _subsystems(reactions) -> list[list[str]]:
     """Each reaction's subsystems as a list of strings.
 
@@ -263,7 +251,8 @@ def _model_struct(model: cobra.Model) -> dict:
     struct["lb"] = _col(rxn.lower_bound for rxn in rxns)
     struct["ub"] = _col(rxn.upper_bound for rxn in rxns)
     struct["rev"] = _col(1 if rxn.reversibility else 0 for rxn in rxns)
-    struct["c"] = _col(rxn.objective_coefficient for rxn in rxns)
+    objective = maximized_coefficients(model)
+    struct["c"] = _col(objective.get(rxn.id, 0.0) for rxn in rxns)
     struct["b"] = _col(0.0 for _ in mets)
 
     struct["genes"] = _cell(gene.id for gene in genes)
@@ -284,15 +273,15 @@ def _model_struct(model: cobra.Model) -> dict:
     if any(np.size(entry) for entry in rxn_miriams[:, 0]):
         struct["rxnMiriams"] = rxn_miriams
 
-    rxn_delta_g = _deltaG(rxns)
-    if rxn_delta_g is not None:
-        struct["rxnDeltaG"] = rxn_delta_g
+    rxn_delta_g = [(rxn.notes or {}).get("deltaG") for rxn in rxns]
+    if _any_set(rxn_delta_g):
+        struct["rxnDeltaG"] = _col(rxn_delta_g)
     for field, note_key in _RXN_NOTE_FIELDS:
         values = _notes_column(rxns, note_key)
         if _any_set(values):
             struct[field] = _cell(values)
     scores = [(rxn.notes or {}).get("confidence_score") for rxn in rxns]
-    if any(score not in (None, "") for score in scores):
+    if _any_set(scores):
         struct["rxnConfidenceScores"] = _col(scores)
 
     comp_index = {comp: i + 1 for i, comp in enumerate(comps)}
@@ -312,10 +301,12 @@ def _model_struct(model: cobra.Model) -> dict:
     met_miriams = _miriams(met.annotation for met in mets)
     if any(np.size(entry) for entry in met_miriams[:, 0]):
         struct["metMiriams"] = met_miriams
-    met_delta_g = _deltaG(mets)
-    if met_delta_g is not None:
-        struct["metDeltaG"] = met_delta_g
-    struct["metCharges"] = _col(met.charge for met in mets)
+    met_delta_g = [(met.notes or {}).get("deltaG") for met in mets]
+    if _any_set(met_delta_g):
+        struct["metDeltaG"] = _col(met_delta_g)
+    charges = [met.charge for met in mets]
+    if _any_set(charges):
+        struct["metCharges"] = _col(charges)
 
     struct["comps"] = _cell(comps)
     struct["compNames"] = _cell(model.compartments[comp] for comp in comps)
@@ -577,7 +568,8 @@ def read_matlab_model(path: str | Path, *, varname: str | None = None) -> cobra.
         met = cobra.Metabolite(met_id, name=met_names[i])
         met.formula = met_formulas[i] or None
         if i < len(met_charges) and not np.isnan(met_charges[i]):
-            met.charge = met_charges[i]
+            charge = met_charges[i]
+            met.charge = int(charge) if charge.is_integer() else charge
         if i < len(met_comps) and comps:
             index = int(met_comps[i]) - 1
             if 0 <= index < len(comps):
@@ -613,10 +605,21 @@ def read_matlab_model(path: str | Path, *, varname: str | None = None) -> cobra.
     reactions = []
     for j, rxn_id in enumerate(rxn_ids):
         rxn = cobra.Reaction(rxn_id, name=rxn_names[j])
-        rxn.lower_bound = lbs[j] if j < len(lbs) else 0.0
-        rxn.upper_bound = ubs[j] if j < len(ubs) else 1000.0
+        rxn.bounds = (
+            lbs[j] if j < len(lbs) else 0.0,
+            ubs[j] if j < len(ubs) else 1000.0,
+        )
         reactions.append(rxn)
     model.add_reactions(reactions)
+
+    # The genes are added before the gene rules, which keeps the file order and the genes
+    # that no rule uses.
+    gene_ids = _as_list(_field(struct, "genes"))
+    short_names = _column(struct, "geneShortNames", len(gene_ids))
+    gene_miriams = _miriam_column(struct, "geneMiriams", len(gene_ids))
+    for gene_id, short_name, miriam in zip(gene_ids, short_names, gene_miriams, strict=True):
+        gene = copy_gene(cobra.Gene(gene_id, name=short_name), model)
+        gene.annotation = miriam
 
     for j, rxn in enumerate(reactions):
         column = stoich.getcol(j).tocoo()
@@ -633,7 +636,7 @@ def read_matlab_model(path: str | Path, *, varname: str | None = None) -> cobra.
                     rxn.subsystem = found
         annotation = dict(rxn_miriams[j])
         if eccodes[j]:
-            annotation[_EC_KEY] = eccodes[j].split(";")
+            annotation[_EC_KEY] = eccodes_to_list(eccodes[j])
         rxn.annotation = annotation
 
     if objective:
@@ -649,24 +652,13 @@ def read_matlab_model(path: str | Path, *, varname: str | None = None) -> cobra.
     for rxn, number in zip(
         reactions, _as_floats(_field(struct, "rxnConfidenceScores")), strict=False
     ):
-        _set_note(rxn, "confidence_score", number)
+        if not np.isnan(number):
+            _set_note(rxn, "confidence_score", number)
     for rxn, number in zip(
         reactions, _as_floats(_field(struct, "rxnDeltaG")), strict=False
     ):
         if not np.isnan(number):
             _set_note(rxn, "deltaG", number)
-
-    gene_ids = _as_list(_field(struct, "genes"))
-    short_names = _column(struct, "geneShortNames", len(gene_ids))
-    gene_miriams = _miriam_column(struct, "geneMiriams", len(gene_ids))
-    for i, gene_id in enumerate(gene_ids):
-        gene = model.genes.get_by_id(gene_id) if gene_id in model.genes else None
-        if gene is None:
-            continue
-        if short_names[i]:
-            gene.name = short_names[i]
-        if gene_miriams[i]:
-            gene.annotation = dict(gene_miriams[i])
 
     metadata: dict[str, str | float] = {}
     for key in ("id", "name"):

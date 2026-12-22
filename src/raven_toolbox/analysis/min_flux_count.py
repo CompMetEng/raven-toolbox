@@ -13,11 +13,12 @@ Two differences from ``getMinNrFluxes.m``:
   ``getMinNrFluxes.m`` converts a reversible reaction into two irreversible reactions,
   each with its own binary indicator. cobrapy and optlang need no irreversible model,
   so a reversible reaction here gets one indicator ``y`` and two constraints
-  (``v <= M*y`` and ``v >= -M*y``) that bound ``|v|`` directly. At a
+  (``v <= ub*y`` and ``v >= lb*y``), the same as in ``'reversible'``. At a
   cardinality-optimal solution the two formulations are equivalent: the RAVEN MILP
   would never pay for two indicators on one reaction when zeroing the smaller direction
   and keeping the net flux is strictly cheaper.
-- **Big-M from the model's own bounds.** ``getMinNrFluxes.m`` first solves the model's
+- **Big-M from the model's own bounds.** The bounds of a reaction are its big-M; only an infinite
+  bound is replaced. ``getMinNrFluxes.m`` first solves the model's
   existing objective to optimality, pins it, and minimises the sum of fluxes subject to
   that pin, to estimate the big-M scale and a MILP warm start. That preliminary solve
   can fail (and then report "no feasible solution") even when the cardinality MILP,
@@ -34,15 +35,26 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cobra
 import numpy as np
 import pandas as pd
+from optlang.symbolics import add
+
+from raven_toolbox.utils.milp import (
+    RAVEN_MILP_SETTINGS,
+    add_indicators,
+    integer_model,
+    solve_milp,
+)
 
 __all__ = ["MinNrFluxesResult", "get_min_nr_fluxes"]
 
 _ACTIVE_THRESHOLD = 0.5
+
+# The seed that getMinNrFluxes.m sets.
+_SETTINGS = replace(RAVEN_MILP_SETTINGS, seed=26)
 
 
 @dataclass
@@ -52,11 +64,12 @@ class MinNrFluxesResult:
     Parameters
     ----------
     fluxes:
-        Flux for every reaction in the model (empty if infeasible).
+        Flux for every reaction in the model (empty without a solution).
     active:
         Ids from ``to_minimize`` whose indicator was on in the solution.
     status:
-        Solver status string (for example ``"optimal"``, ``"infeasible"``).
+        Status of :func:`~raven_toolbox.utils.milp.solve_milp`, for example ``"optimal"`` or
+        ``"infeasible"``. With ``"time_limit"`` the solution is not proven minimal.
     """
 
     fluxes: pd.Series
@@ -70,6 +83,7 @@ def get_min_nr_fluxes(
     *,
     scores: Sequence[float] | None = None,
     big_m: float | None = None,
+    time_limit: float | None = 300,
 ) -> MinNrFluxesResult:
     """Find a flux distribution activating as few reactions as possible.
 
@@ -91,8 +105,11 @@ def get_min_nr_fluxes(
         ``scores`` has no negative entries, as RAVEN's ``getMinNrFluxes`` does.
         Defaults to an implicit -1 for every reaction (unweighted cardinality minimisation).
     big_m:
-        Override the big-M constant. Defaults to an estimate from the
+        Replaces an infinite reaction bound in the MILP. Defaults to an estimate from the
         model's own bounds (see module docstring).
+    time_limit:
+        Time limit of the MILP in seconds, as in ``getMinNrFluxes.m``. A solution found by then
+        is returned with the status ``"time_limit"``.
 
     Returns
     -------
@@ -114,45 +131,22 @@ def get_min_nr_fluxes(
         coeffs = -np.where(raw >= 0, clamp_to, raw)
 
     if big_m is None:
-        finite_bounds = [
-            abs(b) for r in model.reactions for b in (r.lower_bound, r.upper_bound)
-            if math.isfinite(b)
-        ]
-        big_m = max(5.0 * max(finite_bounds), 1000.0) if finite_bounds else 1000.0
+        finite = [abs(b) for r in model.reactions for b in r.bounds if math.isfinite(b)]
+        big_m = max(5.0 * max(finite, default=0.0), 1000.0)
 
-    with model:
-        prob = model.problem
-        indicators = []
-        extra_cons = []
-        obj_terms = []
-        for rid, coeff in zip(ids, coeffs, strict=True):
-            rxn = model.reactions.get_by_id(rid)
-            y = prob.Variable(f"_mnf_{rid}", type="binary")
-            indicators.append(y)
-            obj_terms.append(coeff * y)
-            extra_cons.append(
-                prob.Constraint(rxn.flux_expression - big_m * y, ub=0, name=f"_mnf_ub_{rid}")
-            )
-            extra_cons.append(
-                prob.Constraint(rxn.flux_expression + big_m * y, lb=0, name=f"_mnf_lb_{rid}")
-            )
-        model.add_cons_vars([*indicators, *extra_cons])
-        model.objective = prob.Objective(sum(obj_terms), direction="min")
+    work = integer_model(model)
+    with work:
+        indicators = add_indicators(work, ids, prefix="_mnf_", big_m=big_m, optional=False)
+        work.objective = work.problem.Objective(
+            add([float(c) * y for c, y in zip(coeffs, indicators.values(), strict=True)]),
+            direction="min")
+        result = solve_milp(work.solver, replace(_SETTINGS, time_limit=time_limit))
 
-        # slim_optimize only reads the objective value, so it is safe to call on an
-        # infeasible model; model.optimize() builds a full Solution by reading every
-        # reaction's primal value from the solver, which Gurobi refuses to expose for
-        # an infeasible problem (raising GurobiError instead of the empty result this
-        # branch is supposed to return) -- so the status must be checked first.
-        model.slim_optimize()
-        status = model.solver.status
-
-        if status != "optimal":
-            return MinNrFluxesResult(fluxes=pd.Series(dtype=float), active=[], status=status)
-
-        solution = model.optimize()
-        fluxes = solution.fluxes
-        active = [rid for rid, y in zip(ids, indicators, strict=True)
-                  if (y.primal or 0.0) > _ACTIVE_THRESHOLD]
+    status = result.status
+    if result.objective is None:
+        return MinNrFluxesResult(fluxes=pd.Series(dtype=float), active=[], status=status)
+    fluxes = pd.Series({r.id: result.values[r.id] - result.values[r.reverse_id]
+                        for r in work.reactions}, name="fluxes")
+    active = [rid for rid, y in indicators.items() if result.values[y.name] > _ACTIVE_THRESHOLD]
 
     return MinNrFluxesResult(fluxes=fluxes, active=active, status=status)

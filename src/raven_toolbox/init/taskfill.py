@@ -14,24 +14,26 @@ come from the task's ``b``.
 """
 from __future__ import annotations
 
-import math
 import warnings
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cobra
 from cobra.exceptions import OptimizationError
-from optlang.symbolics import Real, add, mul
+from optlang.interface import Variable
+from optlang.symbolics import add
 
 from raven_toolbox.manipulation.boundary import close_model_in_place
 from raven_toolbox.tasks import Task
-from raven_toolbox.tasks.check import (
-    _metabolite_bounds,
-    _set_constraint_bounds,
-    apply_task_constraints,
-    task_name_maps,
-)
+from raven_toolbox.tasks.check import applied_task, task_name_maps
 from raven_toolbox.utils.gpr import set_gene_rule
+from raven_toolbox.utils.milp import (
+    RAVEN_MILP_SETTINGS,
+    MilpResult,
+    add_indicators,
+    integer_model,
+    solve_milp,
+)
 
 _FILL_TIME_LIMIT = 300.0  # RAVEN ftINITFillGapsMILP TimeLimit (per task)
 _FILL_SEED = 26           # RAVEN ftINITFillGapsMILP Seed
@@ -56,31 +58,14 @@ class TaskFillResult:
 
 
 def _feasible(model: cobra.Model, task: Task, name_to_id, comp_to_ids) -> bool:
-    """Whether ``task`` is feasible in ``model`` (boundaries closed).
-
-    The test runs in place and is reverted. It avoids copying the (genome-scale) model for
-    each feasibility check of the task list, because a model copy per check takes longer than
-    the check.
-    ``with model:`` reverts the closed boundaries and everything ``apply_task_constraints``
-    does through cobra's API; the untracked direct edits of the metabolite mass-balance bounds
-    are saved and restored (as in check_tasks).
-    """
-    bounds, missing = _metabolite_bounds(task, name_to_id, comp_to_ids)
-    if missing:
-        return False
-    saved = {mid: (model.constraints[mid].lb, model.constraints[mid].ub) for mid in bounds}
-    try:
-        with model:
-            for rxn in model.boundary:
-                rxn.bounds = (0.0, 0.0)
-            _, error = apply_task_constraints(model, task, name_to_id, comp_to_ids)
+    """Whether ``task`` is feasible in ``model`` with closed boundaries; ``model`` is unchanged."""
+    with model:
+        close_model_in_place(model)
+        with applied_task(model, task, name_to_id, comp_to_ids) as error:
             if error is not None:
                 return False
             model.slim_optimize()
             return model.solver.status == "optimal"
-    finally:
-        for mid, (lb, ub) in saved.items():
-            _set_constraint_bounds(model.constraints[mid], lb, ub)
 
 
 def _add_reference_reactions(
@@ -117,124 +102,46 @@ def _add_reference_reactions(
         set_gene_rule(new, src.gpr)
 
 
-def _set_fill_solver(model: cobra.Model, time_limit: float | None, seed: int) -> None:
-    """Set the solver parameters of RAVEN ``ftINITFillGapsMILP``.
-
-    The parameters are one thread, a fixed seed and tight integrality. The MILP is degenerate
-    (many equal-cost fills), so a fixed seed makes the chosen reactions reproducible between
-    runs.
-    """
-    try:  # Gurobi-specific; harmless on other backends
-        params = model.solver.problem.Params
-        params.Threads = 1
-        params.Seed = seed
-        params.IntFeasTol = 1e-9
-        if time_limit is not None:
-            params.TimeLimit = float(time_limit)
-    except Exception:  # noqa: BLE001
-        if time_limit is not None:
-            model.solver.configuration.timeout = int(time_limit)
-
-
-_GUROBI_FILL_PARAMS = ("Threads", "Seed", "IntFeasTol", "TimeLimit", "MIPGap", "MIPGapAbs")
-
-
-def _snapshot_solver_params(model: cobra.Model):
-    """Save the solver state that :func:`_set_fill_solver` and :func:`_resolve_ties_fill` set.
-
-    ``model.solver.problem.Params`` (Gurobi) and ``model.solver.configuration.timeout`` (the
-    generic optlang fallback) are raw solver state. ``with model:`` does not revert them on
-    exit, unlike the other changes that :func:`_gap_fill_task` makes to a shared reference
-    model. :func:`_restore_solver_params` restores the saved state. The Gurobi parameters are
-    ``Threads``, ``Seed``, ``IntFeasTol``, ``TimeLimit``, ``MIPGap`` and ``MIPGapAbs``.
-    """
-    try:  # Gurobi-specific; harmless on other backends
-        params = model.solver.problem.Params
-        return "gurobi", {name: getattr(params, name) for name in _GUROBI_FILL_PARAMS}
-    except Exception:  # noqa: BLE001
-        return "generic", model.solver.configuration.timeout
-
-
-def _restore_solver_params(model: cobra.Model, saved) -> None:
-    """Undo the parameter changes of a gap-fill, from a :func:`_snapshot_solver_params` snapshot."""
-    kind, value = saved
-    if kind == "gurobi":
-        try:  # noqa: BLE001 - if this now fails, the params were never changed either
-            params = model.solver.problem.Params
-            for name, parameter_value in value.items():
-                setattr(params, name, parameter_value)
-        except Exception:  # noqa: BLE001
-            pass
-    else:
-        model.solver.configuration.timeout = value
-
-
-def _resolve_ties_fill(work, prob, candidates, cost_expr, time_limit) -> list[str] | None:
+def _resolve_ties_fill(work, indicators, cost_expr, primary_cost, settings) -> list[str] | None:
     """Pin the degenerate min-cost gap-fill to a single, reproducible set (on ``work``).
 
     Like the extraction MILP, the fill has many equal-cost solutions, and the solver returns
     an arbitrary one that depends on the seed and the solver version. The function holds the
     cost at its optimum, then lexicographically minimises the number of added reactions and
     then their summed id rank; both are integer objectives, provable with a cheap absolute gap
-    below 1. Returns the chosen reaction ids, or ``None`` if a phase did not converge (the
+    below 1. Returns the chosen reaction ids, or ``None`` if a phase found no solution (the
     caller then keeps the arbitrary min-cost fill).
     """
-    yvars = {cid: work.variables[f"_fill_{cid}"] for cid in candidates}
-    primary_cost = work.objective.value or 0.0
+    prob = work.problem
     tol = max(abs(primary_cost) * 1e-7, 1e-7)
     work.add_cons_vars([prob.Constraint(cost_expr, ub=primary_cost + tol, name="_fill_cost_floor")])
-    count = add([mul([Real(1.0), y]) for y in yvars.values()])
+    count = add(list(indicators.values()))
     unproven: list[str] = []
+    # An integer objective: an absolute gap below 1 proves the optimum.
+    settings = replace(settings, mip_gap=0.0, mip_gap_abs=0.4)
+    if settings.time_limit is not None:
+        settings = replace(settings, time_limit=max(1.0, settings.time_limit * _TIE_BREAK_TIME_FRACTION))
 
-    def _phase(objective, label: str) -> bool:
-        work.objective = objective
-        if time_limit is not None:
-            # A fraction of the primary fill's own budget, not the full amount again —
-            # see _TIE_BREAK_TIME_FRACTION. Overrides the TimeLimit _set_fill_solver
-            # already put on `work.solver.problem.Params`, so this only ever shortens
-            # the budget for this phase; _gap_fill_task restores the original value
-            # afterward regardless of what a phase sets here.
-            phase_limit = max(1.0, time_limit * _TIE_BREAK_TIME_FRACTION)
-            try:
-                work.solver.problem.Params.TimeLimit = phase_limit
-            except Exception:  # noqa: BLE001 - harmless on other backends
-                work.solver.configuration.timeout = int(phase_limit)
-        try:  # integer objective → an absolute gap < 1 proves the optimum cheaply.
-            work.solver.problem.Params.MIPGap = 0.0
-            work.solver.problem.Params.MIPGapAbs = 0.4
-        except Exception:  # noqa: BLE001 - harmless on other backends
-            pass
-        work.slim_optimize()
-        # Mirrors _resolve_ties: a phase ending at the time limit still holds an
-        # incumbent, and adopting it means the tie-break is itself an arbitrary
-        # within-gap pick. Still adopted (it measurably reduces the spread) but
-        # recorded, so resolve_ties=True cannot silently mean "tried, failed".
-        if work.solver.status == "time_limit":
+    def _phase(expression, label: str) -> list[str] | None:
+        work.objective = prob.Objective(expression, direction="min")
+        result = solve_milp(work.solver, settings)
+        if result.objective is None:
+            return None
+        # A phase that ends at the time limit holds an unproven solution. It is adopted, because
+        # it reduces the spread, and named in a warning.
+        if result.status == "time_limit":
             unproven.append(label)
-        if work.solver.status not in ("optimal", "feasible", "suboptimal", "time_limit"):
-            return False
-        try:
-            return work.solver.problem.SolCount > 0
-        except Exception:  # noqa: BLE001 - non-Gurobi backend: status is authoritative
-            return True
+        return _chosen(indicators, result)
 
     # fewest added reactions (parsimony) ...
-    if not _phase(prob.Objective(count, direction="min"), "phase2a-parsimony"):
+    sparsest = _phase(count, "phase2a-parsimony")
+    if sparsest is None:
         return None
-    # A timed-out phase can report a non-finite objective. ``inf + 0.5`` is still ``inf``,
-    # which would make the cap below vacuous and silently disable the parsimony pin (the
-    # same failure mode fixed for the main extraction's _resolve_ties), so fall back to
-    # the incumbent's own achieved count instead.
-    kmin = work.objective.value
-    if kmin is None or not math.isfinite(kmin):
-        kmin = float(sum(1 for y in yvars.values() if (y.primal or 0.0) > 0.5))
-        unproven.append("phase2a-objective-not-finite")
     # ... then, among the sparsest, the unique lowest-id set.
-    work.add_cons_vars([prob.Constraint(count, ub=kmin + 0.5, name="_fill_count_cap")])
-    ranks = {cid: i for i, cid in enumerate(sorted(candidates))}
-    idsum = add([mul([Real(float(1 + ranks[cid])), yvars[cid]]) for cid in candidates])
-    ok = _phase(prob.Objective(idsum, direction="min"), "phase2b-idrank")
-    if ok and unproven:
+    work.add_cons_vars([prob.Constraint(count, ub=len(sparsest) + 0.5, name="_fill_count_cap")])
+    chosen = _phase(add([float(rank) * indicators[cid]
+                         for rank, cid in enumerate(sorted(indicators), start=1)]), "phase2b-idrank")
+    if chosen is not None and unproven:
         warnings.warn(
             f"fill_tasks tie resolution did not converge ({', '.join(unproven)}): the "
             "selection among equal-cost fills is itself an unproven incumbent, so "
@@ -242,7 +149,12 @@ def _resolve_ties_fill(work, prob, candidates, cost_expr, time_limit) -> list[st
             "Raise time_limit for a proven tie-break.",
             stacklevel=3,
         )
-    return [cid for cid in candidates if (yvars[cid].primal or 0.0) > 0.5] if ok else None
+    return chosen
+
+
+def _chosen(indicators: Mapping[str, Variable], result: MilpResult) -> list[str]:
+    """The reactions whose binary variable is on in ``result``."""
+    return [cid for cid, y in indicators.items() if result.values[y.name] > 0.5]
 
 
 def _gap_fill_task(
@@ -261,18 +173,10 @@ def _gap_fill_task(
     expression one at a time, and on a genome-scale reference model that rebuild takes more
     time than the MILP solve itself.
 
-    The closed boundaries, the added binary variables and constraints, and the objective are
-    tracked by cobra and optlang contexts and undone by ``with reference_model:`` on the way
-    out. Two changes are not tracked and are saved and restored by hand: the metabolite
-    constraint bounds that ``apply_task_constraints`` edits directly (as in :func:`_feasible`),
-    and the raw Gurobi parameters ``Threads``, ``Seed``, ``IntFeasTol`` and ``TimeLimit`` that
-    :func:`_set_fill_solver` sets (``model.solver.problem.Params`` is not part of the cobra
-    context system). With ``resolve_ties=True`` on Gurobi, :func:`_resolve_ties_fill` also sets
-    ``MIPGap`` to 0.0 and ``MIPGapAbs`` to 0.4; these two are saved and restored as well.
-    ``reference_model`` is ``prep.ref_model``, which is shared by every sample built from the
-    same :class:`~raven_toolbox.init.PrepData`, so the restored parameters keep the gap-fill of
-    one task (single-threaded, 300 s time limit) from persisting into the extraction of the
-    next sample.
+    The closed boundaries, the task, the added binary variables and constraints, and the
+    objective are undone on the way out. The solver settings are restored by
+    :func:`~raven_toolbox.utils.milp.solve_milp`: ``reference_model`` is ``prep.ref_model``,
+    which is shared by every sample built from the same :class:`~raven_toolbox.init.PrepData`.
 
     Every non-boundary reference reaction that is not in ``present_ids`` is gated by a binary
     (off means no flux), and the cost is minimised subject to the ranged metabolite bounds of
@@ -280,70 +184,33 @@ def _gap_fill_task(
     :class:`~cobra.exceptions.OptimizationError` when there is no candidate, when the task
     cannot be applied to the reference, or when the MILP finds no solution.
     """
-    saved_solver_params = _snapshot_solver_params(reference_model)
-    try:
-        with reference_model:
-            close_model_in_place(reference_model)  # task I/O via the task's b; holds all candidates
-            candidates = [r.id for r in reference_model.reactions
-                          if r.id not in present_ids and not r.boundary]
-            if not candidates:  # nothing to add → task cannot be made feasible
-                raise OptimizationError(f"gap-filling found no candidates for task {task.id!r}.")
-            name_to_id, comp_to_ids = task_name_maps(reference_model)
-            # apply_task_constraints edits these constraint bounds directly, bypassing
-            # cobra's context tracking (same as _feasible) — snapshot before, restore after.
-            met_bounds, _ = _metabolite_bounds(task, name_to_id, comp_to_ids)
-            saved_met_bounds = {
-                mid: (reference_model.constraints[mid].lb, reference_model.constraints[mid].ub)
-                for mid in met_bounds
-            }
-            try:
-                _, error = apply_task_constraints(reference_model, task, name_to_id, comp_to_ids)
-                if error is not None:
-                    raise OptimizationError(
-                        f"task {task.id!r} could not be applied to the reference: {error}"
-                    )
-
-                work = reference_model
-                prob = work.problem
-                extras = []
-                objective_terms = []
-                for cid in candidates:
-                    rxn = work.reactions.get_by_id(cid)
-                    y = prob.Variable(f"_fill_{cid}", type="binary")
-                    # off ⇒ no flux; on ⇒ the reaction's own bounds apply.
-                    extras += [
-                        y,
-                        prob.Constraint(rxn.flux_expression - rxn.upper_bound * y, ub=0.0, name=f"_fillub_{cid}"),
-                        prob.Constraint(rxn.flux_expression - rxn.lower_bound * y, lb=0.0, name=f"_filllb_{cid}"),
-                    ]
-                    objective_terms.append(mul([Real(costs[cid]), y]))
-                work.add_cons_vars(extras)
-                # add() over a flat list, not Python sum() — the latter is O(n²) in sympy and with
-                # thousands of candidates dominates gap-fill runtime (see ftINIT/tINIT, same fix).
-                cost_expr = add(objective_terms)
-                work.objective = prob.Objective(cost_expr, direction="min")
-                _set_fill_solver(work, time_limit, seed)
-                work.slim_optimize()
-                # Accept a near-optimal incumbent (time_limit); only a truly infeasible fill (no
-                # incumbent) means the task cannot be satisfied from the reference.
-                if work.solver.status not in ("optimal", "feasible", "suboptimal", "time_limit") or \
-                        work.variables[f"_fill_{candidates[0]}"].primal is None:
-                    raise OptimizationError(f"gap-filling found no way to make task {task.id!r} feasible.")
-
-                chosen = [cid for cid in candidates
-                          if (work.variables[f"_fill_{cid}"].primal or 0.0) > 0.5]
-                # best-effort: pin the degenerate min-cost fill to the fewest, lowest-id
-                # reactions so the added set does not depend on the solver seed/version.
-                if resolve_ties:
-                    canon = _resolve_ties_fill(work, prob, candidates, cost_expr, time_limit)
-                    if canon is not None:
-                        chosen = canon
-                return chosen
-            finally:
-                for mid, (lb, ub) in saved_met_bounds.items():
-                    _set_constraint_bounds(reference_model.constraints[mid], lb, ub)
-    finally:
-        _restore_solver_params(reference_model, saved_solver_params)
+    settings = replace(RAVEN_MILP_SETTINGS, time_limit=time_limit, seed=seed)
+    with reference_model as work:
+        close_model_in_place(work)  # task I/O via the task's b; holds all candidates
+        candidates = [r.id for r in work.reactions if r.id not in present_ids and not r.boundary]
+        if not candidates:  # nothing to add → task cannot be made feasible
+            raise OptimizationError(f"gap-filling found no candidates for task {task.id!r}.")
+        with applied_task(work, task, *task_name_maps(work)) as error:
+            if error is not None:
+                raise OptimizationError(
+                    f"task {task.id!r} could not be applied to the reference: {error}"
+                )
+            indicators = add_indicators(work, candidates, prefix="_fill_")
+            # add() over a flat list, not Python sum() — the latter is O(n²) in sympy and with
+            # thousands of candidates dominates gap-fill runtime (see ftINIT/tINIT, same fix).
+            cost_expr = add([float(costs[cid]) * y for cid, y in indicators.items()])
+            work.objective = work.problem.Objective(cost_expr, direction="min")
+            result = solve_milp(work.solver, settings)
+            # A solution found at the time limit is accepted, as in RAVEN.
+            if result.objective is None:
+                raise OptimizationError(f"gap-filling found no way to make task {task.id!r} feasible.")
+            chosen = _chosen(indicators, result)
+            # best-effort: pin the degenerate min-cost fill to the fewest, lowest-id
+            # reactions so the added set does not depend on the solver seed/version.
+            if resolve_ties:
+                chosen = _resolve_ties_fill(
+                    work, indicators, cost_expr, result.objective, settings) or chosen
+            return chosen
 
 
 def fill_tasks(
@@ -379,10 +246,9 @@ def fill_tasks(
     model : cobra.Model
         Model to gap-fill. It is copied first unless ``mutate_in_place`` is ``True``.
     reference_model : cobra.Model
-        Model that supplies the candidate reactions. After each gap-fill, the Gurobi parameters
-        ``Threads``, ``Seed``, ``IntFeasTol`` and ``TimeLimit`` (the generic solver timeout on
-        other solvers) are restored. With ``resolve_ties=True`` on Gurobi, ``MIPGap`` and
-        ``MIPGapAbs`` are restored as well.
+        Model that supplies the candidate reactions. Its solver settings are restored after each
+        gap-fill. A model on the scipy solver is copied, because that solver has no integer
+        variables, and solved with HiGHS.
     tasks : Iterable[Task]
         Tasks to make feasible in the result. Tasks with ``should_fail`` are skipped. A task
         that cannot be gap-filled stays infeasible, is listed in ``failed_tasks`` and gives a
@@ -393,7 +259,7 @@ def fill_tasks(
         gives cost 1. ``None`` gives every candidate cost 1.
     time_limit : float or None
         Keyword-only; default 300 s (RAVEN's value). Time limit of each gap-fill MILP in
-        seconds. ``None`` sets no limit with Gurobi. At genome scale the tie-break phases of
+        seconds; ``None`` sets no limit. At genome scale the tie-break phases of
         ``resolve_ties`` can exhaust it; the incumbent is then an unproven tie-break and a
         warning is issued, as in the main extraction.
     seed : int
@@ -430,6 +296,7 @@ def fill_tasks(
     all_costs = {r.id: -min(scores.get(r.id, _DEFAULT_SCORE), _MAX_SCORE)
                  for r in reference_model.reactions if not r.boundary}
 
+    reference_model = integer_model(reference_model)
     present = {r.id for r in out.reactions}
     name_to_id, comp_to_ids = task_name_maps(out)
     n_mets = len(out.metabolites)
