@@ -162,3 +162,39 @@ def test_reduced_model_keeps_template_solver(default):
     finally:
         config.solver = previous
     assert reduced.problem is template.problem
+
+
+def _reactions(spec):
+    m = cobra.Model("order")
+    m.add_metabolites([cobra.Metabolite(x, compartment="c") for x in "abcd"])
+    for rid, (mets, bounds) in spec.items():
+        r = cobra.Reaction(rid, lower_bound=bounds[0], upper_bound=bounds[1])
+        m.add_reactions([r])
+        r.add_metabolites({m.metabolites.get_by_id(k): c for k, c in mets.items()})
+    return m
+
+
+def test_metabolites_are_merged_in_the_order_of_the_model():
+    """a and then c are merged, which gives one group; the order in which the reactions name the
+    metabolites (b, d, a, c) gave two groups. RAVEN merges in the order of the metabolites, and
+    a metabolite whose reaction was merged in the same pass is merged in that pass too."""
+    m = _reactions({"R0": ({"b": -1, "d": 1}, (0, 10)), "R1": ({"a": -1, "c": 1}, (0, 10)),
+                    "R2": ({"c": -1, "d": 1}, (-10, 10)), "R3": ({"b": -1, "a": 1}, (0, 10))})
+    reduced, _, groups, reversed_ = merge_linear(m)
+    assert {r.id: r.reaction for r in reduced.reactions} == {"R0": "b --> d", "R3": "b --> d"}
+    assert groups == [0, 1, 1, 1] and not any(reversed_)
+
+
+def test_merged_reaction_has_the_objective_of_its_reactions():
+    m = _reactions({"IN": ({"a": 1}, (0, 10)), "IN2": ({"a": 1}, (0, 1)),
+                    "R1": ({"a": -1, "b": 1}, (0, 10)), "R2": ({"b": -2, "c": 1}, (0, 10)),
+                    "OUT": ({"c": -1}, (0, 3)), "OUT2": ({"c": -1}, (0, 1))})
+    m.objective = {m.reactions.R2: 3}
+    reduced, *_ = merge_linear(m)
+    assert "R2" not in reduced.reactions
+    assert reduced.reactions.R1.objective_coefficient == pytest.approx(1.5)
+    assert reduced.slim_optimize() == pytest.approx(m.slim_optimize()) == pytest.approx(12)
+    m.objective_direction = "min"
+    m.reactions.OUT.lower_bound = 1
+    reduced, *_ = merge_linear(m)
+    assert reduced.slim_optimize() == pytest.approx(-3)  # the maximum of -3 R2

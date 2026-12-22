@@ -142,7 +142,6 @@
 * Skip `from_compartment` among the target compartments in `add_transport_reactions` (was: a transport from a metabolite to itself, which cobra writes as ` <=> A`)
 * Leave out reactions whose metabolites all cancel in `copy_to_compartment`, with a warning (was: a reaction without metabolites)
 * Remove metabolites that cancel up to rounding in `group_linear_reactions` (was: a coefficient of about 1e-17 stayed)
-* Constrain a reversible reaction in `constrain_reversible_reactions` when its flux range lies on one side of 0 (was: only when one end of the range was 0)
 * Accept infinite bounds in `constrain_reversible_reactions`, and with that in `prep_init_model` (was: `RuntimeError`)
 * Apply the tolerance of RAVEN in `constrain_reversible_reactions` on every solver and restore that of the model (was: Gurobi only, and it stayed on the model)
 
@@ -160,7 +159,7 @@
 * Accept models with infinite bounds in `gap_report` and `remove_no_flux_reactions` (was: an error when a flux was unbounded)
 * Run the flux variability analysis of the whole model twice in `gap_report` (was: once per blocked metabolite)
 * Accept one id as a string for `ignore_mets`, `seeds` and `targets` (was: read as a list of characters)
-* Maximise and minimise a reaction in the search for blocked reactions (`gap_report`, `connect_blocked_reactions`, `gap_fill_fast_lp`) only when no earlier solution has a flux in it (yeast-GEM: 55 s with HiGHS, was: 146 s)
+* Maximise and minimise a reaction in the search for blocked reactions (`gap_report`, `connect_blocked_reactions`, `fill_gaps_fast_lp`) only when no earlier solution has a flux in it (yeast-GEM: 55 s with HiGHS, was: 146 s)
 
 ### Reconstruction
 
@@ -205,6 +204,8 @@
 * Leave out reactions with score 0 from `FtInitResult.on_reactions` (was: a producer of a detected metabolite was included and the next step forced it to carry flux)
 * Treat a gene with score NaN as unscored in `remove_low_score_genes` (was: it could be removed)
 * Count a gene or complex that a rule names twice once in `score_reactions_from_genes` and `remove_low_score_genes`
+* Merge the metabolites of a linear pathway in the order of the model in `merge_linear`, as RAVEN does (was: in the order in which the reactions name them, so another reaction of a group could remain; on yeast-GEM the result equals that of RAVEN)
+* Keep the objective in `merge_linear`: a merged reaction has the summed coefficients of its reactions (was: no objective)
 
 ## 3.0.0b3 (2026-11-22)
 

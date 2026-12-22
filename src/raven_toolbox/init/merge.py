@@ -31,16 +31,19 @@ from collections.abc import Iterable, Mapping
 
 import cobra
 
+from raven_toolbox.utils.solver import maximized_coefficients
+
 _TOL = 1e-12
 
 
 class _Rxn:
     """Mutable working reaction during the merge."""
 
-    __slots__ = ("id", "name", "coeffs", "lb", "ub")
+    __slots__ = ("id", "name", "coeffs", "lb", "ub", "objective")
 
-    def __init__(self, rid, name, coeffs, lb, ub):
+    def __init__(self, rid, name, coeffs, lb, ub, objective):
         self.id, self.name, self.coeffs, self.lb, self.ub = rid, name, coeffs, lb, ub
+        self.objective = objective
 
     @property
     def reversible(self) -> bool:  # RAVEN's rev flag ≡ a negative lower bound
@@ -54,7 +57,8 @@ def merge_linear(
 
     ``no_merge`` reaction ids are never merged. The reduced model carries no genes
     (merging makes GPRs meaningless); scores are remapped with
-    :func:`group_rxn_scores`.
+    :func:`group_rxn_scores`. A merged reaction has the summed objective coefficients of its
+    reactions, for maximisation.
 
     Parameters
     ----------
@@ -70,15 +74,16 @@ def merge_linear(
     group_members: dict[int, set[str]] = {}  # non-zero group -> its original reaction ids
     next_group = 1
 
+    objective = maximized_coefficients(model)
     rxns = [
         _Rxn(r.id, r.name, {m.id: c for m, c in r.metabolites.items()},
-             r.lower_bound, r.upper_bound)
+             r.lower_bound, r.upper_bound, objective.get(r.id, 0.0))
         for r in model.reactions
     ]
 
     def flip(rx: _Rxn) -> None:
         rx.coeffs = {m: -c for m, c in rx.coeffs.items()}
-        rx.lb, rx.ub = -rx.ub, -rx.lb
+        rx.lb, rx.ub, rx.objective = -rx.ub, -rx.lb, -rx.objective
         grp = group_of[rx.id]
         targets = group_members[grp] if grp else (rx.id,)
         for o in targets:
@@ -98,18 +103,19 @@ def merge_linear(
             group_members.setdefault(grp, set()).update(members)
 
     while True:
-        incidence: dict[str, list[int]] = defaultdict(list)
+        # The metabolites are visited in the order of the model, as in RAVEN: the order decides
+        # which reaction of a group remains.
+        incidence: dict[str, set[int]] = {m.id: set() for m in model.metabolites}
         for i, rx in enumerate(rxns):
             for m in rx.coeffs:
-                incidence[m].append(i)
+                incidence[m].add(i)
         degree2 = [m for m, ii in incidence.items() if len(ii) == 2]
 
         merged_some = False
         for met in degree2:
-            involved = [i for i in incidence[met] if met in rxns[i].coeffs]
-            if len(involved) != 2:
-                continue  # one side already merged away this pass
-            a, b = involved
+            if len(incidence[met]) != 2:
+                continue  # an earlier merge of this pass changed its reactions
+            a, b = sorted(incidence[met])
             if rxns[a].id in banned or rxns[b].id in banned:
                 continue
             ca, cb = rxns[a].coeffs[met], rxns[b].coeffs[met]
@@ -148,7 +154,11 @@ def merge_linear(
                 merged[m] += c * ratio
             merged[met] = 0.0
             rxns[r1].coeffs = {m: c for m, c in merged.items() if abs(c) > _TOL}
+            for m in rxns[r2].coeffs:
+                incidence[m].discard(r2)
+                (incidence[m].add if m in rxns[r1].coeffs else incidence[m].discard)(r1)
 
+            rxns[r1].objective += rxns[r2].objective * ratio
             # Most-constraining bounds win (RAVEN scales r2's bounds by the ratio).
             if not math.isinf(rxns[r2].lb):
                 rxns[r1].lb = max(rxns[r1].lb, rxns[r2].lb / ratio)
@@ -193,6 +203,7 @@ def _build_model(template: cobra.Model, rxns: list[_Rxn]) -> cobra.Model:
     reduced.add_reactions(new_rxns)
     for rx, r in zip(rxns, new_rxns, strict=True):
         r.add_metabolites({reduced.metabolites.get_by_id(m): c for m, c in rx.coeffs.items()})
+    reduced.objective = {r: rx.objective for rx, r in zip(rxns, new_rxns, strict=True) if rx.objective}
     return reduced
 
 
