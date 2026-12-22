@@ -179,7 +179,7 @@ def hpa_gene_scores(
     celltype: str | None = None,
     *,
     level_scores: Mapping[str, float] | None = None,
-    multiple_celltype: str = "best",
+    multiple_celltype: str = "max",
 ) -> dict[str, float]:
     """Numeric gene scores from HPA levels for one ``tissue`` (optionally one ``celltype``).
 
@@ -206,13 +206,14 @@ def hpa_gene_scores(
         Keyword-only; default ``None``, which uses :data:`HPA_LEVEL_SCORES`; an empty mapping
         does too, as RAVEN's ``hpaLevelScores``. Score of each HPA level name.
     multiple_celltype : str
-        Keyword-only; default ``"best"``. Selects how the scores of several cell types of a
-        tissue that carry the gene are combined: ``"best"`` is the maximum score (RAVEN
-        default) and ``"average"`` is the mean over the cell types. Any other value raises
-        :class:`ValueError`.
+        Keyword-only; default ``"max"``. Selects how the scores of several cell types of a
+        tissue that carry the gene are combined: ``"max"`` (or ``"best"``) is the maximum score,
+        the default of RAVEN, and ``"average"`` is the mean over the cell types. Any other value
+        raises :class:`ValueError`.
     """
-    if multiple_celltype not in ("best", "average"):
-        raise ValueError(f"multiple_celltype must be 'best' or 'average'; got {multiple_celltype!r}")
+    agg = {"max": "max", "best": "max", "average": "mean"}.get(multiple_celltype)
+    if agg is None:
+        raise ValueError(f"multiple_celltype must be 'max' or 'average'; got {multiple_celltype!r}")
     scores_table = level_score_table(level_scores or HPA_LEVEL_SCORES)
     check_levels(hpa.df, scores_table)
 
@@ -222,7 +223,6 @@ def hpa_gene_scores(
     sub["score"] = sub["level"].map(lambda level: scores_table[str(level).upper()]).astype(float)
     if sub.empty:
         return {}
-    agg = {"best": "max", "average": "mean"}[multiple_celltype]
     return sub.groupby("gene_id")["score"].agg(agg).to_dict()
 
 
@@ -243,7 +243,7 @@ def rna_gene_scores(
     RAVEN's default for ``arrayData.threshold``), and returns ``{gene_id: score}``. As in RAVEN's
     ``scoreModel``, the tissue is compared case-insensitively; when ``rna`` has several names
     that differ only in case, the highest TPM of a gene over those names is used (RAVEN's
-    default ``multipleCellScoring='best'``). A tissue that is not in ``rna`` raises
+    default ``multipleCellScoring='max'``). A tissue that is not in ``rna`` raises
     :class:`ValueError`.
 
     Parameters

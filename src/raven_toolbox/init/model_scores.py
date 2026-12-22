@@ -17,14 +17,11 @@ from dataclasses import dataclass, field
 import cobra
 import numpy as np
 
-from raven_toolbox.init.hpa import HPAData, HPARnaData, check_levels, level_score_table
+from raven_toolbox.init.hpa import HPA_LEVEL_SCORES, HPAData, HPARnaData, hpa_gene_scores
 from raven_toolbox.init.score import gene_scores_from_expression, score_reactions_from_genes
 
-#: RAVEN's ``hpaLevelScores`` (compared case-insensitively).
-RAVEN_HPA_LEVEL_SCORES: dict[str, float] = {
-    "High": 20.0, "Medium": 15.0, "Low": 10.0, "None": -8.0,
-    "Strong": 20.0, "Moderate": 15.0, "Weak": 10.0, "Negative": -8.0, "Not detected": -8.0,
-}
+#: RAVEN's ``hpaLevelScores``, the same table as :data:`~raven_toolbox.init.hpa.HPA_LEVEL_SCORES`.
+RAVEN_HPA_LEVEL_SCORES = HPA_LEVEL_SCORES
 
 
 @dataclass
@@ -83,22 +80,6 @@ def _array_gene_scores(
         {g: v for g, v in current_d.items() if not math.isnan(v)}, average_d)
 
 
-def _hpa_gene_scores(
-    hpa: HPAData, model_genes: set[str], tissue: str, celltype: str | None,
-    multiple_cell_scoring: str, level_scores: Mapping[str, float],
-) -> dict[str, float]:
-    df = hpa.df
-    sel = df["tissue"].str.upper() == tissue.upper()
-    if celltype:
-        sel &= df["celltype"].str.upper() == celltype.upper()
-    sub = df.loc[sel & df["gene_id"].isin(model_genes)]
-    table = level_score_table(level_scores)
-    check_levels(df, table)
-    scored = sub.assign(score=[table[str(lv).upper()] for lv in sub["level"]])
-    agg = {"max": "max", "average": "mean"}[multiple_cell_scoring]
-    return scored.groupby("gene_id")["score"].agg(agg).to_dict()
-
-
 def score_for_init(
     model: cobra.Model,
     hpa: HPAData | None,
@@ -153,7 +134,7 @@ def score_for_init(
         ``"average"`` the mean. Any other value raises ``ValueError``.
     hpa_level_scores : Mapping[str, float] or None
         Keyword-only. Score of each HPA level name, compared case-insensitively. ``None`` and
-        an empty mapping use :data:`RAVEN_HPA_LEVEL_SCORES`.
+        an empty mapping use :data:`~raven_toolbox.init.hpa.HPA_LEVEL_SCORES`.
     data_precedence : str
         Keyword-only; default ``"gene"``. ``"gene"`` lets an HPA gene score replace an
         expression score of the same gene. ``"reaction"`` scores a reaction from HPA alone if
@@ -185,9 +166,10 @@ def score_for_init(
     genes = {g.id for g in model.genes}
     array = (_array_gene_scores(transcr, genes, tissue, celltype, multiple_cell_scoring)
              if transcr is not None else {})
-    protein = (_hpa_gene_scores(hpa, genes, tissue, celltype, multiple_cell_scoring,
-                                hpa_level_scores or RAVEN_HPA_LEVEL_SCORES)
-               if hpa is not None else {})
+    protein = {} if hpa is None else {
+        gene: score for gene, score in hpa_gene_scores(
+            hpa, tissue, celltype, level_scores=hpa_level_scores,
+            multiple_celltype=multiple_cell_scoring).items() if gene in genes}
     gene_scores = {**array, **protein}
     kw = {"isozyme_scoring": isozyme_scoring, "complex_scoring": complex_scoring}
     if data_precedence == "gene":
