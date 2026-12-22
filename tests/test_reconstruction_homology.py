@@ -256,6 +256,14 @@ def _two_templates(pairs1, pairs2, rxn1="R_T1", rxn2="R_T2"):
     return [t1, t2], hits
 
 
+def test_templates_are_used_in_the_given_order_by_default():
+    """Both templates map N1; a gene gives reactions from one template unless all are combined."""
+    templates, hits = _two_templates([("Y", "N1")], [("X", "N1")])
+    assert _rules(get_model_from_homology(templates, hits, "N")) == {"R_T1": "N1"}
+    assert _rules(get_model_from_homology(templates[::-1], hits, "N")) == {"R_T2": "N1"}
+    assert _rules(get_model_from_homology(templates, hits, "N", preferred_order="all")) == {"R_T1": "N1", "R_T2": "N1"}
+
+
 def test_preferred_order_removes_a_gene_that_maps_to_a_taken_gene():
     templates, hits = _two_templates([("Y", "N1")], [("X", "N1"), ("X", "N2")])
     first = get_model_from_homology(templates, hits, "N", preferred_order=["T1", "T2"])
@@ -263,7 +271,7 @@ def test_preferred_order_removes_a_gene_that_maps_to_a_taken_gene():
     assert "X" not in first.gene_map.get("T2", {})
     second = get_model_from_homology(templates, hits, "N", preferred_order=["T2", "T1"])
     assert _rules(second) == {"R_T2": "N1 or N2"}
-    assert _rules(get_model_from_homology(templates, hits, "N")) == {"R_T1": "N1", "R_T2": "N1 or N2"}
+    assert _rules(get_model_from_homology(templates, hits, "N", preferred_order="all")) == {"R_T1": "N1", "R_T2": "N1 or N2"}
 
 
 def test_preferred_order_without_shared_genes_merges_in_given_order():
@@ -432,7 +440,8 @@ def test_only_genes_in_models_compares_with_the_template_of_the_hit():
     rows = [("A", "a1", 90), ("A", "x", 200), ("B", "x", 200)]
     hits = pd.concat([make_ortholog_hits([(gene, "N1")], mid, "N").assign(bitscore=score)
                       for mid, gene, score in rows], ignore_index=True)
-    result = get_model_from_homology(templates, hits, "N", strictness=3, only_genes_in_models=True)
+    result = get_model_from_homology(templates, hits, "N", strictness=3, only_genes_in_models=True,
+                                     preferred_order="all")
     assert _rules(result) == {"R_a1": "N1", "R_x": "N1"}
 
 
