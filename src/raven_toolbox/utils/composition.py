@@ -70,7 +70,9 @@ def guess_composition(
     Modifies ``model`` in place: resolved metabolites get their ``formula``
     (and ``elements``) set. Metabolites sharing a name (for example the same
     compound in different compartments) are resolved and assigned together,
-    since composition does not depend on compartment.
+    since composition does not depend on compartment. A metabolite without a formula takes the
+    one of the first metabolite with the same name that has one; a formula that is in the model
+    is not changed.
 
     Parameters
     ----------
@@ -87,7 +89,7 @@ def guess_composition(
     -----
     The result is correct only if the existing formulas and reactions are
     correct. A warning is issued if a metabolite would need inconsistent
-    compositions from different reactions, so the function can also check a
+    compositions from different reactions, or a negative number of atoms, so the function can also check a
     model for such errors. Wrong pre-existing formulas are not detected by a
     successful completion.
 
@@ -108,6 +110,15 @@ def guess_composition(
 
     original_missing = {species_name(met) for met in model.metabolites if not met.formula}
     guessed: list[str] = []
+    for name in sorted(original_missing):
+        known = next((met.formula for met in by_name[name] if met.formula), None)
+        if known is None:
+            continue
+        for met in by_name[name]:
+            met.formula = met.formula or known
+        if print_results:
+            print(f'Predicted composition for "{name}" to be {known}')
+        guessed.append(name)
 
     predicted = True
     while predicted:
@@ -138,15 +149,14 @@ def guess_composition(
                     if not all_known:
                         continue
 
-                    comp = {el: v for el, v in net.items() if abs(v) > _ZERO_TOL}
-                    if not comp:  # an exchange reaction, or the other metabolites cancel out
+                    # the number of each atom that balances the reaction
+                    atoms = {el: -v / coeff for el, v in net.items() if abs(v) > _ZERO_TOL}
+                    if not atoms:  # an exchange reaction, or the other metabolites cancel out
                         continue
-                    signs = {v > 0 for v in comp.values()}
-                    if len(signs) > 1:
+                    if min(atoms.values()) < 0:
                         status = "contradiction"
                         break
 
-                    atoms = {el: abs(v) / abs(coeff) for el, v in comp.items()}
                     if current_comp is None:
                         current_comp = atoms
                     keys = set(current_comp) | set(atoms)

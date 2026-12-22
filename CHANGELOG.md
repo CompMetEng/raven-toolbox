@@ -113,6 +113,8 @@
 * Raise `ValueError` for a NaN score in `ConfidenceEntry` (was: score 1)
 * Do not count an empty `pubmed` annotation as a citation in `score_gene_association_confidence`
 * Update the first of several reactions with the same stoichiometry in `batch_curate`, as RAVEN does (was: the last)
+* Keep the formulas of the model in `guess_composition` and copy them to metabolites with the same name (was: a guess from an unbalanced reaction replaced them)
+* Refuse a composition with a negative number of atoms in `guess_composition` (was: the sign was dropped)
 
 ### Conditions
 
