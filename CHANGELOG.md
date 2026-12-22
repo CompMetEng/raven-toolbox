@@ -91,6 +91,7 @@
 
 * Assign SBO:0000243 (gene) to genes in `add_sbo_terms` (#212)
 * Skip exchange reactions in `guess_composition` (was: an endless loop, or no formula for a metabolite with an exchange reaction)
+* Read identifiers as text in `load_delta_g` (was: an identifier such as `0012` or `NA` was read as a number or a missing value and matched nothing)
 
 ### Model I/O
 

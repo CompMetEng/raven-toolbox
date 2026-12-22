@@ -69,7 +69,8 @@ def load_delta_g(
         The number of entities that were recorded (that is, matched the file and
         carried a value).
     """
-    df = pd.read_csv(path, sep=_delimiter(path, sep))
+    # as text: an identifier can look like a number (1234) or a missing value (NA)
+    df = pd.read_csv(path, sep=_delimiter(path, sep), dtype=str, keep_default_na=False)
     if id_column is None or value_column is None:
         if df.shape[1] < 2:
             raise ValueError(f"{path} has {df.shape[1]} column(s), expected at least 2")
