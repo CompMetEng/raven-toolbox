@@ -170,3 +170,19 @@ def test_of_metabolites_sharing_a_name_and_compartment_only_the_first_is_kept():
     task = Task(id="MAKE_T", outputs=[("T[c]", 0.0, 1000.0)])
     prep = prep_init_model(model, [task], ext_comp="e", scale=False)
     assert [m.id for m in prep.ref_model.metabolites] == ["A_e", "B_c", "C_c", "T_c"]
+
+
+def test_a_task_can_use_a_metabolite_that_the_medium_lacks():
+    """The first simplification keeps reactions that are blocked only by the bounds of exchanges."""
+    m = cobra.Model("medium")
+    a, b, a_e, b_e = (cobra.Metabolite(i, name=i[0], compartment=i[-1])
+                      for i in ("a_c", "b_c", "a_e", "b_e"))
+    for rid, mets in {"EX_a": {a_e: -1}, "ta": {a_e: -1, a: 1}, "ta_out": {a: -1, a_e: 1}, "R": {a: -1, b: 1},
+                      "tb": {b: -1, b_e: 1}, "EX_b": {b_e: -1}}.items():
+        r = cobra.Reaction(rid, lower_bound=0, upper_bound=1000)
+        m.add_reactions([r])
+        r.add_metabolites(mets)
+    task = Task(id="t", inputs=[("a[e]", 1.0, 1.0)], outputs=[("b[e]", 1.0, 1.0)])
+    prep = prep_init_model(m, [task])
+    assert {"ta", "R", "tb"} <= {r.id for r in prep.ref_model.reactions}
+    assert prep.essential_rxns

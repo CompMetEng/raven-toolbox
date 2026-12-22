@@ -356,12 +356,14 @@ def prep_init_model(
         # flux — zero-interval, topological dead-ends, then FVA-blocked (deleteMinMax).
         # Without the FVA-blocked and zero-interval passes the MILP runs on a ~10% larger
         # model and reaches a different (bypass-heavy) optimum.
+        # The exchanges are open in the last pass: a task sets its own uptake, so it can need a
+        # reaction that is blocked only by the medium of the template.
         # prepINITModel removes the reactions but keeps every metabolite through the task check;
         # it removes the unused metabolites afterwards, except those that tasks name (below).
         template_order = {m.id: i for i, m in enumerate(ref_model.metabolites)}
         before = list(ref_model.metabolites)
         simplify_model(ref_model, delete_zero_interval=True, delete_dead_end=True,
-                       delete_no_flux=True)
+                       delete_no_flux=True, open_exchanges=True)
         lost = [m for m in before if m.id not in ref_model.metabolites]
         if lost and tasks is not None:
             restored = [cobra.Metabolite(m.id, formula=m.formula, name=m.name, charge=m.charge,

@@ -404,6 +404,20 @@ def test_no_flux_honours_reserved_and_prunes_orphans():
     assert "ORPH" not in m.metabolites
 
 
+@pytest.mark.parametrize("open_exchanges, removed", [(None, ["EX_a", "R", "EX_b"]), (True, [])])
+def test_no_flux_uses_the_bounds_of_the_medium(open_exchanges, removed):
+    """The default tests the current bounds of the exchange reactions, as RAVEN deleteMinMax."""
+    m = cobra.Model("medium")
+    m.add_metabolites([cobra.Metabolite(x, compartment="e") for x in ("a", "b")])
+    add_reactions_from_equations(m, [
+        {"id": "EX_a", "equation": "a --> ", "bounds": (0, 1000)},  # no uptake of a
+        {"id": "R", "equation": "a --> b", "bounds": (0, 1000)},
+        {"id": "EX_b", "equation": "b --> ", "bounds": (0, 1000)},
+    ])
+    options = {} if open_exchanges is None else {"open_exchanges": open_exchanges}
+    assert remove_no_flux_reactions(m, **options) == removed
+
+
 def test_no_flux_keeps_the_genes_of_removed_reactions():
     m = _zero_model()
     m.reactions.get_by_id("R2").bounds = (0, 1000)

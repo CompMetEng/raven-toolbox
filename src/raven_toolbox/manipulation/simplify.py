@@ -155,7 +155,7 @@ def remove_zero_interval_reactions(
 def remove_no_flux_reactions(
     model: cobra.Model,
     *,
-    open_exchanges: bool = True,
+    open_exchanges: bool = False,
     reserved: Iterable[str] | None = None,
 ) -> list[str]:
     """Remove reactions that cannot carry flux under the tested bounds (RAVEN ``deleteMinMax``).
@@ -172,11 +172,10 @@ def remove_no_flux_reactions(
     model : cobra.Model
         Model modified in place.
     open_exchanges : bool
-        With ``True`` (the default) the reactions in ``model.exchanges`` are first
-        opened to at least ``(-1000, 1000)``; sink and demand reactions and all internal
-        bounds keep their current values, so a reaction blocked only by one of those is
-        still removed. With ``False`` the current bounds are used, as in RAVEN's
-        ``deleteMinMax``, which can remove more reactions.
+        With ``False`` (the default) the current bounds are used, as in RAVEN's
+        ``deleteMinMax``. With ``True`` the reactions in ``model.exchanges`` are first
+        opened to at least ``(-1000, 1000)``, so a reaction that is blocked only by the medium
+        is kept; sink and demand reactions and all internal bounds keep their current values.
     reserved : Iterable[str] or None
         Reaction ids that are never removed. The default ``None`` reserves none.
     """
@@ -553,7 +552,7 @@ def simplify_model(
     group_linear: bool = False,
     constrain_reversible: bool = False,
     reserved: Iterable[str] | None = None,
-    open_exchanges: bool = True,
+    open_exchanges: bool = False,
 ) -> None:
     """Reduce a model by the selected simplification modes (RAVEN ``simplifyModel``).
 
@@ -592,7 +591,7 @@ def simplify_model(
         group-linear modes (the duplicates mode ignores them, as in RAVEN). The default
         ``None`` reserves none.
     open_exchanges : bool
-        Passed to the no-flux mode. The default is ``True``.
+        Passed to the no-flux mode. The default is ``False``.
     """
     if delete_duplicates:
         contract_model(model)
