@@ -205,8 +205,6 @@ def trace_flux_path(
 
             consumers = []
             for consumer in ordered_consumers(met):
-                if consumer.id in rpath:
-                    continue  # no revisiting
                 consumer_coeff = consumer.metabolites[met]
                 consumer_flux = _flux(fluxes, consumer.id)
                 if consumer_coeff * consumer_flux < -cutoff:
@@ -214,9 +212,12 @@ def trace_flux_path(
             if not consumers:
                 continue
 
+            # The consumers that are already on the path take their share as well.
             total_consumed = sum(abs(c * f) for _, c, f in consumers)
 
             for consumer, c, f in consumers:
+                if consumer.id in rpath:
+                    continue  # no revisiting
                 new_frac = frac * (abs(c * f) / total_consumed)
 
                 if new_frac > best_at_node[consumer.id] or consumer.id == to_rxn:

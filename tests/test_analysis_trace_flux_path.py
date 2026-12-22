@@ -175,3 +175,16 @@ def test_a_currency_name_with_a_compartment_blocks_the_path(junction_model):
     atp = model.metabolites.atp_c
     atp.id, atp.name = "s_0434", "ATP [cytoplasm]"
     assert trace_flux_path(model, fluxes, "R1", "R5").reactions == []
+
+
+def test_a_consumer_on_the_path_takes_its_share_of_the_flux():
+    """X2 makes 10 C, of which X1 (already on the path) takes 5 and R5 takes 5."""
+    m = cobra.Model("cycle")
+    a, b, c, f = (cobra.Metabolite(x, compartment="c") for x in ("A", "B", "C", "F"))
+    for rid, stoich in (("X1", {a: -1, c: -1, b: 1}), ("X2", {b: -1, c: 2}), ("R5", {c: -1, f: 1})):
+        rxn = cobra.Reaction(rid, lower_bound=0, upper_bound=1000)
+        rxn.add_metabolites(stoich)
+        m.add_reactions([rxn])
+    result = trace_flux_path(m, {"X1": 5, "X2": 5, "R5": 5}, "X1", "R5")
+    assert result.reactions == ["X1", "X2", "R5"]
+    assert result.cumulative_fraction == pytest.approx(0.5)

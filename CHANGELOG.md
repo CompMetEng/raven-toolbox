@@ -52,6 +52,7 @@
 * Raise `SamplingError` for infinite bounds in `random_sampling` with `"achr"` and `"chrr"`, as with `"crhmc"` (was: `TypeError` or `OptimizationError`)
 * Give a p-value of 0 the Z-score of the smallest double in `reporter_metabolites`, 37.5 (was: 15, below the Z-score of a p-value of 1e-60)
 * Leave out reactions in `fseof` whose flux changes by less than 1e-5 of its maximum (was: a constant flux was reported as a target because of the tolerance of the pFBA)
+* Divide the flux in `trace_flux_path` over all consumers of a metabolite (was: without those already on the path, so `cumulative_fraction` was too high in a cycle)
 
 ### Solvers
 
