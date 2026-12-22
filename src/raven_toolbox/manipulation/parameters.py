@@ -232,9 +232,10 @@ def set_exchange_bounds(
         for rxn in exch_rxns:
             if rxn in touched:
                 continue
+            lower, upper = rxn.bounds
             if direction == "backward":
-                rxn.bounds = (0.0, max(rxn.upper_bound, 0.0))
+                rxn.bounds = (max(lower, 0.0), max(upper, 0.0))
             else:
-                rxn.bounds = (min(rxn.lower_bound, 0.0), 0.0)
+                rxn.bounds = (min(lower, 0.0), min(upper, 0.0))
 
     return unused

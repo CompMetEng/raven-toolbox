@@ -180,3 +180,17 @@ def test_variance_bounds_accept_a_numpy_integer():
     r.add_metabolites({cobra.Metabolite("a_c", compartment="c"): -1})
     set_variance_bounds(m, "R", np.int64(5), 10)
     assert r.bounds == pytest.approx((4.75, 5.25))
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_exchange_bounds_close_others_keeps_a_forced_export(sign):
+    m = cobra.Model("t")
+    export = {"EX_a": (-10, 1000), "EX_b": (5, 1000), "EX_c": (-1000, -5)}
+    for rid, (lo, hi) in export.items():
+        rxn = cobra.Reaction(rid)
+        rxn.add_metabolites({cobra.Metabolite(rid[3:], compartment="e"): sign})
+        rxn.bounds = (lo, hi) if sign < 0 else (-hi, -lo)
+        m.add_reactions([rxn])
+    set_exchange_bounds(m, "a", 0, 0)
+    expected = {"EX_a": (0, 0), "EX_b": (5, 1000) if sign < 0 else (-1000, -5), "EX_c": (0, 0)}
+    assert {r.id: r.bounds for r in m.reactions} == expected

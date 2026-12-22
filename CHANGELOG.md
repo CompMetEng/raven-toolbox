@@ -169,6 +169,7 @@
 * Count a reaction that only runs backwards in that direction alone in `remove_dead_end_reactions` (was: in both directions, so metabolites that nothing consumes were kept)
 * Let `sort_model(sort_reaction_order=True)` reverse the reversible reaction of a subsystem with only one (was: only in subsystems with two or more)
 * Keep the gene rule when an empty rule is appended with `change_gene_reaction_rules(..., replace=False)` (was: the rule was removed)
+* Keep a forced export in `set_exchange_bounds(..., close_others=True)` (was: its bound was set to 0)
 
 ### Gap filling
 
