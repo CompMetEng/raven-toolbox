@@ -280,7 +280,32 @@ def test_a_solve_after_changes_of_objective_and_bounds_starts_from_scratch(monke
     model.objective = "Biomass_Ecoli_core"
     model.reactions.PGI.bounds = (-1000, 1000)
     assert model.slim_optimize() == pytest.approx(0.8739215069684303)
+    model.reactions.Biomass_Ecoli_core.add_metabolites({"atp_c": -10.0})  # reduced costs change too
+    model.slim_optimize()
+    assert continued == [False, False]
+
+
+def test_a_solve_after_an_unbounded_one_and_new_bounds_starts_from_scratch(monkeypatch):
+    """The basis of an unbounded problem is not dual feasible."""
+    continued = []
+
+    class Recorder(highspy.Highs):
+        def run(self):
+            continued.append(self.getBasis().valid)
+            return super().run()
+
+    monkeypatch.setattr(highs_interface.highspy, "Highs", Recorder)
+    x, y = (highs_interface.Variable(n, lb=0) for n in "xy")
+    model = highs_interface.Model(name="unbounded")
+    model.add([x, y, highs_interface.Constraint(x - y, ub=1, name="c")])
+    model.objective = highs_interface.Objective(x + y, direction="max")
+    assert model.optimize() != "optimal"
+    continued.clear()
+    x.ub = 5
+    y.ub = 3
+    assert model.optimize() == "optimal"
     assert continued == [False]
+    assert model.objective.value == pytest.approx(7)
 
 
 def test_a_solve_after_a_change_of_the_bounds_has_an_iteration_limit(monkeypatch):

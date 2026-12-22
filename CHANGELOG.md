@@ -75,9 +75,9 @@
 * Raise `TypeError` for an unknown keyword in `optimize_model`
 * Limit the default number of processes of cobra to the CPUs that the process may use when raven_toolbox is imported (was: the CPUs of the machine less one, for example 63 processes in a batch job with 2 CPUs); a number set in `cobra.Configuration().processes` stays
 * New: `utils.solver.keep_infeasible` stops optlang from solving an infeasible problem again with the presolver of GLPK, which accepts violations of up to 1e-3 at any tolerance; `set_raven_tolerance` applies it
-* Solve again from scratch in the HiGHS interface when a solve that continues from the previous basis takes more iterations than the model has rows (was: no limit; some solves of a flux variability analysis of Human-GEM did not end in 100 minutes)
-* Solve a linear program in the HiGHS interface with the interior-point method when the simplex method from scratch takes more than ten iterations per row (was: no limit)
-* Start from scratch in the HiGHS interface when both the objective and the bounds or constraints changed since the last solve (was: continued from the previous basis, which crashed HiGHS 1.16.1 in the removal of loops from Human-GEM)
+* Solve again from scratch in the HiGHS interface when a solve that continues from the previous basis takes more iterations than the model has rows, and more than 1000 (was: no limit; some solves of a flux variability analysis of Human-GEM did not end in 100 minutes)
+* Solve a linear program in the HiGHS interface with the interior-point method when the simplex method from scratch takes more than ten iterations per row, and more than 10000 (was: no limit)
+* Start from scratch in the HiGHS interface when both the objective or a coefficient and the bounds or constraints changed since the last solve, or when that solve gave no optimum and left no usable basis (was: continued from the previous basis, which crashed HiGHS 1.16.1 in the removal of loops from Human-GEM)
 
 ### Lipids
 

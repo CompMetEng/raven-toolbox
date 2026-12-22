@@ -116,8 +116,8 @@ class Problem:
         self._status = None
         self._solution = None
         self._objective_value = None
-        self._structure_changed = True
-        self._cost_changed = True
+        self._primal_lost = True  # whether the basis can have lost primal and dual feasibility
+        self._dual_lost = True
         self.presolve_auto = True  # presolve only a solve that starts from scratch
         self.highs.changeObjectiveSense(highspy.ObjSense.kMaximize)
 
@@ -149,7 +149,7 @@ class Problem:
 
     def _invalidate(self):
         """Forget the solution after a change other than the cost vector."""
-        self._structure_changed = True
+        self._primal_lost = True
         self._reset_solution()
 
     def _reset_solution(self):
@@ -164,11 +164,11 @@ class Problem:
         # simplex continues from it (flux variability analysis); the dual simplex declared many of
         # those solves infeasible and was several times slower (yeast-GEM). Any other change, and
         # the first solve, leave the choice to HiGHS, which is faster from scratch (Human-GEM).
-        only_cost_changed = not self._structure_changed and h.getBasis().valid
-        if self._cost_changed and self._structure_changed:
-            # The basis is then neither primal nor dual feasible, and HiGHS 1.16.1 can crash when it
-            # continues from it (loop removal in Human-GEM). After a change of the bounds alone, as in
-            # a deletion, it is dual feasible and continuing is about 25 times faster.
+        only_cost_changed = not self._primal_lost and h.getBasis().valid
+        if self._primal_lost and self._dual_lost and not self._integer:
+            # HiGHS 1.16.1 can crash when it continues from a basis that is neither primal nor dual
+            # feasible (loop removal in Human-GEM). After an optimum and a change of the bounds alone,
+            # as in a deletion, continuing is about 25 times faster than starting from scratch.
             h.clearSolver()
         continued = h.getBasis().valid
         h.setOptionValue("simplex_strategy", _PRIMAL_SIMPLEX if only_cost_changed else _CHOOSE_SIMPLEX)
@@ -178,7 +178,6 @@ class Problem:
             # a presolved solve discards the basis, so it only pays when there is none to continue from
             h.setOptionValue("presolve", "off" if only_cost_changed else "choose")
         h.run()
-        self._structure_changed = self._cost_changed = False
         status = _status_of(h.getModelStatus())
         # the primal simplex can also end without a verdict or as infeasible
         failed = {interface.ITERATION_LIMIT}
@@ -202,6 +201,9 @@ class Problem:
             finally:
                 h.setOptionValue("solver", "choose")
         self._status = status
+        # an unbounded problem leaves a primal feasible basis, an infeasible one a dual feasible basis
+        self._primal_lost = status not in (interface.OPTIMAL, interface.UNBOUNDED)
+        self._dual_lost = status not in (interface.OPTIMAL, interface.INFEASIBLE)
         n_col, n_row = h.getNumCol(), h.getNumRow()
         nan_cols, nan_rows = np.full(n_col, np.nan), np.full(n_row, np.nan)
         if n_col == 0 and n_row == 0:
@@ -366,6 +368,7 @@ class Problem:
         row = self._con_index[name]
         for variable, coefficient in coefficients.items():
             self.highs.changeCoeff(row, self._var_index[variable], float(coefficient))
+        self._dual_lost = True
         self._invalidate()
 
     def change_constraint_name(self, old, new):
@@ -393,7 +396,7 @@ class Problem:
             h.changeColsCost(len(idx), idx, np.array(list(self._objective.values())))
         self.set_offset(offset)
         self.set_direction(direction)
-        self._cost_changed = True
+        self._dual_lost = True
         self._reset_solution()
 
     def update_objective(self, coefficients):
@@ -409,7 +412,7 @@ class Problem:
                 self._objective[name] = float(value)
             else:
                 self._objective.pop(name, None)
-        self._cost_changed = True
+        self._dual_lost = True
         self._reset_solution()
 
     def set_offset(self, offset):
@@ -423,7 +426,7 @@ class Problem:
         self._direction = direction
         sense = highspy.ObjSense.kMaximize if direction == "max" else highspy.ObjSense.kMinimize
         self.highs.changeObjectiveSense(sense)
-        self._cost_changed = True
+        self._dual_lost = True
         self._reset_solution()
 
 
