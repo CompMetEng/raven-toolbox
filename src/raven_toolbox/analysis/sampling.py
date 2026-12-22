@@ -125,14 +125,14 @@ def random_sampling(
     seed:
         Seed for reproducible chains and draws.
     thinning:
-        ``achr`` and ``chrr``: Markov-chain steps between recorded samples (default 100).
+        ``achr`` and ``chrr``: Markov-chain steps between recorded samples (default 1000 for
+        ``achr`` and 100 for ``chrr``).
         ``crhmc`` chooses its own thinning from the effective sample size and ignores this
         argument (with a warning if it is given, also when ``crhmc`` is the default method; add
         ``method="achr"`` to keep the former behaviour of a call that sets it).
         On genome-scale models (>2000 reactions) consecutive samples remain strongly
         correlated at the default, and independent chains can disagree. Options for
-        genome-scale analyses are increasing thinning substantially (≥1000), increasing
-        n_samples, or assessing sample quality with an ESS or R-hat diagnostic (see the
+        genome-scale analyses are ``crhmc``, or assessing sample quality with an ESS or R-hat diagnostic (see the
         `sampling convergence calibration study
         <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/sampling-convergence-calibration.md>`_
         on raven-docs).
@@ -207,7 +207,7 @@ def random_sampling(
             model, n_samples, seed=seed, thinning=thinning, warmup=warmup, n_proc=n_proc, options=crhmc_options,
         )
     if thinning is None:
-        thinning = 100
+        thinning = 1000 if chosen == "achr" else 100
     if warmup is None:
         warmup = 1000
     if chosen in ("achr", "chrr") and not np.isfinite([r.bounds for r in model.reactions]).all():

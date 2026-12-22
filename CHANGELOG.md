@@ -39,6 +39,9 @@
 * Convert a metabolite in `metabolite_mass` from mmol/gDW to g/gDW in a component with `mass_strategy="grams"`, as RAVEN does (was: the entry was ignored)
 * Remove the option `variant` of `fill_gaps_fast_lp` with the variant `"swift"`, as RAVEN does (was: `"fast"`, now the only method, or `"swift"`, which maximised the flux of the template reactions and could return a different set in each run)
 * Change the default `min_score_ratio_g` of `assign_kos` and `get_kegg_model_from_sequences` to 1.0, so that a gene keeps its best KO, as in RAVEN (was: 0.9)
+* Use the order of `models` in `get_model_from_homology` when `preferred_order` is not given, so that a gene gives reactions from one template, as in RAVEN; `preferred_order="all"` combines all templates (was: the default)
+* Set the default tolerance of cobra to 1e-9 when it is imported with raven_toolbox (was: 1e-7); `cobra.Configuration().tolerance` changes it
+* Change the default `thinning` of `random_sampling(..., method="achr")` to 1000 (was: 100) and `max_time` of `sample_crhmc` to 8 hours (was: 1 hour), as in RAVEN
 * Compare expression with 1 TPM in `ftinit`, `score_for_init` and `rna_gene_scores` when no threshold or reference is given, the standard for ftINIT, as in RAVEN (was: the mean of each gene over all samples)
 
 ### Analysis

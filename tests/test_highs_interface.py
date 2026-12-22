@@ -18,7 +18,7 @@ from optlang import (  # noqa: F401  (generic classes)
 )
 
 from raven_toolbox.utils import highs_interface
-from raven_toolbox.utils.solver import set_default_solver
+from raven_toolbox.utils.solver import set_default_solver, set_default_tolerance
 
 highs_interface.register_highs_interface()
 
@@ -225,6 +225,16 @@ def test_default_solver_is_highs_without_gurobi(monkeypatch):
     model = load_model("textbook")
     assert type(model.solver).__module__ == "raven_toolbox.utils.highs_interface"
     assert model.slim_optimize() == pytest.approx(0.8739215, abs=1e-6)
+
+
+def test_default_tolerance_of_new_models(monkeypatch):
+    config = cobra.Configuration()
+    monkeypatch.setattr(config, "tolerance", 1e-7)
+    assert set_default_tolerance() == 1e-9
+    model = load_model("textbook")
+    assert model.tolerance == model.solver.configuration.tolerances.feasibility == 1e-9
+    config.tolerance = 1e-6  # a value that the user has set
+    assert set_default_tolerance() == 1e-6
 
 
 def test_constraint_expression_after_removing_a_variable():

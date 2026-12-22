@@ -278,7 +278,10 @@ def get_model_from_homology(
         case-insensitively.
     model_for : str
         Id of the organism the draft model is built for, as it appears in ``hits``.
-    preferred_order : Sequence[str] or None
+    preferred_order : Sequence[str], "all" or None
+        Order of the templates by id. The default None is the order of ``models``, so the closest
+        organism should come first. ``"all"`` combines the reactions of all templates, with a copy
+        of a reaction from each template that has it (the default in earlier versions).
         Breaks ties when more than one template maps the same new-organism gene: the gene is
         mapped to the earlier template in the list, and a gene of a later template that maps
         to any gene an earlier template already maps loses all its mappings. It counts as a
@@ -455,10 +458,11 @@ def get_model_from_homology(
             "or use the accession alone for UniProt headers such as 'sp|P33284|HXK_KLULA'."
         )
 
-    order = [str(x) for x in preferred_order] if preferred_order else model_ids
+    use_order = preferred_order != "all" and len(models) > 1
+    order = [str(x) for x in preferred_order] if preferred_order and preferred_order != "all" else model_ids
     if left_out := [mid for mid in model_ids if mid not in order]:
         raise ValueError(f"preferred_order does not contain the templates {left_out}")
-    if preferred_order and len(models) > 1:
+    if use_order:
         ortho = _apply_preferred_order(ortho, order)
 
     draft = _transfer(model_by_id, ortho, model_for, complex_policy, keep_gene_free, preserve_notes)
@@ -474,7 +478,7 @@ def get_model_from_homology(
             model_genes=model_genes, max_evalue=max_evalue,
             min_align_len=min_align_len, min_identity=review_identity,
         )
-        if preferred_order and len(models) > 1:
+        if use_order:
             loose_ortho = _apply_preferred_order(loose_ortho, order)
         loose = _transfer(
             model_by_id, loose_ortho, model_for, complex_policy, keep_gene_free, preserve_notes)
