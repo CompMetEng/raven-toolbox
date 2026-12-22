@@ -206,3 +206,22 @@ def test_the_objective_over_all_reactions_is_set_once(two_independent_gaps, monk
     assert len(result.candidates_per_reaction) > 1
     assert len(calls) == 1
     assert coefficients == [{1.0}] * len(result.candidates_per_reaction)
+
+
+def test_keeps_a_template_reaction_with_a_small_flux():
+    """r1 uses 0.01 of B, so T1 carries 1e-6 when r1 carries epsilon (1e-4)."""
+    draft = cobra.Model("draft")
+    exa = cobra.Reaction("EX_A", lower_bound=-1000, upper_bound=0)
+    r1 = cobra.Reaction("r1", lower_bound=0, upper_bound=1000)
+    exd = cobra.Reaction("EX_D", lower_bound=0, upper_bound=1000)
+    draft.add_reactions([exa, r1, exd])
+    a, b, d = _met("A_c"), _met("B_c"), _met("D_c")
+    exa.add_metabolites({a: -1})
+    r1.add_metabolites({a: -1, b: -0.01, d: 1})
+    exd.add_metabolites({d: -1})
+    template = cobra.Model("template")
+    t1 = cobra.Reaction("T1", lower_bound=0, upper_bound=1000)
+    t1.add_metabolites({_met("B_c"): 1})
+    template.add_reactions([t1])
+    result = fill_gaps_fast_lp(draft, template, verbose=False, n_proc=1)
+    assert result.added_reactions == ["T1"]

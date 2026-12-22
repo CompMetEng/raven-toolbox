@@ -25,6 +25,9 @@ from raven_toolbox.gapfilling.fill import carrying_flux, flux_ranges
 from raven_toolbox.gapfilling.templates import add_from_templates, as_models, unique_templates
 from raven_toolbox.utils.solver import optimize_model
 
+# error of a flux in the solution of a solver; the LP minimises the fluxes, so a larger one is needed
+_ACTIVE_FLUX = 1e-7
+
 
 @dataclass
 class FastLPResult:
@@ -77,7 +80,9 @@ def _solve_core(
     ``blocked_rid`` is forced to a flux of at least ``epsilon``, in the direction that ``reverse``
     names. The direction has to be possible: the presolver of GLPK reports an LP that is infeasible
     by less than 1e-3 as feasible. The LP minimises the sum of the absolute fluxes of all other
-    reactions; ``working`` has the objective of :func:`_minimise_total_flux`. A template reaction is returned when its absolute flux is above ``epsilon / 2``.
+    reactions; ``working`` has the objective of :func:`_minimise_total_flux`. A
+    template reaction is returned when its absolute flux is above ``_ACTIVE_FLUX``. It can carry
+    less than ``epsilon``, for example when it makes a metabolite with a small coefficient.
     """
     with working as m:
         core = m.reactions.get_by_id(blocked_rid)
@@ -91,7 +96,7 @@ def _solve_core(
             m.solver.objective.set_linear_coefficients(dict.fromkeys(variables, 1.0))
         if solution.status != "optimal":
             return []
-        return [rid for rid in template_ids if abs(solution.fluxes[rid]) > epsilon / 2]
+        return [rid for rid in template_ids if abs(solution.fluxes[rid]) > _ACTIVE_FLUX]
 
 
 # --------------------------------------------------------------------------- #
@@ -149,7 +154,7 @@ def fill_gaps_fast_lp(
     templates:
         Universal reaction database model(s).
     epsilon:
-        Flux that a reaction must exceed, in either direction, to count as active.
+        Flux that a draft reaction must exceed, in either direction, to count as unblocked.
     verbose:
         Print progress messages.
     n_proc:

@@ -210,6 +210,8 @@
 * Repeat a problem that the solver calls infeasible in the search for blocked reactions, and continue with a warning when the verdict stays (was: `Infeasible`, although the model has a solution; GLPK on ecYeastGEM)
 * List every metabolite that cannot be produced in `needed_for_production` (each includes itself) and cover all of them in `min_to_connect` of `gap_report` (was: a metabolite that is consumed only with other missing metabolites was left out)
 * Set the objective of `fill_gaps_fast_lp` once instead of for every blocked reaction (was: more than 2000 s for iJO1366 without 200 of its reactions)
+* Widen the bounds to find and connect blocked reactions in `connect_blocked_reactions`, as RAVEN does (was: a reaction with a largest flux below `threshold` counted as blocked on a growth medium)
+* Add a needed template reaction with a small flux in `fill_gaps_fast_lp`, as RAVEN does (was: left out below half of `epsilon`)
 
 ### Reconstruction
 

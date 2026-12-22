@@ -146,6 +146,18 @@ def carrying_flux(
     return set(reaction_ids) - open_ids.keys()
 
 
+def _widen_bounds(model: cobra.Model) -> None:
+    """Multiply each bound that allows flux by 1000, up to 1000 or the largest finite bound.
+
+    Forced fluxes (a lower bound above 0, an upper bound below 0) do not change.
+    """
+    widest = max([1000.0, *(abs(b) for r in model.reactions for b in r.bounds if math.isfinite(b))])
+    for rxn in model.reactions:
+        lower, upper = rxn.bounds
+        rxn.bounds = (max(lower * 1000, -widest) if lower < 0 else lower,
+                      min(upper * 1000, widest) if upper > 0 else upper)
+
+
 def _penalties(
     template_ids: list[str], scores: dict[str, float] | None, penalty: float
 ) -> dict[str, float]:
@@ -209,8 +221,7 @@ def connect_blocked_reactions(
 ) -> GapFillResult:
     """Add template reactions so blocked draft reactions can carry flux.
 
-    Finds reactions that cannot carry a flux larger than ``threshold`` in ``model`` under its current bounds,
-    then adds the minimum-penalty set of template reactions that lets the (irreversible)
+    Finds reactions that cannot carry a flux larger than ``threshold`` in ``model``, then adds the minimum-penalty set of template reactions that lets the (irreversible)
     ones carry flux, and returns the filled model. Like RAVEN, only irreversible blocked
     reactions (``lower_bound >= 0``) are forced. A blocked reversible reaction is not forced
     and is listed in ``cannot_connect``.
@@ -219,9 +230,11 @@ def connect_blocked_reactions(
     model is feasible and matches metabolites by id, this function connects blocked
     reactions and matches template metabolites to the draft by ``name[compartment]``.
 
-    The blocked reactions are determined under the bounds of the draft. A draft without
-    exchange reactions for its nutrients has every reaction blocked that depends on those
-    nutrients.
+    Whether a reaction is blocked does not depend on the size of the bounds, for example of a
+    growth medium: each bound that allows flux is multiplied by 1000, up to 1000 or the largest
+    bound of the model, while the reactions are selected. The returned model has the bounds of
+    the draft and of the templates. A bound of 0 stays 0, so a draft without exchange reactions
+    for its nutrients has every reaction blocked that depends on those nutrients.
 
     Parameters
     ----------
@@ -249,8 +262,8 @@ def connect_blocked_reactions(
         are blocked because a consumption pathway is missing. Default ``False``.
     threshold : float
         Flux that a reaction must be able to exceed, in either direction, to count as
-        unblocked, in the draft and, for a blocked reaction, with the templates added.
-        Default 1.0.
+        unblocked, in the draft and, for a blocked reaction, with the templates added. It
+        applies to the widened bounds. Default 1.0.
     min_flux : float
         Lower bound set on each rescuable blocked reaction while the MILP is solved. Default
         0.1.
@@ -277,9 +290,12 @@ def connect_blocked_reactions(
                   for rid in template_ids if rid in scores or renames.get(rid, rid) in scores}
 
     draft_ids = [r.id for r in model.reactions]
-    unblocked = carrying_flux(
-        model, draft_ids, threshold=threshold, net_production=allow_net_production
-    )
+    with model:
+        _widen_bounds(model)
+        unblocked = carrying_flux(
+            model, draft_ids, threshold=threshold, net_production=allow_net_production
+        )
+    _widen_bounds(working)
     blocked = {rid for rid in draft_ids if rid not in unblocked}
     candidates = [r for r in draft_ids if r in blocked and model.reactions.get_by_id(r).lower_bound >= 0]
     rescuable = carrying_flux(
