@@ -239,7 +239,8 @@ def test_a_reaction_can_be_removed_after_a_metabolite_that_it_lost():
     assert model.slim_optimize() == pytest.approx(glpk.slim_optimize())
 
 
-def test_a_continued_solve_that_reaches_its_iteration_limit_is_solved_from_scratch(monkeypatch):
+@pytest.mark.parametrize("limits", [(1, 10**6), (1, 1)])  # of a continued solve and one from scratch
+def test_a_solve_that_reaches_its_iteration_limit_is_solved_in_another_way(monkeypatch, limits):
     statuses = []
 
     class Recorder(highspy.Highs):
@@ -249,8 +250,44 @@ def test_a_continued_solve_that_reaches_its_iteration_limit_is_solved_from_scrat
             return result
 
     monkeypatch.setattr(highs_interface.highspy, "Highs", Recorder)
-    monkeypatch.setattr(highs_interface, "_continued_iterations", lambda rows: 1, raising=False)
+    monkeypatch.setattr(highs_interface, "_iteration_limit", lambda rows, continued: limits[not continued],
+                        raising=False)
     expected = flux_variability_analysis(textbook("glpk"), fraction_of_optimum=0.0, processes=1)
     found = flux_variability_analysis(textbook("highs"), fraction_of_optimum=0.0, processes=1)
     assert highspy.HighsModelStatus.kIterationLimit in statuses
     assert (found - expected).abs().max().max() < 1e-6
+
+
+def test_a_solve_after_changes_of_objective_and_bounds_starts_from_scratch(monkeypatch):
+    """HiGHS can crash when it continues, so only the basis that a solve starts from is tested."""
+    continued = []
+
+    class Recorder(highspy.Highs):
+        def run(self):
+            continued.append(self.getBasis().valid)
+            return super().run()
+
+    monkeypatch.setattr(highs_interface.highspy, "Highs", Recorder)
+    model = textbook("highs")
+    model.slim_optimize()
+    continued.clear()
+    model.reactions.PGI.knock_out()  # the bounds alone
+    assert model.slim_optimize() == pytest.approx(0.8631595522084156)
+    model.objective = "ATPM"  # the objective alone
+    model.slim_optimize()
+    assert continued == [True, True]
+    continued.clear()
+    model.objective = "Biomass_Ecoli_core"
+    model.reactions.PGI.bounds = (-1000, 1000)
+    assert model.slim_optimize() == pytest.approx(0.8739215069684303)
+    assert continued == [False]
+
+
+def test_a_solve_after_a_change_of_the_bounds_has_an_iteration_limit(monkeypatch):
+    monkeypatch.setattr(highs_interface, "_iteration_limit", lambda rows, continued: 1 if continued else 10**6,
+                        raising=False)
+    model = textbook("highs")
+    model.slim_optimize()
+    model.reactions.PGI.knock_out()
+    assert model.slim_optimize() == pytest.approx(0.8631595522084156)
+    assert model.solver.problem.highs.getOptionValue("simplex_iteration_limit")[1] == 10**6

@@ -81,14 +81,18 @@ _PRIMAL_SIMPLEX = 4
 _NO_LIMIT = highspy.kHighsIInf
 
 
-def _continued_iterations(rows: int) -> int:
-    """Iterations after which a solve that continues from a basis is started again from scratch.
+def _iteration_limit(rows: int, continued: bool) -> int:
+    """Iterations after which the simplex method of a linear program is stopped.
+
+    A solve that continues from a basis is then started again from scratch, and one from scratch is
+    given to the interior-point method. In the search for reactions without loops in Human-GEM, 2 of
+    9287 solves from scratch reach that limit; the others take at most 2.2 iterations per row.
 
     Of the flux variability analysis of the reversible reactions, 1 of 3274 continued solves of
     yeast-GEM and 57 of 11054 of Human-GEM take more iterations than the model has rows. Some of
     those on Human-GEM do not end within 200000 iterations; from scratch each takes less than 2 seconds.
     """
-    return max(1000, rows)
+    return max(1000, rows) * (1 if continued else 10)
 
 
 class Problem:
@@ -113,6 +117,7 @@ class Problem:
         self._solution = None
         self._objective_value = None
         self._structure_changed = True
+        self._cost_changed = True
         self.presolve_auto = True  # presolve only a solve that starts from scratch
         self.highs.changeObjectiveSense(highspy.ObjSense.kMaximize)
 
@@ -160,26 +165,35 @@ class Problem:
         # those solves infeasible and was several times slower (yeast-GEM). Any other change, and
         # the first solve, leave the choice to HiGHS, which is faster from scratch (Human-GEM).
         only_cost_changed = not self._structure_changed and h.getBasis().valid
+        if self._cost_changed and self._structure_changed:
+            # The basis is then neither primal nor dual feasible, and HiGHS 1.16.1 can crash when it
+            # continues from it (loop removal in Human-GEM). After a change of the bounds alone, as in
+            # a deletion, it is dual feasible and continuing is about 25 times faster.
+            h.clearSolver()
+        continued = h.getBasis().valid
         h.setOptionValue("simplex_strategy", _PRIMAL_SIMPLEX if only_cost_changed else _CHOOSE_SIMPLEX)
         h.setOptionValue("simplex_iteration_limit",
-                         _continued_iterations(h.getNumRow())
-                         if only_cost_changed and not self._integer else _NO_LIMIT)
+                         _NO_LIMIT if self._integer else _iteration_limit(h.getNumRow(), continued))
         if self.presolve_auto:
             # a presolved solve discards the basis, so it only pays when there is none to continue from
             h.setOptionValue("presolve", "off" if only_cost_changed else "choose")
         h.run()
-        self._structure_changed = False
+        self._structure_changed = self._cost_changed = False
         status = _status_of(h.getModelStatus())
-        without_verdict = (interface.UNDEFINED, interface.INFEASIBLE, interface.ITERATION_LIMIT)
-        if only_cost_changed and status in without_verdict and not self._integer:
-            # a warm start that ends without a verdict or as infeasible gets one solve from scratch
+        # the primal simplex can also end without a verdict or as infeasible
+        failed = {interface.ITERATION_LIMIT}
+        if only_cost_changed:
+            failed |= {interface.UNDEFINED, interface.INFEASIBLE}
+        if continued and status in failed and not self._integer:
             h.clearSolver()
-            h.setOptionValue("simplex_iteration_limit", _NO_LIMIT)
+            h.setOptionValue("simplex_iteration_limit", _iteration_limit(h.getNumRow(), False))
             h.setOptionValue("simplex_strategy", _CHOOSE_SIMPLEX)
-            h.setOptionValue("presolve", "choose")
+            if self.presolve_auto:
+                h.setOptionValue("presolve", "choose")
             h.run()
             status = _status_of(h.getModelStatus())
-        if status in (interface.INFEASIBLE, interface.UNDEFINED) and not self._integer:
+        if (status in (interface.INFEASIBLE, interface.UNDEFINED, interface.ITERATION_LIMIT)
+                and not self._integer):
             # a second opinion from the interior-point method, which does not depend on the basis
             h.setOptionValue("solver", "ipm")
             try:
@@ -379,6 +393,7 @@ class Problem:
             h.changeColsCost(len(idx), idx, np.array(list(self._objective.values())))
         self.set_offset(offset)
         self.set_direction(direction)
+        self._cost_changed = True
         self._reset_solution()
 
     def update_objective(self, coefficients):
@@ -394,6 +409,7 @@ class Problem:
                 self._objective[name] = float(value)
             else:
                 self._objective.pop(name, None)
+        self._cost_changed = True
         self._reset_solution()
 
     def set_offset(self, offset):
@@ -407,6 +423,7 @@ class Problem:
         self._direction = direction
         sense = highspy.ObjSense.kMaximize if direction == "max" else highspy.ObjSense.kMinimize
         self.highs.changeObjectiveSense(sense)
+        self._cost_changed = True
         self._reset_solution()
 
 
