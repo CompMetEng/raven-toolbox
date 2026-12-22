@@ -573,3 +573,18 @@ def test_no_flux_does_not_change_a_forced_flux():
     ], allow_new_mets=True, allow_new_genes=True, compartment="c")
     assert remove_no_flux_reactions(m) == []
     assert [r.bounds for r in m.reactions] == [(-2000, 0), (1500, 5000), (0, 1500)]
+
+
+def test_no_flux_ignores_the_rounding_errors_of_the_solver(monkeypatch):
+    """At the tolerance that ftINIT sets, a blocked reaction can have a flux range above it."""
+    from raven_toolbox.manipulation import simplify
+
+    find = simplify.find_blocked_reactions
+    cutoffs = []
+    monkeypatch.setattr(simplify, "find_blocked_reactions",
+                        lambda *args, **kwargs: cutoffs.append(kwargs.get("zero_cutoff")) or find(*args, **kwargs))
+    for tolerance, cutoff in ((1e-9, 1e-6), (1e-5, 1e-5)):
+        m = _zero_model()
+        m.tolerance = tolerance
+        remove_no_flux_reactions(m)
+        assert cutoffs.pop() == cutoff

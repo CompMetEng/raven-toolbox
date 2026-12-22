@@ -169,8 +169,8 @@ def remove_no_flux_reactions(
 
     For the test, the bounds in the directions that a reaction can run are multiplied by 1000, up
     to the largest finite bound of the model (at least 1000), as in RAVEN. A trace flux, such as
-    that of a vitamin in the medium, is then above the tolerance of the solver. Forced fluxes are
-    not changed, and the model keeps its bounds.
+    that of a vitamin in the medium, is then above the cutoff of 1e-6 (or the tolerance of the
+    model, when that is larger). Forced fluxes are not changed, and the model keeps its bounds.
 
     Parameters
     ----------
@@ -188,7 +188,8 @@ def remove_no_flux_reactions(
     with model:
         _widen_bounds(model)
         blocked = [
-            rid for rid in find_blocked_reactions(model, open_exchanges=open_exchanges)
+            rid for rid in find_blocked_reactions(model, open_exchanges=open_exchanges,
+                                                  zero_cutoff=max(1e-6, model.tolerance))
             if rid not in reserved
         ]
     if blocked:

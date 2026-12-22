@@ -388,7 +388,9 @@ def test_a_solve_without_a_verdict_is_repeated_without_presolve(monkeypatch):
             return super().getModelStatus()
 
     monkeypatch.setattr(highs_interface.highspy, "Highs", Undecided)
-    assert textbook("highs").slim_optimize() == pytest.approx(0.8739215069684303)
+    model = textbook("highs")
+    model.solver.configuration.presolve = "auto"
+    assert model.slim_optimize() == pytest.approx(0.8739215069684303)
     assert runs == [("choose", "choose"), ("choose", "off")]
 
 
