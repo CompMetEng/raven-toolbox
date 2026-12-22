@@ -86,8 +86,9 @@ def _flux(fluxes: pd.Series | Mapping[str, float], rxn_id: str) -> float:
 
 def _is_currency(met: cobra.Metabolite, exclude: frozenset[str]) -> bool:
     candidates = {_COMPARTMENT_SUFFIX.sub("", met.id).strip().lower()}
-    if met.name:
-        candidates.add(met.name.strip().lower())
+    if met.name:  # yeast-GEM and Human-GEM names end with the compartment in some files: ATP [cytoplasm]
+        name = met.name.strip().lower()
+        candidates |= {name, re.sub(r"\s*\[[^\[\]]*\]$", "", name)}
     return not candidates.isdisjoint(exclude)
 
 

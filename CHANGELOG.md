@@ -35,6 +35,8 @@
 * Score a flux that changes direction in `analyze_sampling` as a change that does not agree with the expression (was: compared with the sign of the expression change)
 * Compare a reverse flux that starts or stops by its magnitude in `analyze_sampling` (was: a reverse flux that stops counted as an increase)
 * Maximise the target and the growth in `fseof` for a model whose objective is minimised (was: minimised)
+* Accept one metabolite name in `compare_fluxes` (was: each letter was a name)
+* Recognise currency metabolites named with their compartment, as `ATP [cytoplasm]`, in `trace_flux_path`
 
 ### Solvers
 
@@ -49,6 +51,7 @@
 * Copy a model on the highs interface in which reactions lost a metabolite (was: `AssertionError` in `model.copy()`)
 * Remove a reaction from a model on the highs interface after a metabolite that it had lost (was: `KeyError` in the next solve)
 * Change coefficients of a model on the highs interface without rewriting the expression of the metabolite each time (`unslimer` on yeast-GEM takes 2.4 s, was: 23 s)
+* Raise `TypeError` for an unknown keyword in `optimize_model`
 
 ### Lipids
 
@@ -154,6 +157,10 @@
 ### Localization
 
 * Maximise the growth in `assign_compartments` and `relocate_reactions` for a model whose objective is minimised (was: minimised)
+
+### Tasks
+
+* Report a compartment that the model does not have in `ALLMETSIN[...]` as a task error (was: ignored)
 
 ## 3.0.0b3 (2026-11-22)
 

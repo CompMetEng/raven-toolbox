@@ -200,6 +200,20 @@ def test_unknown_metabolite_reported(model):
     assert not res.passed and "unknown metabolite" in res.error
 
 
+def test_unknown_compartment_reported(model):
+    """A task that must fail would otherwise pass because its inputs were left out."""
+    task = Task("typo", should_fail=True, inputs=[("ALLMETSIN[zz]", 0, 1000)], outputs=[("B[c]", 1, 1000)])
+    (res,) = check_tasks(model, [task])
+    assert not res.passed and "ALLMETSIN[zz]" in res.error
+
+
+def test_a_compartment_without_metabolites_is_known(model):
+    model.compartments = {"x": "peroxisome"}
+    task = Task("empty", inputs=[("A[c]", 0, 1000), ("ALLMETSIN[x]", 0, 1000)], outputs=[("B[c]", 1, 1000)])
+    (res,) = check_tasks(model, [task])
+    assert res.passed and res.error is None
+
+
 def test_in_and_out_with_nonzero_lower_bounds_raises(model):
     task = Task("21", "protons", inputs=[("A[c]", 1, 1)], outputs=[("A[c]", 1, 1)])
     with pytest.raises(ValueError, match=r'The IN LB and OUT LB in "\[21\] protons" cannot be '

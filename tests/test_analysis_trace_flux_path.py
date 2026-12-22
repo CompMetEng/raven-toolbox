@@ -167,3 +167,11 @@ def test_missing_flux_entry_raises():
     # nothing for R1, which the search needs as soon as it starts expanding it.
     with pytest.raises(ValueError, match="R1"):
         trace_flux_path(m, {}, "R1", "R2")
+
+
+def test_a_currency_name_with_a_compartment_blocks_the_path(junction_model):
+    """Some models store the compartment in the name, as ``ATP [cytoplasm]``."""
+    model, fluxes = junction_model
+    atp = model.metabolites.atp_c
+    atp.id, atp.name = "s_0434", "ATP [cytoplasm]"
+    assert trace_flux_path(model, fluxes, "R1", "R5").reactions == []

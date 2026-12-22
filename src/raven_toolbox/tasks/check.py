@@ -113,7 +113,10 @@ def _metabolite_bounds(
             if kind == "all":
                 ids = [mid for group in comp_to_ids.values() for mid in group]
             elif kind == "comp":
-                ids = comp_to_ids.get(arg, [])
+                if arg not in comp_to_ids:
+                    missing.append(token)
+                    continue
+                ids = comp_to_ids[arg]
             else:
                 ids = name_to_ids.get(arg, [])
                 if not ids:
@@ -153,7 +156,8 @@ def task_name_maps(model: cobra.Model) -> tuple[dict[str, list[str]], dict[str, 
     matches several metabolites.
     """
     name_to_ids: dict[str, list[str]] = {}
-    comp_to_ids: dict[str, list[str]] = {}
+    comp_to_ids: dict[str, list[str]] = {
+        comp.upper(): [] for comp in {**model.compartments, **model._compartments}}
     for m in model.metabolites:
         name_to_ids.setdefault(f"{m.name or m.id}[{m.compartment}]".upper(), []).append(m.id)
         comp_to_ids.setdefault((m.compartment or "").upper(), []).append(m.id)
