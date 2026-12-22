@@ -306,3 +306,10 @@ def test_scored_gene_without_a_fold_change_is_in_neither_subset(model):
     # g1 alone touches A and B; g2 and g3 (no fold change) do not enter either subset
     assert set(up["metabolite"]) == {"A_c", "B_c"}
     assert down.empty
+
+
+def test_a_p_value_of_zero_ranks_above_every_other(model):
+    """0 stands for a p-value too small to be stored; 1e-100 has a Z-score of 21."""
+    (res,) = reporter_metabolites(model, {"g1": 0.0, "g2": 1e-100, "g3": 1e-100})
+    assert list(res.table["metabolite"]) == ["A_c", "B_c", "C_c"]
+    assert res.table["mean_z"][0] == pytest.approx(37.5, abs=0.1)

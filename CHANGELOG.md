@@ -49,6 +49,7 @@
 * Recognise currency metabolites named with their compartment, as `ATP [cytoplasm]`, in `trace_flux_path`
 * Draw a random objective again in `random_sampling(..., method="random_objective")` when it is unbounded (was: `OptimizationError`, so `replace_max_bound=True` failed on a model with a loop), and accept models with infinite bounds or an unbounded objective
 * Raise `SamplingError` for infinite bounds in `random_sampling` with `"achr"` and `"chrr"`, as with `"crhmc"` (was: `TypeError` or `OptimizationError`)
+* * Give a p-value of 0 the Z-score of the smallest double in `reporter_metabolites`, 37.5 (was: 15, below the Z-score of a p-value of 1e-60)
 
 ### Solvers
 
