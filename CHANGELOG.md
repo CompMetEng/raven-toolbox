@@ -166,6 +166,7 @@
 * `contract_model` sorts the clauses of a merged gene rule, as RAVEN does (was: in the order of the duplicates); `merge_compartments` and `replace_metabolite` use it
 * `contract_model` keeps the EC codes of all duplicates (was: of the first one)
 * Count a reaction that only runs backwards in that direction alone in `remove_dead_end_reactions` (was: in both directions, so metabolites that nothing consumes were kept)
+* Let `sort_model(sort_reaction_order=True)` reverse the reversible reaction of a subsystem with only one (was: only in subsystems with two or more)
 
 ### Gap filling
 

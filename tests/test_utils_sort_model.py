@@ -153,13 +153,15 @@ def test_reaction_order_search_reverses_reversible_reactions_when_it_helps():
     assert max(scores) == 3
 
 
-def test_reaction_order_search_keeps_a_single_reversible_reaction_as_it_is():
-    # As in sortModel.m, the search reverses a reaction only when the subsystem has more than one reversible reaction.
+def test_reaction_order_search_reverses_the_only_reversible_reaction_when_it_helps():
     m = _reversible_chain()
-    m.reactions.R3.bounds = (0, 1000)
-    for seed in range(5):
-        c = sort_model(m.copy(), sort_reaction_order=True, seed=seed)
-        assert _coefficients(c, "R2") == {"A_c": 1, "B_c": -1}
+    r3 = m.reactions.R3
+    r3.add_metabolites({met: -2 * c for met, c in r3.metabolites.items()})  # B --> C
+    r3.bounds = (0, 1000)
+    assert subsystem_order_scores(m)["S"] == 2
+    c = sort_model(m, sort_reaction_order=True, seed=1)
+    assert _coefficients(c, "R2") == {"A_c": -1, "B_c": 1}
+    assert subsystem_order_scores(c)["S"] == 3
 
 
 @pytest.mark.parametrize("flag", ["sort_reversible", "sort_met_name"])

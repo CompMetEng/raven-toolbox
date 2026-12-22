@@ -145,7 +145,7 @@ def _sort_subsystem_order(model: cobra.Model, rng: np.random.Generator) -> None:
                 new_order[y[0]] = order[y[1]]
                 new_order[y[1]] = order[y[0]]
                 # With a 50% chance, one reversible reaction is also reversed.
-                if rng.random() > 0.5 and len(rev) > 1:
+                if rng.random() > 0.5 and len(rev) > 0:
                     k = rng.integers(len(rev))
                     rev[k] = -rev[k]
             first_iter = False
