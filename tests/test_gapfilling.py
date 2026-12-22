@@ -269,3 +269,27 @@ def test_the_added_reactions_do_not_depend_on_the_interface_of_the_model(draft_a
     expected = connect_blocked_reactions(draft, template).added_reactions
     draft.solver = solver
     assert connect_blocked_reactions(draft, template).added_reactions == expected != []
+
+
+@pytest.mark.parametrize("bounds,carries", [((0, 10), True), ((-10, 0), True), ((-5, -2), True),
+                                            ((0, 1e-7), False), ((0, float("inf")), True)])
+def test_carrying_flux_agrees_with_the_flux_ranges(bounds, carries):
+    """R1 with the given bounds is one of two routes from a to b; X is a dead end."""
+    from raven_toolbox.gapfilling.fill import carrying_flux, flux_ranges
+
+    m = cobra.Model("routes")
+    a, b, x = (cobra.Metabolite(i, compartment="c") for i in "abx")
+    for rid, mets, (lb, ub) in (("EX_a", {a: -1}, (-10, 10)), ("EX_b", {b: -1}, (-10, 10)),
+                                ("R1", {a: -1, b: 1}, bounds), ("R2", {a: -1, b: 1}, (-10, 10)),
+                                ("X", {b: -1, x: 1}, (0, 10))):
+        r = cobra.Reaction(rid, lower_bound=lb, upper_bound=ub)
+        r.add_metabolites(mets)
+        m.add_reactions([r])
+    m.objective = "EX_b"
+    ids, optimum = [r.id for r in m.reactions], m.slim_optimize()
+    found = carrying_flux(m, ids, threshold=1e-6)
+    ranges = flux_ranges(m, ids)
+    assert found == {i for i, (low, high) in ranges.items() if max(-low, high) > 1e-6}
+    assert ("R1" in found) is carries and "X" not in found
+    assert optimum > 0 and m.slim_optimize() == pytest.approx(optimum)  # the model is unchanged
+    assert m.reactions.R1.bounds == bounds

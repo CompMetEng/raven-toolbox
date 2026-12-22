@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import math
 import warnings
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import cobra
 from cobra.flux_analysis import flux_variability_analysis
+from cobra.util import assert_optimal
 from optlang.symbolics import add
 
 from raven_toolbox.gapfilling.templates import add_from_templates, as_models, unique_templates
@@ -47,17 +49,14 @@ class GapFillResult:
     model: cobra.Model
 
 
-def flux_ranges(
-    model: cobra.Model, reaction_ids: list[str], *, net_production: bool = False
-) -> dict[str, tuple[float, float]]:
-    """Lowest and highest flux of each reaction in ``reaction_ids``.
+@contextmanager
+def _flux_space(model: cobra.Model, net_production: bool) -> Iterator[cobra.Model]:
+    """The model with finite bounds and no objective, restored afterwards.
 
     Infinite bounds count as +-10000, and with ``net_production`` the steady state is
     relaxed to ``S @ v >= 0``, as in RAVEN's ``haveFlux`` on a model whose ``b`` upper
     bound is infinite. Raises ``ValueError`` when the model has no feasible flux distribution.
     """
-    if not reaction_ids:
-        return {}
     # The rollback of ``with model`` covers reaction bounds but not constraint bounds, so
     # the steady-state bounds are restored explicitly.
     steady_state_ub = {met.id: model.constraints[met.id].ub for met in model.metabolites}
@@ -73,12 +72,20 @@ def flux_ranges(
                 raise ValueError(
                     f"The model {model.id!r} (with template reactions, when they were added) has no "
                     "feasible flux distribution, so its blocked reactions cannot be determined.")
-            fva = flux_variability_analysis(
-                m, reaction_list=reaction_ids, fraction_of_optimum=0.0, processes=1
-            )
+            yield m
     finally:
         for mid, ub in steady_state_ub.items():
             model.constraints[mid].ub = ub
+
+
+def flux_ranges(model: cobra.Model, reaction_ids: list[str]) -> dict[str, tuple[float, float]]:
+    """Lowest and highest flux of each reaction in ``reaction_ids``, see :func:`_flux_space`."""
+    if not reaction_ids:
+        return {}
+    with _flux_space(model, net_production=False) as m:
+        fva = flux_variability_analysis(
+            m, reaction_list=reaction_ids, fraction_of_optimum=0.0, processes=1
+        )
     return {rid: (float(low), float(high))
             for rid, low, high in zip(fva.index, fva["minimum"], fva["maximum"], strict=True)}
 
@@ -88,10 +95,39 @@ def carrying_flux(
 ) -> set[str]:
     """Ids among ``reaction_ids`` that can carry a flux larger than ``threshold`` in either direction.
 
-    See :func:`flux_ranges`.
+    Every solution shows the flux of all reactions, so a reaction is maximised and minimised only
+    when no earlier solution has a flux in it, as in RAVEN's ``haveFlux``. See :func:`_flux_space`
+    for the bounds.
     """
-    ranges = flux_ranges(model, reaction_ids, net_production=net_production)
-    return {rid for rid, (low, high) in ranges.items() if high > threshold or low < -threshold}
+    if not reaction_ids:
+        return set()
+    # reactions without a flux so far, with the names of their forward and reverse variables
+    open_ids = {r.id: (r.id, r.reverse_id) for r in map(model.reactions.get_by_id, reaction_ids)}
+    with _flux_space(model, net_production) as m:
+        def solve(objective: dict, direction: str) -> None:
+            m.solver.objective.set_linear_coefficients(objective)
+            m.solver.objective.direction = direction
+            m.slim_optimize()
+            assert_optimal(m)
+            values = m.solver.primal_values
+            for rid, (forward, reverse) in list(open_ids.items()):
+                if abs(values[forward] - values[reverse]) > threshold:
+                    del open_ids[rid]
+
+        def coefficients(rid: str, value: float) -> dict:
+            rxn = m.reactions.get_by_id(rid)
+            return {rxn.forward_variable: value, rxn.reverse_variable: -value}
+
+        everything = [v for rid in open_ids for v in coefficients(rid, 1.0).items()]
+        solve(dict(everything), "max")
+        solve({variable: 0.0 for variable, _ in everything}, "max")
+        for rid in reaction_ids:
+            lower, upper = m.reactions.get_by_id(rid).bounds
+            for direction, reachable in (("max", upper), ("min", -lower)):
+                if rid in open_ids and reachable > threshold:
+                    solve(coefficients(rid, 1.0), direction)
+                    m.solver.objective.set_linear_coefficients(coefficients(rid, 0.0))
+    return set(reaction_ids) - open_ids.keys()
 
 
 def _penalties(

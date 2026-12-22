@@ -166,22 +166,14 @@ def test_forced_flux_infeasible_once_closed_raises(gap_report_model):
 
 
 def test_blocked_reactions_are_found_in_process(gap_report_model, monkeypatch):
-    """cobra's default worker pool can hang (seen with Python 3.14 on a cluster).
+    """The worker pool of cobra can hang (seen with Python 3.14), so no process is started."""
+    import multiprocessing.process
 
-    The report runs FVA in-process.
-    """
-    import raven_toolbox.gapfilling.fill as fill
+    def start(self):
+        raise AssertionError("a process was started")
 
-    seen = []
-    original = fill.flux_variability_analysis
-
-    def recording(model, **kwargs):
-        seen.append(kwargs.get("processes"))
-        return original(model, **kwargs)
-
-    monkeypatch.setattr(fill, "flux_variability_analysis", recording)
+    monkeypatch.setattr(multiprocessing.process.BaseProcess, "start", start)
     gap_report(gap_report_model)
-    assert seen and set(seen) == {1}
 
 
 def test_blocked_reactions_are_computed_a_fixed_number_of_times(monkeypatch):

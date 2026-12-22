@@ -160,6 +160,7 @@
 * Accept models with infinite bounds in `gap_report` and `remove_no_flux_reactions` (was: an error when a flux was unbounded)
 * Run the flux variability analysis of the whole model twice in `gap_report` (was: once per blocked metabolite)
 * Accept one id as a string for `ignore_mets`, `seeds` and `targets` (was: read as a list of characters)
+* Maximise and minimise a reaction in the search for blocked reactions (`gap_report`, `connect_blocked_reactions`, `gap_fill_fast_lp`) only when no earlier solution has a flux in it (yeast-GEM: 55 s with HiGHS, was: 146 s)
 
 ### Reconstruction
 
