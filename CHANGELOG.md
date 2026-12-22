@@ -200,6 +200,7 @@
 * Read numeric gene ids as text in `load_deeploc` and `load_mulocdeep` (was: numbers that match no gene of the model)
 * Keep the raw confidence and join columns that get the same name in `LocalizationScores.with_compartments`
 * Test the copies of a reaction in several compartments in `assign_compartments(..., multi_localize=True)` for models with infinite bounds (was: a loop with an unlimited flux ended the test, and every copy was left out)
+* Read every name of a UniProt entry in `load_uniprot` and `fetch_uniprot_localization` (was: `b0720 JW0710` was one gene, which matched no gene of a model)
 
 ### Tasks
 

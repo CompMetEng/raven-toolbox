@@ -495,8 +495,8 @@ def _uniprot_scores(df: pd.DataFrame, *, id_column, location_column,
     ids: list[str] = []
     hit_rows: list[dict[str, float]] = []
     for gid, text in zip(df[id_col].astype(str), df[location_column].astype(str), strict=True):
-        gid = gid.strip()
-        if not gid:
+        names = [name for name in re.split(r"[\s;/]+", gid) if name]
+        if not names:
             continue
         clean = re.sub(r"\{[^}]*\}", " ", text.lower())      # drop evidence braces
         # One block per isoform; the Note= free text is cut within each block, so a later
@@ -506,8 +506,9 @@ def _uniprot_scores(df: pd.DataFrame, *, id_column, location_column,
             seg = re.sub(r"note=.*", " ", block, flags=re.DOTALL)
             hits.update(code for pattern, code in patterns if pattern.search(seg))
         if hits:
-            ids.append(gid)
-            hit_rows.append({c: 1.0 for c in hits})
+            for name in names:  # an entry can list several ordered locus names (b0720 JW0710)
+                ids.append(name)
+                hit_rows.append({c: 1.0 for c in hits})
     out = pd.DataFrame(hit_rows, index=ids, columns=codes).fillna(0.0)
     if out.index.has_duplicates:
         out = _first_rows(out).sort_index()

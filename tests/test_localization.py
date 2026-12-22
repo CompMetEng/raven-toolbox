@@ -219,6 +219,16 @@ def test_load_uniprot(tmp_path):
     assert "YBR002C" not in s.genes
 
 
+def test_load_uniprot_reads_every_name_of_an_entry(tmp_path):
+    """The entries of E. coli list the names of two strains, such as b0720 JW0710."""
+    p = tmp_path / "uniprot.tsv"
+    p.write_text("Gene Names (ordered locus)\tSubcellular location [CC]\n"
+                 "b0720 JW0710\tSUBCELLULAR LOCATION: Cytoplasm\n")
+    s = load_uniprot(p, compartment_map={"Cytoplasm": "c"})
+    assert sorted(s.genes) == ["JW0710", "b0720"]
+    assert (s.df["c"] == 1).all()
+
+
 def test_load_uniprot_autodetects_location_column(tmp_path):
     p = tmp_path / "u.tsv"
     p.write_text(
