@@ -547,3 +547,29 @@ def test_constrain_reversible_negates_the_delta_g_of_a_reversed_reaction():
     assert constrain_reversible_reactions(m) == ["R"]
     assert m.reactions.R.reaction == "b --> a"
     assert m.reactions.R.notes["deltaG"] == "5.0"
+
+
+def test_no_flux_keeps_a_reaction_with_a_trace_flux():
+    """The uptake of a vitamin can limit a flux to less than the tolerance of the solver."""
+    m = cobra.Model("trace")
+    add_reactions_from_equations(m, [
+        {"id": "EX_v", "equation": "v <=> ", "bounds": (-1e-8, 0)},
+        {"id": "R", "equation": "v --> w", "bounds": (0, 1000)},
+        {"id": "EX_w", "equation": "w --> ", "bounds": (0, 1000)},
+        {"id": "dead", "equation": "w --> x", "bounds": (0, 1000)},
+    ], allow_new_mets=True, allow_new_genes=True, compartment="c")
+    m.reactions.R.bounds = (0, float("inf"))
+    assert remove_no_flux_reactions(m) == ["dead"]
+    assert m.reactions.EX_v.bounds == (-1e-8, 0)
+    assert m.reactions.R.bounds == (0, float("inf"))
+
+
+def test_no_flux_does_not_change_a_forced_flux():
+    m = cobra.Model("forced")
+    add_reactions_from_equations(m, [
+        {"id": "EX_a", "equation": "a <=> ", "bounds": (-2000, 0)},
+        {"id": "R", "equation": "a --> b", "bounds": (1500, 5000)},
+        {"id": "EX_b", "equation": "b --> ", "bounds": (0, 1500)},
+    ], allow_new_mets=True, allow_new_genes=True, compartment="c")
+    assert remove_no_flux_reactions(m) == []
+    assert [r.bounds for r in m.reactions] == [(-2000, 0), (1500, 5000), (0, 1500)]

@@ -9,9 +9,8 @@ Individual reduction modes (each acts in place):
   participates in a single reaction); RAVEN ``deleteInaccessible``. Repeats until no dead end
   remains and removes orphaned metabolites.
 * ``remove_no_flux_reactions``: removes reactions that cannot carry flux under the bounds of the
-  model (exchange reactions are opened by default), found by FVA (minimum and maximum flux both
-  zero); RAVEN ``deleteMinMax``. It also removes blocked reactions that are not topological
-  dead ends.
+  model, found by FVA (minimum and maximum flux both zero); RAVEN ``deleteMinMax``. It also
+  removes blocked reactions that are not topological dead ends.
 * ``contract_model``: removes all but one of each set of reactions with identical
   stoichiometry and reversibility (bounds merged to the widest); RAVEN ``contractModel`` and
   the ``deleteDuplicates`` mode of ``simplifyModel``
@@ -30,6 +29,7 @@ and also removes flux-blocked reactions that the first function does not.
 from __future__ import annotations
 
 import ast
+import math
 import re
 import warnings
 from collections.abc import Iterable
@@ -167,13 +167,18 @@ def remove_no_flux_reactions(
     reaction is removed; genes are kept, as in RAVEN ``removeReactions`` with its
     defaults. The model is modified in place; the function returns the removed reaction ids.
 
+    For the test, the bounds in the directions that a reaction can run are multiplied by 1000, up
+    to the largest finite bound of the model (at least 1000), as in RAVEN. A trace flux, such as
+    that of a vitamin in the medium, is then above the tolerance of the solver. Forced fluxes are
+    not changed, and the model keeps its bounds.
+
     Parameters
     ----------
     model : cobra.Model
         Model modified in place.
     open_exchanges : bool
-        With ``False`` (the default) the current bounds are used, as in RAVEN's
-        ``deleteMinMax``. With ``True`` the reactions in ``model.exchanges`` are first
+        With ``False`` (the default) an exchange reaction can run only in the directions that its
+        bounds allow, as in RAVEN's ``deleteMinMax``. With ``True`` the reactions in ``model.exchanges`` are first
         opened to at least ``(-1000, 1000)``, so a reaction that is blocked only by the medium
         is kept; sink and demand reactions and all internal bounds keep their current values.
     reserved : Iterable[str] or None
@@ -181,7 +186,7 @@ def remove_no_flux_reactions(
     """
     reserved = set(reserved or [])
     with model:
-        replace_infinite_bounds(model)
+        _widen_bounds(model)
         blocked = [
             rid for rid in find_blocked_reactions(model, open_exchanges=open_exchanges)
             if rid not in reserved
@@ -190,6 +195,17 @@ def remove_no_flux_reactions(
         model.remove_reactions(blocked, remove_orphans=False)
     _prune_orphan_metabolites(model)
     return blocked
+
+
+def _widen_bounds(model: cobra.Model) -> None:
+    """Multiply the bounds that are not forced fluxes by 1000, up to the largest finite bound."""
+    widest = max([1000.0, *(abs(b) for r in model.reactions for b in r.bounds if math.isfinite(b))])
+    for rxn in model.reactions:
+        lower, upper = rxn.bounds
+        bounds = (max(lower * 1000, -widest) if lower < 0 else lower,
+                  min(upper * 1000, widest) if upper > 0 else upper)
+        if bounds != (lower, upper):
+            rxn.bounds = bounds
 
 
 def _signature(rxn, met_index: dict[str, int], dist_reverse: bool = True):

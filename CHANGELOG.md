@@ -31,7 +31,7 @@
 * Assign a gene in `predict_localization` only to compartments with one of its reactions (was: the score of a compartment counted without a reaction there)
 * Reward each detected metabolite with 5 in `ftinit`, as RAVEN does (`prod_weight`, was: 0.5)
 * Raise `ValueError` in `run_ftinit` and `ftinit` for a reaction score that is NaN or infinite (was: an error of the solver), and in `run_ftinit` for an essential reaction whose bounds allow no flux in the forced direction (was: the flux was fixed at 0)
-* Test the current bounds of the exchange reactions by default in `remove_no_flux_reactions` and `simplify_model(delete_no_flux=True)`, as RAVEN does (`open_exchanges=False`, was: `True`); `prep_init_model` still opens them, because a task sets its own uptake
+* Test the current bounds of the exchange reactions by default in `remove_no_flux_reactions` and `simplify_model(delete_no_flux=True)`, as RAVEN does (`open_exchanges=False`, was: `True`); `prep_init_model` opens them itself
 * Raise `ValueError` for an unknown metabolite in `add_reactions_from_equations` and `change_reaction_equations` by default, as RAVEN does (`allow_new_mets=False`, was: `True`)
 * Raise `ValueError` for an unknown gene in `add_reactions_from_equations` by default, as RAVEN does (`allow_new_genes=False`, was: `True`)
 * Replace the largest bounds of the model with infinity by default in `random_sampling(..., method="random_objective")`, as RAVEN does (`replace_max_bound=True`, was: `False`); with HiGHS, samples of yeast-GEM had 383 reactions in loops at 900 or more with the finite bounds and none with infinite bounds
@@ -181,6 +181,7 @@
 * Keep a forced export in `set_exchange_bounds(..., close_others=True)` (was: its bound was set to 0)
 * Reverse the sign of the `deltaG` note of a reaction that `sort_model`, `constrain_reversible_reactions` or `prep_init_model` reverses and of the reverse reactions of `convert_to_irreversible`, as RAVEN does (was: the value of the original direction)
 * Count a flux below 1e-7 as zero by default in `constrain_reversible_reactions` (`eps`, was: 1e-10), so that HiGHS and Gurobi constrain the same reactions of Human-GEM (was: 18 differed)
+* Keep reactions with a trace flux in `remove_no_flux_reactions` and `simplify_model(delete_no_flux=True)`, as RAVEN does: the bounds are widened for the test (was: the reactions of a nutrient with an uptake near the tolerance of the solver were removed)
 
 ### Gap filling
 
