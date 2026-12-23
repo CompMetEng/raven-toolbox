@@ -516,7 +516,8 @@ def _fix_thin_reactions(fva: _Fva, lb0, ub0, fb, min_flux_width: float):
     is left is checked over all wider reactions. A wider reaction that keeps its range with a set fixed keeps it with a
     part of the set. When the blocked reactions themselves take range from a wider reaction (a program that missed a
     range of 1e-7 gave one of them), only those that do are freed (:func:`_blocked_culprits`) and appear in
-    ``thin_free``; the other blocked reactions stay fixed.
+    ``thin_free``; the other blocked reactions stay fixed. A loss that is not found again in that search comes from
+    the tolerance of the solver, and all of them stay fixed.
 
     Returns ``(lb, ub, fixed, thin_free)``.
     """
@@ -580,6 +581,8 @@ def _fix_thin_reactions(fva: _Fva, lb0, ub0, fb, min_flux_width: float):
                 # them): free the ones that do, and keep the others fixed. Every pass frees at least one reaction;
                 # at the sixth iteration the rest of the blocked reactions is freed without being listed, as before.
                 culprits = _blocked_culprits(blocked, lambda part, s=suspects: range_lost(np.zeros(0, dtype=int), part, s, 10, True).size > 0)
+                if culprits.size == 0:
+                    break  # the loss is not found again: an error of the solver, not of the fixed set
                 freed.extend(culprits.tolist())
                 blocked = blocked[~np.isin(blocked, culprits)]
                 if it == 6:

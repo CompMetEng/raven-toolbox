@@ -755,6 +755,32 @@ def test_a_blocked_reaction_that_takes_range_is_freed_and_the_other_blocked_reac
     assert ub_s[ids.index("Z1")] == lb_s[ids.index("Z1")]
 
 
+@requires_solver
+def test_the_blocked_reactions_stay_fixed_when_a_loss_of_range_is_not_found_again(monkeypatch):
+    # the first check reports a loss that no later check finds, as a program at the edge of its tolerance does
+    m = _model(
+        {"P": {"B": 1}, "Q": {"B": -1}, "Z1": {"C1": 1}, "Z2": {"C2": 1}, "IN2": {"D": 1}, "OUT2": {"D": -1}},
+        {"P": (0, 1), "Q": (0, 1), "Z1": (0, 5), "Z2": (0, 5), "IN2": (0, 1e-7), "OUT2": (0, 1)},
+        ["B", "C1", "C2", "D"],
+    )
+    ids = [r.id for r in m.reactions]
+    lb = np.array([r.lower_bound for r in m.reactions])
+    ub = np.array([r.upper_bound for r in m.reactions])
+    fb = np.array([[0, 1], [0, 1], [0, 0], [0, 0], [0, 1e-7], [0, 1e-7]], dtype=float)
+    calls = []
+
+    def range_loss(fva, lbf, ubf, part, fb0, tol, any_only):
+        calls.append(any_only)
+        # a loss in the full checks (with and without the thin reactions), none in the search for the cause
+        return np.zeros(len(part)) if any_only else np.asarray(tol) * 1.2
+
+    monkeypatch.setattr(crhmc_module, "_range_loss", range_loss)
+    fva = crhmc_module._Fva(_work_copy(m), False)
+    _, _, fixed, _ = crhmc_module._fix_thin_reactions(fva, lb, ub, fb, 1e-6)
+    assert {"Z1", "Z2"} <= {ids[i] for i in fixed}
+    assert calls.count(False) < 6
+
+
 def test_the_culprits_of_a_blocked_set_are_found_one_after_the_other():
     calls = []
 
