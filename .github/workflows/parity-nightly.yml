@@ -42,7 +42,11 @@ jobs:
     timeout-minutes: 150
 
     steps:
+      # GitHub starts a scheduled run from the default branch, so the branch to
+      # test is named here. A manual run tests the branch it is started from.
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'develop' || github.ref }}
 
       - name: Check out MATLAB RAVEN
         uses: actions/checkout@v5
