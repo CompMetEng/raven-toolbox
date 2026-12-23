@@ -42,6 +42,7 @@
 * Use the order of `models` in `get_model_from_homology` when `preferred_order` is not given, so that a gene gives reactions from one template, as in RAVEN; `preferred_order="all"` combines all templates (was: the default)
 * Set the default tolerance of cobra to 1e-9 when it is imported with raven_toolbox (was: 1e-7); `cobra.Configuration().tolerance` changes it
 * Change the default `thinning` of `random_sampling(..., method="achr")` to 1000 (was: 100) and `max_time` of `sample_crhmc` to 8 hours (was: 1 hour), as in RAVEN
+* Fix `sample_crhmc`: blocked reactions stay fixed when a loss of flux range is an error of the solver, as in RAVEN (was: all could be freed and `fixed_rxns` was empty)
 * Compare expression with 1 TPM in `ftinit`, `score_for_init` and `rna_gene_scores` when no threshold or reference is given, the standard for ftINIT, as in RAVEN (was: the mean of each gene over all samples)
 
 ### Analysis
