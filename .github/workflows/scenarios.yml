@@ -1,0 +1,31 @@
+name: Scenarios
+
+# Runs the scenarios of raven-gecko-parity with the raven-toolbox of the pull request and RAVEN
+# develop, and compares the results. A change that needs a change in RAVEN too is compared by
+# starting the workflow raven-scenarios of raven-gecko-parity with a branch of each repository.
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - "src/**"
+      - pyproject.toml
+      - .github/workflows/scenarios.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scenarios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scenarios:
+    name: scenarios
+    # Pull requests from forks do not receive the Gurobi licence.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    uses: CompMetEng/raven-gecko-parity/.github/workflows/raven-scenarios.yml@develop
+    with:
+      raven-toolbox-ref: ${{ github.sha }}
+    secrets:
+      GUROBI_EDUARD: ${{ secrets.GUROBI_EDUARD }}
