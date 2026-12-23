@@ -23,10 +23,10 @@ import gzip
 import os
 import shutil
 import tarfile
+import tempfile
 from pathlib import Path
-from urllib.request import urlopen
 
-from raven_toolbox.binaries import _sha256
+from raven_toolbox.binaries import _sha256, download, written_whole
 
 # dataset -> {"version": str, "files": {filename: {"url": str, "sha256": str}}}
 # Baked snapshot of data/manifest.json (the cross-language source of truth). Assets
@@ -75,6 +75,39 @@ _DATA_REGISTRY: dict = {
             },
         },
     },
+    "brenda": {
+        "version": "brenda-2026.1-1",
+        "files": {
+            "kcat.tsv.gz": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/kcat.tsv.gz",
+                "sha256": "a6f448f81cb9bc62c829bbfb8043ec7e873ce58e70362e9bc3b94d0a1f01bbda",
+            },
+            "kcatCombineParams.tsv": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/kcatCombineParams.tsv",
+                "sha256": "9e2bed95cfa1073db409eee39161126a643ddfef06cc093c2de5a77aebaa7cda",
+            },
+            "measurements.tsv.gz": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/measurements.tsv.gz",
+                "sha256": "88bc0d7ead734f04c69e51c5a105660037146ec73c85dc12f5d5ca74bf9ba31a",
+            },
+            "mw.tsv.gz": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/mw.tsv.gz",
+                "sha256": "99b6cacdf28d36826986fe0de578306b39ebb58f504afb7d9af1268218bf7c61",
+            },
+            "sa.tsv.gz": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/sa.tsv.gz",
+                "sha256": "e93bc0991e1fd817fd213a8ef507cf8d56bc58429beb8ff7a4e0c600e73acbc4",
+            },
+            "sequences.fasta.gz": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/sequences.fasta.gz",
+                "sha256": "3be2bf96068a2f05dbf791f2ca56dca1b083b8e19316cb475edd5d910a7fdc9d",
+            },
+            "substrates.tsv.gz": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/substrates.tsv.gz",
+                "sha256": "bbd672ad55978dc01d5c3b66fd5461d67e55336dfb088e3f1b3445d4dcf8818f",
+            },
+        },
+    },
 }
 
 # The core KEGG artefacts needed to build a model (no HMM libraries). These are
@@ -95,23 +128,15 @@ def _data_cache_dir() -> Path:
     return Path(base) / "raven_toolbox" / "data"
 
 
-def _maybe_autoload(registry: dict) -> None:
-    """Populate the default registry from ``$RAVEN_PYTHON_MANIFEST`` on first use, if set.
+def _default_registry() -> dict:
+    """The registry, with the manifest of ``$RAVEN_PYTHON_MANIFEST`` merged into it when that is set."""
+    from raven_toolbox import manifest  # here, because manifest imports this module
 
-    Fires only when the caller uses the default ``_DATA_REGISTRY``, that registry is empty
-    and the environment variable points at a manifest. The registry as shipped lists the
-    ``kegg`` and ``transporters`` datasets, so the manifest is loaded only when the
-    registry has been emptied. Local import avoids an import cycle with
-    :mod:`raven_toolbox.manifest`.
-    """
-    if registry is _DATA_REGISTRY and not registry and os.environ.get("RAVEN_PYTHON_MANIFEST"):
-        from raven_toolbox import manifest as _manifest
-
-        _manifest.load_into_registries()
+    manifest.autoload()
+    return _DATA_REGISTRY
 
 
 def _bundle(dataset: str, registry: dict) -> dict:
-    _maybe_autoload(registry)
     bundle = registry.get(dataset)
     if bundle is None:
         raise FileNotFoundError(
@@ -140,7 +165,7 @@ def ensure_data_file(
     the file is discarded and downloaded again); it is off by default, so a cache hit does
     not compute the hash.
     """
-    registry = _DATA_REGISTRY if registry is None else registry
+    registry = _default_registry() if registry is None else registry
     bundle = _bundle(dataset, registry)
     ver = version or bundle["version"]
     entry = bundle.get("files", {}).get(filename)
@@ -155,20 +180,10 @@ def ensure_data_file(
     if dest.exists():
         if not verify or _sha256(dest) == entry["sha256"]:
             return dest
-        dest.unlink()  # corrupted cache → fall through and re-download
+        dest.unlink()  # a corrupted file is not used when the download fails
 
     dest_dir.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(dest.name + ".part")
-    with urlopen(entry["url"], timeout=60) as resp, open(tmp, "wb") as out:  # noqa: S310 (trusted registry URLs)
-        shutil.copyfileobj(resp, out)
-    digest = _sha256(tmp)
-    if digest != entry["sha256"]:
-        tmp.unlink(missing_ok=True)
-        raise ValueError(
-            f"SHA256 mismatch for {dataset}/{filename} ({ver}): "
-            f"expected {entry['sha256']}, got {digest}."
-        )
-    tmp.replace(dest)
+    download(entry["url"], dest, entry["sha256"], f"{dataset}/{filename} ({ver})")
     return dest
 
 
@@ -183,15 +198,18 @@ def ensure_kegg_data(*, version: str | None = None, registry: dict | None = None
     taxonomy file are separate artefacts (see :func:`ensure_kegg_hmm_library`,
     :func:`ensure_kegg_taxonomy`).
     """
-    registry = _DATA_REGISTRY if registry is None else registry
+    registry = _default_registry() if registry is None else registry
     ver = version or _bundle("kegg", registry)["version"]
     dest_dir = _data_cache_dir() / f"kegg-{ver}"
     archive = ensure_data_file("kegg", f"{ver}_core.tar.gz", version=ver, registry=registry)
     # Extract once; a marker avoids re-extracting (and re-reading the archive) per call.
     marker = dest_dir / ".core-extracted"
     if not marker.exists():
-        with tarfile.open(archive, "r:gz") as tar:
-            tar.extractall(dest_dir, filter="data")  # safe extraction (matches download.py)
+        # Each file is renamed into place, so a process that reads it sees a whole file.
+        with tempfile.TemporaryDirectory(dir=dest_dir) as tmp, tarfile.open(archive, "r:gz") as tar:
+            tar.extractall(tmp, filter="data")  # safe extraction (matches download.py)
+            for extracted in Path(tmp).iterdir():
+                extracted.replace(dest_dir / extracted.name)
         marker.touch()
     return dest_dir
 
@@ -212,15 +230,13 @@ def ensure_kegg_hmm_library(
     The gzip flatfile is ~10x smaller than a binary index, is portable across HMMER
     versions and platforms, and serves MATLAB RAVEN as well.
     """
-    registry = _DATA_REGISTRY if registry is None else registry
+    registry = _default_registry() if registry is None else registry
     ver = version or _bundle("kegg", registry)["version"]
     archive = ensure_data_file("kegg", f"{ver}_{domain}.hmm.gz", version=ver, registry=registry)
     library = archive.with_suffix("")  # strip ".gz" -> <version>_<domain>.hmm
     if not library.exists():
-        tmp = library.with_name(library.name + ".part")
-        with gzip.open(archive, "rb") as src, open(tmp, "wb") as out:
+        with written_whole(library) as part, gzip.open(archive, "rb") as src, open(part, "wb") as out:
             shutil.copyfileobj(src, out)
-        tmp.replace(library)
     return library
 
 
@@ -233,6 +249,6 @@ def ensure_kegg_taxonomy(*, version: str | None = None, registry: dict | None = 
     :func:`raven_toolbox.reconstruction.kegg.phyl_dist`, which reads ``.gz`` directly. That
     capability needs only this published artefact and no MATLAB ``.mat`` file.
     """
-    registry = _DATA_REGISTRY if registry is None else registry
+    registry = _default_registry() if registry is None else registry
     ver = version or _bundle("kegg", registry)["version"]
     return ensure_data_file("kegg", f"{ver}_taxonomy.gz", version=ver, registry=registry)

@@ -27,7 +27,7 @@ import cobra
 import pandas as pd
 
 from raven_toolbox.tasks import Task, check_tasks
-from raven_toolbox.utils.parse import subsystem_to_str
+from raven_toolbox.utils.parse import species_name, subsystem_to_str
 
 
 @dataclass
@@ -47,8 +47,10 @@ class ModelComparison:
     built from its metabolites and stoichiometry: sides are sorted, and for a reversible
     reaction the side whose first sorted entry is lexicographically smaller is written as
     the reactant side. Two reactions that differ only in metabolite order or, for
-    reversible reactions, in direction compare equal. ``equations`` keeps compartments in each
-    metabolite id; ``equations_no_compartments`` strips them.
+    reversible reactions, in direction compare equal. Metabolites are identified by name (by id
+    when they have none), so models with different id schemes can share equations. ``equations``
+    writes each metabolite as ``name[compartment]``; ``equations_no_compartments`` leaves the
+    compartment out.
     """
 
     model_ids: list[str]
@@ -106,16 +108,16 @@ def _metabolite_names(model: cobra.Model) -> list[str]:
 
 
 def _met_key(met: cobra.Metabolite, *, use_compartments: bool) -> str:
-    """Metabolite identity for equation-building: the id, or the id with its
-    ``_<compartment>`` suffix stripped when ``use_compartments`` is False."""
-    if use_compartments or not met.compartment:
-        return met.id
-    suffix = f"_{met.compartment}"
-    return met.id[: -len(suffix)] if met.id.endswith(suffix) else met.id
+    """Metabolite identity for equation-building: ``name[compartment]``, or the name alone
+    when ``use_compartments`` is False. A metabolite without a name is identified by its id,
+    without the ``_<compartment>`` suffix when ``use_compartments`` is False."""
+    if not use_compartments:
+        return species_name(met)
+    return f"{met.name}[{met.compartment}]" if met.name else met.id
 
 
 def _equation_side(pairs: list[tuple[str, float]]) -> list[str]:
-    return sorted(f"{abs(c):g} {k}" if abs(c) != 1 else k for k, c in pairs)
+    return sorted(f"{abs(c):.15g} {k}" if abs(c) != 1 else k for k, c in pairs)
 
 
 def _canonical_equation(rxn: cobra.Reaction, *, use_compartments: bool) -> str:

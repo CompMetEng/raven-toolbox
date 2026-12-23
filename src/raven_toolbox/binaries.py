@@ -14,11 +14,16 @@ for how the release ZIPs and the registry are produced and updated.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import platform
+import re
 import shutil
+import time
+import uuid
 import zipfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.request import urlopen
@@ -46,6 +51,10 @@ _REGISTRY: dict = {
                 "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/blast-2.17.0/blast-2.17.0-windows-x86_64.zip",
                 "sha256": "b80d6ee1c1f85b8c18ae009e7d2ee844738d1a17338928570f5113ecd16e8326",
             },
+            "macos-x86_64": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/blast-2.17.0/blast-2.17.0-macos-x86_64.zip",
+                "sha256": "30695a6dd5f1408ee177af2653fd0bfb22384514fc09a031a1a57297929ffa6a",
+            },
         },
     },
     "diamond": {
@@ -64,6 +73,10 @@ _REGISTRY: dict = {
                 "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/diamond-2.1.17/diamond-2.1.17-windows-x86_64.zip",
                 "sha256": "daabab3d6072f4a37e701a5e02944f0fbcf8791ae5daa125fb7b5daed4a9be6d",
             },
+            "macos-x86_64": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/diamond-2.1.17/diamond-2.1.17-macos-x86_64.zip",
+                "sha256": "504c0c238614cbd9d238fd8eb4b18ec6bc2bc869f2ee91964d31ee94c53cc79e",
+            },
         },
     },
     "hmmer": {
@@ -81,6 +94,42 @@ _REGISTRY: dict = {
             "macos-arm64": {
                 "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/hmmer-3.4.0/hmmer-3.4.0-macos-arm64.zip",
                 "sha256": "89596237e4a6a325a5f8526983696a1197e6970b1352db81a9817a165cd62f82",
+            },
+            "macos-x86_64": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/hmmer-3.4.0/hmmer-3.4.0-macos-x86_64.zip",
+                "sha256": "2a93222eca061f106b5bd7aabd9268f6f3c351281b4a60785cb192fc7a6d7b66",
+            },
+        },
+    },
+    "polytopesolver": {
+        "version": "v1",
+        "provides": ["libpolytopesolver0", "libpolytopesolver1", "libpolytopesolver4"],
+        "platforms": {
+            "linux-x86_64": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesolver-v1/polytopesolver-v1-linux-x86_64.zip",
+                "sha256": "380d8bd50269a54c076f29f138031532ac49fc6073a2bfbf5e96349fd2f17880",
+            },
+            "macos-arm64": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesolver-v1/polytopesolver-v1-macos-arm64.zip",
+                "sha256": "0990d0961d4cd4c55eb970c6b5c7679cb2e3d700d196080d1f76050b0279297a",
+            },
+            "macos-x86_64": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesolver-v1/polytopesolver-v1-macos-x86_64.zip",
+                "sha256": "8d6ec624306003fc3bd6899e9bae71f1befbfbf96980808a6072e8b2caddff5a",
+            },
+            "windows-x86_64": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesolver-v1/polytopesolver-v1-windows-x86_64.zip",
+                "sha256": "cec5287102de66ff5fdb49a1f9453206ce1f57a37a3444c61838e516a28be8b8",
+            },
+        },
+    },
+    "polytopesolver-openmp": {
+        "version": "v1",
+        "provides": ["libpolytopesolver0", "libpolytopesolver1", "libpolytopesolver4"],
+        "platforms": {
+            "linux-x86_64": {
+                "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesolver-v1/polytopesolver-openmp-v1-linux-x86_64.zip",
+                "sha256": "06ed5d4ffeacb04cd301dbb9b8fc8bff7b5c636a80937447573048f988cc9034",
             },
         },
     },
@@ -140,17 +189,36 @@ def _bundle_for(executable: str, registry: dict):
     return None, None
 
 
-def _maybe_autoload(registry: dict) -> None:
-    """Populate the default registry from ``$RAVEN_PYTHON_MANIFEST`` on first use, if set.
+def _default_registry() -> dict:
+    """The registry, with the manifest of ``$RAVEN_PYTHON_MANIFEST`` merged into it when that is set."""
+    from raven_toolbox import manifest  # here, because manifest imports this module
 
-    Only fires when the caller is using the default (still-empty) ``_REGISTRY`` and the
-    environment variable points at a manifest; a caller that passes its own ``registry``
-    is left untouched. The import is local to avoid a cycle with :mod:`raven_toolbox.manifest`.
+    manifest.autoload()
+    return _REGISTRY
+
+
+@contextlib.contextmanager
+def written_whole(target: Path) -> Iterator[Path]:
+    """A new path next to ``target`` that is renamed to ``target`` when the block ends without an error.
+
+    An interrupted run leaves no partial ``target``, and processes that write the same file at the same
+    time do not share the path.
     """
-    if registry is _REGISTRY and not registry and os.environ.get("RAVEN_PYTHON_MANIFEST"):
-        from raven_toolbox import manifest as _manifest
+    part = target.with_name(f"{target.name}.{os.getpid()}-{uuid.uuid4().hex[:8]}.part")
+    try:
+        yield part
+        os.replace(part, target)
+    finally:
+        part.unlink(missing_ok=True)
 
-        _manifest.load_into_registries()
+
+def download(url: str, target: Path, sha256: str, label: str) -> None:
+    """Download ``url`` to ``target`` and verify its SHA256. ``label`` names the file in the error."""
+    with written_whole(target) as part:
+        with urlopen(url, timeout=60) as resp, open(part, "wb") as out:  # noqa: S310 (registry URLs)
+            shutil.copyfileobj(resp, out)
+        if (digest := _sha256(part)) != sha256:
+            raise ValueError(f"SHA256 mismatch for {label}: expected {sha256}, got {digest}.")
 
 
 def _sha256(path: Path) -> str:
@@ -196,6 +264,151 @@ def _make_executable(path: Path) -> None:
     path.chmod(mode | ((mode & 0o444) >> 2))
 
 
+_ERROR_ACCESS_DENIED = 5
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_STILL_ACTIVE = 259
+
+
+def _windows_process_alive(pid: int, kernel32=None) -> bool:
+    """Whether the process exists on Windows, from its exit code.
+
+    ``os.kill(pid, 0)`` cannot be used there: Windows ends the process with exit code 0 instead of only
+    testing it, and it raises ``OSError`` rather than ``ProcessLookupError`` for a process that is gone.
+    ``kernel32`` is the library of the Windows API (a replacement can be passed for tests).
+    """
+    import ctypes
+
+    if kernel32 is None:
+        # WinDLL and get_last_error exist only in the Windows build of ctypes (a kernel32 replacement is used elsewhere)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        # a process of another user exists but cannot be opened; an invalid id (no such process) cannot be either
+        return ctypes.get_last_error() == _ERROR_ACCESS_DENIED  # type: ignore[attr-defined]
+    try:
+        code = ctypes.c_ulong()
+        if not kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code)):
+            return True
+        return code.value == _STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def process_alive(pid: int) -> bool:
+    """Whether a process with this id exists (a process that cannot be inspected counts as alive)."""
+    if _is_windows():
+        return _windows_process_alive(pid)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # PermissionError: the process exists
+        return True
+    return True
+
+
+def _remove_stale(dest_dir: Path, max_age: float = 86400.0) -> None:
+    """Remove the ``.tmp<pid>-*`` and ``.old<pid>-*`` folders next to ``dest_dir`` that an interrupted run left.
+
+    Only folders that are older than ``max_age`` seconds and whose process has ended are removed.
+    """
+    pattern = re.compile(re.escape(dest_dir.name) + r"\.(?:tmp|old)(\d+)-[0-9a-f]+$")
+    try:
+        entries = list(dest_dir.parent.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        m = pattern.match(entry.name)
+        if m is None or process_alive(int(m.group(1))):
+            continue
+        try:
+            if time.time() - entry.stat().st_mtime > max_age:
+                shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def _download_and_extract(entry: dict, dest_dir: Path, label: str, is_complete=None) -> None:
+    """Download the ZIP of a registry ``entry``, verify it and extract it into ``dest_dir``.
+
+    The archive is downloaded and extracted into a temporary folder next to ``dest_dir``, which is renamed to
+    ``dest_dir`` when everything succeeded: an interrupted run leaves no partial ``dest_dir``, and processes that
+    start with an empty cache at the same time do not share a file. ``is_complete`` (optional) tells whether
+    ``dest_dir`` is already complete; a ``dest_dir`` that is not complete (left by an older version) is replaced.
+    ``label`` names the bundle in the error message of a checksum mismatch.
+    """
+    dest_dir.parent.mkdir(parents=True, exist_ok=True)
+    _remove_stale(dest_dir)
+    tmp = dest_dir.parent / f"{dest_dir.name}.tmp{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    tmp.mkdir()
+    try:
+        archive = tmp / "_download.zip"
+        download(entry["url"], archive, entry["sha256"], label)
+        with zipfile.ZipFile(archive) as zf:
+            _safe_extract_zip(zf, tmp)
+        archive.unlink(missing_ok=True)
+        try:
+            os.replace(tmp, dest_dir)
+        except OSError:
+            # dest_dir exists: another process finished first, or an older partial extraction is there
+            if is_complete is not None and is_complete():
+                return
+            # The folder is moved aside, not deleted: it may be a complete folder that another process has just
+            # put there. Folders left aside are removed by ``_remove_stale`` once they are old.
+            with contextlib.suppress(OSError):
+                os.replace(dest_dir, dest_dir.parent / f"{dest_dir.name}.old{os.getpid()}-{uuid.uuid4().hex[:8]}")
+            try:
+                os.replace(tmp, dest_dir)
+            except OSError:
+                if is_complete is None or not is_complete():
+                    raise
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def ensure_bundle(bundle_name: str, *, registry: dict | None = None) -> Path:
+    """Download (if needed) a bundle of shared libraries and return the folder it is unpacked in.
+
+    A bundle whose ``provides`` entries are file name stems (``libpolytopesolver4`` for the
+    files ``libpolytopesolver4.so`` and ``libpolytopesolver4SSE.so``) is complete when the folder holds a file for
+    every stem; a platform entry can have its own ``provides`` list, which replaces the one of the bundle for that
+    platform. The bundle is downloaded, verified and cached like a bundle of executables
+    (:func:`ensure_binary`).
+
+    Raises
+    ------
+    FileNotFoundError
+        If the registry has no bundle of this name, or none for this platform.
+    """
+    registry = _default_registry() if registry is None else registry
+    bundle = registry.get(bundle_name)
+    if bundle is None:
+        raise FileNotFoundError(f"No bundle {bundle_name!r} in the registry.")
+    key = platform_key()
+    entry = bundle.get("platforms", {}).get(key)
+    if entry is None:
+        raise FileNotFoundError(f"No bundle {bundle_name!r} for platform {key!r}.")
+    dest_dir = _cache_dir() / f"{bundle_name}-{bundle['version']}-{key}"
+
+    provides = entry.get("provides", bundle.get("provides", []))
+
+    def _complete() -> bool:
+        return dest_dir.is_dir() and all(any(dest_dir.glob(stem + "*")) for stem in provides)
+
+    if not _complete():
+        _download_and_extract(entry, dest_dir, f"{bundle_name!r} ({key})", _complete)
+        if not _complete():
+            raise FileNotFoundError(
+                f"The extracted bundle at {dest_dir} lacks files for {provides}."
+            )
+    return dest_dir
+
+
 def ensure_binary(executable: str, *, registry: dict | None = None) -> Path:
     """Download (if needed) and return the path to a bundled ``executable``.
 
@@ -205,8 +418,7 @@ def ensure_binary(executable: str, *, registry: dict | None = None) -> Path:
     Pass ``registry`` to consult an alternate bundle registry in place of the
     built-in one (mainly for tests or a custom manifest).
     """
-    registry = _REGISTRY if registry is None else registry
-    _maybe_autoload(registry)
+    registry = _default_registry() if registry is None else registry
     bundle_name, bundle = _bundle_for(executable, registry)
     if bundle is None:
         raise FileNotFoundError(
@@ -238,27 +450,7 @@ def ensure_binary(executable: str, *, registry: dict | None = None) -> Path:
         _make_executable(cached)
         return cached
 
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    archive = dest_dir / "_download.zip"
-    # Download into a sibling .part file and rename on success — an interrupted
-    # download leaves the partial behind .part, never as a half-complete .zip
-    # that a later run might mistake for a finished one. Mirrors data.py.
-    part = archive.with_suffix(archive.suffix + ".part")
-    try:
-        with urlopen(entry["url"], timeout=60) as resp, open(part, "wb") as out:  # noqa: S310
-            shutil.copyfileobj(resp, out)
-        digest = _sha256(part)
-        if digest != entry["sha256"]:
-            raise ValueError(
-                f"SHA256 mismatch for {executable!r} ({key}): "
-                f"expected {entry['sha256']}, got {digest}."
-            )
-        os.replace(part, archive)
-    finally:
-        part.unlink(missing_ok=True)
-    with zipfile.ZipFile(archive) as zf:
-        _safe_extract_zip(zf, dest_dir)
-    archive.unlink(missing_ok=True)
+    _download_and_extract(entry, dest_dir, f"{executable!r} ({key})", lambda: _find_exe() is not None)
     exe = _find_exe()
     if exe is None:
         raise FileNotFoundError(

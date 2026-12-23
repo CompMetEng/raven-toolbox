@@ -17,13 +17,18 @@ Localisation evidence is a ``gene x compartment`` score table
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 import cobra
 
-from raven_toolbox.manipulation.compartments import MERGED_BASE_ID_NOTE
-from raven_toolbox.utils.gpr import set_gene_rule
+from raven_toolbox.manipulation.compartments import (
+    MERGED_BASE_ID_NOTE,
+    _copy_metabolite,
+    _copy_reaction,
+)
+from raven_toolbox.utils.parse import base_id
 
 __all__ = ["AssignmentProposal", "GrowthCondition", "apply_assignment"]
 
@@ -39,9 +44,7 @@ def _base_met(m: cobra.Metabolite) -> str:
     stored = (m.notes or {}).get(MERGED_BASE_ID_NOTE)
     if isinstance(stored, str) and stored:
         return stored
-    if m.compartment and m.id.endswith(f"_{m.compartment}"):
-        return m.id[: -(len(m.compartment) + 1)]
-    return m.id
+    return base_id(m)
 
 
 def _check_unique_keys(metabolites: Iterable[cobra.Metabolite],
@@ -62,7 +65,47 @@ def _check_unique_keys(metabolites: Iterable[cobra.Metabolite],
                          + "; pass a base_metabolite that tells them apart")
 
 
+class _Species:
+    """The metabolites of a model by compartment-agnostic key and compartment.
+
+    Raises :class:`ValueError` when two metabolites in one compartment have the same key.
+    """
+
+    def __init__(self, model: cobra.Model, base: Callable[[cobra.Metabolite], str]):
+        _check_unique_keys(model.metabolites, base)
+        self.model, self.base = model, base
+        self._by_key = {(base(m), m.compartment): m for m in model.metabolites}
+
+    def find(self, key: str, compartment: str) -> cobra.Metabolite | None:
+        """The metabolite with ``key`` in ``compartment``, or ``None``."""
+        return self._by_key.get((key, compartment))
+
+    def any_copy(self, key: str) -> cobra.Metabolite | None:
+        """A metabolite with ``key`` in any compartment, or ``None``."""
+        return next((m for (k, _c), m in self._by_key.items() if k == key), None)
+
+    def in_compartment(self, template: cobra.Metabolite, compartment: str) -> cobra.Metabolite:
+        """The metabolite with the key of ``template`` in ``compartment``. When the model has none, a
+        copy of ``template`` with the id ``<base id>_<compartment>`` is added."""
+        key = (self.base(template), compartment)
+        met = self._by_key.get(key)
+        if met is None:
+            new_id = f"{_base_met(template)}_{compartment}"
+            if new_id in self.model.metabolites:  # the id belongs to another species
+                new_id = f"{template.id}__{compartment}"
+            met = _copy_metabolite(template, new_id, compartment)
+            self.model.add_metabolites([met])
+            self._by_key[key] = met
+        return met
+
+
+def _transport_id(key: str, compartment: str) -> str:
+    """Id of the transport of a species between the hub and ``compartment``."""
+    return re.sub(r"\s+", "_", f"tr_{key}_{compartment}")
+
+
 def _rxn_compartment(rxn: cobra.Reaction) -> str | None:
+    """The compartment of a reaction with all metabolites in one, else ``None`` (a transport)."""
     comps = {m.compartment for m in rxn.metabolites if m.compartment}
     return next(iter(comps)) if len(comps) == 1 else None
 
@@ -151,8 +194,10 @@ def apply_assignment(
 
     The same ``base_metabolite`` and ``universal`` as in :func:`assign_compartments` give the same
     compartment-agnostic keying (existing per-compartment metabolites are reused and not duplicated)
-    and add the chosen gap-fill reactions. Raises :class:`ValueError` when two metabolites in one
-    compartment of ``model`` have the same key.
+    and add the chosen gap-fill reactions. A metabolite that a compartment lacks is a copy with the id
+    ``<base id>_<compartment>``, and a transport has the id ``tr_<key>_<compartment>``; a transport
+    whose id is in the model is not added again. Raises :class:`ValueError` when two metabolites in
+    one compartment of ``model`` have the same key.
 
     Parameters
     ----------
@@ -172,98 +217,70 @@ def apply_assignment(
         no gap-fill reactions are added.
     """
     out = model.copy()
-    base = base_metabolite if base_metabolite is not None else _base_met
-    _check_unique_keys(out.metabolites, base)
-
-    # (base key, compartment) -> existing metabolite, so a reaction moved into a compartment
-    # reuses the species already there instead of creating a parallel duplicate.
-    index: dict[tuple[str, str], cobra.Metabolite] = {}
-    for m in out.metabolites:
-        index.setdefault((base(m), m.compartment), m)
-
-    def resolve(template: cobra.Metabolite, compartment: str) -> cobra.Metabolite:
-        key = (base(template), compartment)
-        met = index.get(key)
-        if met is None:
-            new_id = f"{template.id}__{compartment}"
-            if new_id in out.metabolites:
-                met = out.metabolites.get_by_id(new_id)
-            else:
-                met = cobra.Metabolite(new_id, name=template.name, compartment=compartment,
-                                       formula=template.formula, charge=template.charge)
-                if MERGED_BASE_ID_NOTE in (template.notes or {}):
-                    met.notes[MERGED_BASE_ID_NOTE] = template.notes[MERGED_BASE_ID_NOTE]
-                out.add_metabolites([met])
-            index[key] = met
-        return met
+    species = _Species(out, base_metabolite if base_metabolite is not None else _base_met)
 
     for rid, comps in proposal.placements.items():
         if not comps:
             continue
         rxn = out.reactions.get_by_id(rid)
-        _move_reaction(rxn, comps[0], resolve)
+        _move_reaction(rxn, comps[0], species)
         for extra in comps[1:]:
-            _duplicate_reaction(out, rxn, extra, resolve)
-    for n, (b, c) in enumerate(proposal.added_transports):
-        _add_transport(out, b, c, default_compartment, index, resolve, n)
+            _duplicate_reaction(rxn, extra, species)
+    for b, c in proposal.added_transports:
+        _add_transport(b, c, default_compartment, species)
     if universal is not None:
-        for rid in proposal.added_reactions:
-            _add_universal_reaction(out, universal.reactions.get_by_id(rid), resolve)
+        _add_universal_reactions(
+            [universal.reactions.get_by_id(rid) for rid in proposal.added_reactions], species)
     return out
 
 
-def _add_universal_reaction(model, urxn, resolve):
-    if urxn.id in model.reactions:
+def _add_universal_reactions(reactions: Iterable[cobra.Reaction],
+                             species: _Species) -> list[cobra.Reaction]:
+    """Add copies of ``reactions`` that are not in the model and return them.
+
+    Each metabolite is the one with the same key and compartment in the model, whatever its id.
+    """
+    new = [_copy_reaction(r, r.id, {species.in_compartment(m, m.compartment): coeff
+                                    for m, coeff in r.metabolites.items()})
+           for r in reactions if r.id not in species.model.reactions]
+    species.model.add_reactions(new)  # one batch: single adds are slow at scale
+    return new
+
+
+def _move_reaction(rxn: cobra.Reaction, compartment: str, species: _Species) -> None:
+    """Replace the metabolites of ``rxn`` with those of the same species in ``compartment``."""
+    old = dict(rxn.metabolites)
+    if all(m.compartment == compartment for m in old):
         return
-    new = cobra.Reaction(urxn.id, name=urxn.name,
-                         lower_bound=urxn.lower_bound, upper_bound=urxn.upper_bound)
-    model.add_reactions([new])
-    # Resolve each metabolite through the same (base id, compartment) lookup `resolve` gives relocated
-    # reactions, rather than matching the candidate's id verbatim. A relocated reaction materialises its
-    # non-default-compartment species under a *generated* id (`A_c__m`), never the universal database's
-    # own `A_m`; keying on the id would therefore miss the existing node and create a second, parallel
-    # copy, leaving the gap-fill reaction a disconnected island. Keying on (base, compartment) lands on
-    # the species already there.
-    new.add_metabolites({resolve(m, m.compartment): coeff for m, coeff in urxn.metabolites.items()})
-    set_gene_rule(new, urxn.gpr)
+    rxn.subtract_metabolites(old)
+    rxn.add_metabolites({species.in_compartment(m, compartment): coeff for m, coeff in old.items()})
 
 
-def _move_reaction(rxn, compartment, resolve):
-    old = list(rxn.metabolites.items())
-    if all(m.compartment == compartment for m, _ in old):
-        return
-    rxn.subtract_metabolites(dict(old))
-    rxn.add_metabolites({resolve(m, compartment): coeff for m, coeff in old})
-
-
-def _duplicate_reaction(model, rxn, compartment, resolve):
+def _duplicate_reaction(rxn: cobra.Reaction, compartment: str, species: _Species) -> None:
+    """Add a copy of ``rxn`` in ``compartment`` with the id ``<rxn id>_<compartment>``, unless the
+    model has a reaction with that id."""
     new_id = f"{rxn.id}_{compartment}"
-    if new_id in model.reactions:
-        return
-    dup = cobra.Reaction(new_id, name=rxn.name,
-                         lower_bound=rxn.lower_bound, upper_bound=rxn.upper_bound)
-    model.add_reactions([dup])
-    dup.add_metabolites({resolve(m, compartment): coeff for m, coeff in rxn.metabolites.items()})
-    set_gene_rule(dup, rxn.gpr)
+    if new_id not in species.model.reactions:
+        species.model.add_reactions([_copy_reaction(
+            rxn, new_id, {species.in_compartment(m, compartment): coeff
+                          for m, coeff in rxn.metabolites.items()})])
 
 
-def _add_transport(model, base_key, compartment, default_compartment, index, resolve, n):
-    src = index.get((base_key, default_compartment))
-    if src is None:
-        # No default-compartment representative of this base yet — create the star hub from any
-        # existing per-compartment copy. Without this, a pool split across two *non-default*
-        # compartments (e.g. an organelle-local intermediate in ``m`` and ``p`` but never ``c``)
-        # would have both its transports silently dropped and stay severed, so the built model would
-        # disagree with the requested transport set.
-        template = next((m for (b, _c), m in index.items() if b == base_key), None)
-        if template is None:
-            return
-        src = resolve(template, default_compartment)
-    tr_id = f"tr_{n}_{compartment}"
-    if tr_id in model.reactions:
-        return
-    dest = resolve(src, compartment)
-    tr = cobra.Reaction(tr_id, name=f"transport {src.name} ({default_compartment}<->{compartment})",
+def _add_transport(key: str, compartment: str, hub: str,
+                   species: _Species) -> cobra.Reaction | None:
+    """Add a reversible diffusion of a species between ``hub`` and ``compartment``.
+
+    The species gets a metabolite in either compartment when it has none, also in ``hub``: a species
+    that is only in two other compartments is transported through ``hub``. Returns ``None`` when the
+    model has no species with ``key``, or has a reaction with the id of the transport.
+    """
+    template = species.find(key, hub) or species.any_copy(key)
+    tr_id = _transport_id(key, compartment)
+    if template is None or compartment == hub or tr_id in species.model.reactions:
+        return None
+    source = species.in_compartment(template, hub)
+    tr = cobra.Reaction(tr_id, name=f"transport {source.name} ({hub}<->{compartment})",
                         lower_bound=-1000, upper_bound=1000)
-    tr.add_metabolites({src: -1.0, dest: 1.0})
-    model.add_reactions([tr])
+    tr.add_metabolites({source: -1.0, species.in_compartment(template, compartment): 1.0})
+    species.model.add_reactions([tr])
+    return tr

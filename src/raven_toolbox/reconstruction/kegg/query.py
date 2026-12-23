@@ -26,12 +26,12 @@ import pandas as pd
 
 from raven_toolbox.binaries import resolve_binary
 from raven_toolbox.io.yaml import read_yaml_model
-from raven_toolbox.reconstruction.homology.blast import _available_cpus
 from raven_toolbox.reconstruction.kegg.assemble import assemble_model_from_ko_genes
 from raven_toolbox.reconstruction.kegg.parse import _resolve_artefact, read_kegg_table
+from raven_toolbox.utils.parallel import available_cpus
 
 _NOTE = "Included by KEGG HMM reconstruction"
-_MIN_EVALUE = 1e-250  # floor for a reported E-value of 0, to keep logs finite
+_MIN_EVALUE = 1e-250  # largest floor for a reported E-value of 0, to keep logs finite
 
 
 def _count_profiles(library: str | Path) -> int:
@@ -74,7 +74,7 @@ def run_hmmsearch(
         Path of the ``hmmsearch`` executable. When None (default), it is resolved by
         :func:`raven_toolbox.binaries.resolve_binary`.
     """
-    threads = _available_cpus() if threads is None else threads
+    threads = available_cpus() if threads is None else threads
     exe = resolve_binary("hmmsearch", binary=hmmsearch)
     nprofiles = _count_profiles(library)
     z_opt = ["-Z", str(nprofiles)] if nprofiles > 0 else []
@@ -115,12 +115,13 @@ def assign_kos(
     *,
     cutoff: float = 1e-30,
     min_score_ratio_ko: float = 0.3,
-    min_score_ratio_g: float = 0.9,
+    min_score_ratio_g: float = 1.0,
 ) -> dict[str, list[str]]:
     """Assign genes to KOs from HMM hits, applying the cut-off and ratio filters.
 
     Ports RAVEN's three steps on the KO by gene E-value matrix. An E-value of 0 is
-    replaced by 1e-250. The steps are:
+    replaced by 1e-250, or by the smallest other E-value when that is lower, so that no hit is
+    better than a hit with 0. The steps are:
 
     1. keep hits with ``evalue <= cutoff``;
     2. ``min_score_ratio_ko``: within a KO, drop genes whose
@@ -134,13 +135,13 @@ def assign_kos(
     negative, the best (smallest) hit has ratio 1, and weaker hits have a smaller
     positive ratio.
 
-    The default cut-off is 1e-30, weaker than RAVEN's ``1e-50``, so that real but divergent
-    hits are kept; the ratio filters then remove weak members. ``min_score_ratio_g`` (default
-    0.9, RAVEN uses 0.8) sets the precision, because it resolves genes with several KOs.
-    ``min_score_ratio_ko`` (default 0.3) is kept as in RAVEN.
+    The defaults are those of RAVEN's ``getKEGGModelForOrganism``. The cut-off of 1e-30 keeps
+    real but divergent hits; the ratio filters then remove weak members. ``min_score_ratio_g``
+    resolves genes with several KOs: at the default 1.0 a gene keeps its best KO, and more than
+    one only when their E-values are equal.
     The `KEGG HMM cut-off calibration study
     <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/kegg-hmm-cutoff-calibration.md>`_
-    on raven-docs compares these settings with the KEGG gene and KO annotation of four organisms.
+    on raven-docs compares these settings with the KEGG gene and KO annotation.
 
     Parameters
     ----------
@@ -156,7 +157,7 @@ def assign_kos(
         stay in a KO. Defaults to 0.3. A value of 0 keeps all genes of a KO.
     min_score_ratio_g : float
         Smallest ratio ``log(evalue)/log(best_evalue_for_gene)`` that a KO must reach to
-        stay assigned to a gene. Defaults to 0.9.
+        stay assigned to a gene. Defaults to 1.0, which keeps the best KO of each gene.
     """
     # The ratio filters compare log(evalue)/log(best_evalue); when best == 1.0
     # the denominator is 0 → ZeroDivisionError. The default cutoff (1e-30) keeps
@@ -169,10 +170,11 @@ def assign_kos(
 
     # Best (smallest) E-value per (ko, gene), filtered at the cut-off.
     mat: dict[str, dict[str, float]] = {}
+    floor = min([_MIN_EVALUE, *(e for e in hits["evalue"] if e > 0)])
     for ko, gene, evalue in zip(hits["ko"], hits["gene"], hits["evalue"], strict=True):
         if evalue > cutoff:
             continue
-        e = evalue if evalue > 0 else _MIN_EVALUE
+        e = max(evalue, floor)
         per_ko = mat.setdefault(ko, {})
         if gene not in per_ko or e < per_ko[gene]:
             per_ko[gene] = e
@@ -214,7 +216,7 @@ def get_kegg_model_from_sequences(
     model_id: str | None = None,
     cutoff: float = 1e-30,
     min_score_ratio_ko: float = 0.3,
-    min_score_ratio_g: float = 0.9,
+    min_score_ratio_g: float = 1.0,
     keep_spontaneous: bool = True,
     keep_undefined_stoich: bool = True,
     keep_incomplete: bool = True,
@@ -252,7 +254,7 @@ def get_kegg_model_from_sequences(
         to 0.3.
     min_score_ratio_g : float
         Minimum score ratio of a KO within a gene, passed to :func:`assign_kos`. Defaults
-        to 0.9.
+        to 1.0.
     keep_spontaneous : bool
         If True (default), reactions flagged ``spontaneous`` in ``rxn_flags`` are kept
         without genes.

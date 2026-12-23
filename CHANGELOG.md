@@ -1,433 +1,466 @@
 # Changelog
 
-## 3.0.0b3 (2026-11-22)
+## 3.0.0 (2026-12-23)
 
-Third beta toward 3.0. The main changes are the `experiments` package, scipy solver support, protein molecular weights, PubChem SMILES lookup and the maintenance fit, and a closer match of `export_for_git`, `get_model_from_homology` and `contract_model` to RAVEN. Changes below are relative to 3.0.0b2.
+First stable release of raven-toolbox 3, the counterpart of RAVEN 3, with CRHMC flux sampling, HiGHS as the free default solver, the `lipids` package and defaults that match RAVEN. Changes are relative to 3.0.0b3; the sections 3.0.0b1 to 3.0.0b3 of `CHANGELOG.md` list the earlier changes since 0.4.0.
 
 ### Breaking changes
 
-* `get_model_from_homology` with `preferred_order` treats a template gene that maps to a gene an earlier template already maps as a subunit without an ortholog, and `complex_policy` decides what happens to it (was: the gene and every part of the rule that needs it were removed). For the rule `(a and b) or x` with `a` taken by an earlier template, `flag` gives `(OLD_T2_a and nb) or nx`, `keep` gives `nb or nx` and `drop` gives `nx`. A reaction that has genes, none of which keeps a mapping, is not transferred.
-* `get_model_from_homology` with `complex_policy="drop"` removes each complex that has a subunit without an ortholog, and removes the reaction only when no complex remains (was: the reaction was removed as soon as one subunit had no ortholog). For the rule `(A and B) or (C and D)` without an ortholog of `B`, the draft has `C and D`.
-* `manipulation.contract_model` is the new name of `remove_duplicate_reactions`, after RAVEN's `contractModel`, and the old name is removed. `contract_model` takes `dist_reverse` (default `True`), the `distReverse` option of `contractModel`: with `False`, reactions with the same metabolites and a different reversibility are duplicates.
-* The SBML file of `export_for_git` writes the protein of a gene as `fbc:name` and the gene short name as `fbc:label`, as RAVEN's `exportModel` does, so cobra reads the protein as the gene name (was: the gene short name as both, and the protein as a note).
-* `export_for_git` lists only the toolchain in `dependencies.txt`, as RAVEN's `exportForGit` does, and lists `model_version` and `model_date` only with `model_version_in_dependencies=True` (was: always).
-* The SBML file of `export_for_git` holds the model version and date as notes only with `model_version_in_sbml=True`, because RAVEN's `exportModel` writes neither (was: always).
-* The SBML file of `export_for_git` writes the model note as the first paragraph of a body element, without the `note:` label, as RAVEN's `exportModel` does, so RAVEN's `importModel` reads it as `annotation.note` and cobra no longer reads it as `notes["note"]` (was: `<p>note: ...</p>` in an html element, which `importModel` does not read).
+#### Solvers
 
-### Model I/O
+* Set the default solver of cobra to Gurobi if licensed, otherwise HiGHS, when raven_toolbox is imported (was: GLPK); `RAVEN_PYTHON_SOLVER` overrides it
+* Set the default tolerance of cobra to 1e-9 when raven_toolbox is imported (was: 1e-7)
+* Limit the default number of processes of cobra to the CPUs that the process may use (was: the CPUs of the machine less one)
+* Use HiGHS in `run_ftinit` for every model that is not on the Gurobi interface (was: GLPK or an error); `backend="glpk"` selects GLPK
+* Require `highspy` 1.10 and cobra 0.29.1 or later (was: no `highspy`, cobra 0.29)
 
-* The SBML file of `export_for_git` writes the model id as RAVEN's `exportModel` does, each character outside `[0-9_a-zA-Z]` as `__<code>__`, so an id such as `ecoliGEM_v1.0.7` is written (was: no `id` attribute for an id that is not a valid SBML SId). Each gene product that has no SBO term of its own gets `SBO:0000243`.
-* `export_to_excel`, `write_matlab_model` and the SBML file of `export_for_git` list the compartments sorted by abbreviation (was: in the order in which the metabolites first mention them; `export_to_excel` sorted them only with `sort_ids=True`).
-* The SBML file of `export_for_git` escapes `&`, `<` and `>` in the model notes (was: cobra dropped all model notes from the file when one of them held such a character, and only logged an error).
+#### Analysis
 
-### Experiments
+* Use `"crhmc"` as the default method of `random_sampling`, and `None` as `thinning` and `warmup` (was: `"achr"`, 100, 1000) (#220)
+* Change the default `thinning` of `random_sampling(..., method="achr")` to 1000 (was: 100)
+* Change `method="random_objective"` of `random_sampling`: a seed gives the same samples for every `n_proc`, and other samples than before
+* Replace the largest bounds with infinity by default in `method="random_objective"` (`replace_max_bound=True`, was: `False`)
+* Rename the modules `analysis.fseof`, `compare_fluxes` and `trace_flux_path` to `flux_scanning`, `flux_comparison` and `flux_path` (#221)
+* Load the names of `raven_toolbox.analysis` when first used (was: at import) (#221)
 
-* New: the `experiments` package scores a model against measured growth rates and exchange fluxes. The organism-specific steps, an anaerobic switch and a change of the protein content, and the solver call are passed as functions.
-* `load_flux_data` parses one flux file into a `FluxData`, with a per-condition `weight`. A condition with weight 0 is left out of the simulation and the distance.
-* `load_experiment_data` reads `fluxData.tsv`, `maxGrowth.tsv` and `zeroFlux.tsv` from a folder into an `ExperimentData`.
-* `simulate_conditions` fixes the uptake of each condition and solves the model. It solves each condition with the objective of the model and reads the growth rate from the flux of the biomass reaction, so the objective must be the maximisation of the growth, and it warns once per call if it is not. It raises `ValueError` when a reaction of the data, the zero-flux list or the biomass reaction is not in the model.
-* `compute_carbon_weights` gives each exchange the carbon count of its metabolite. It reads a formula as cobra does, and gives the weight 1 to a formula with parentheses, an empty formula and a formula without carbon.
-* `dataset_rmse` combines the carbon-weighted errors of the conditions of one dataset into one value. It does not take the biomass reaction.
-* `experiment_distance` combines the carbon-weighted RMSE of flux and max-growth conditions into one value. It does not take the biomass reaction.
-* `apply_flux_data_constraints` sets the exchange bounds of a model from one condition (loose, or a percentage band).
+#### Reconstruction and localization
 
-### Solver
+* Use the order of `models` in `get_model_from_homology` without `preferred_order`; `preferred_order="all"` combines all templates (was: the default)
+* Raise `ValueError` in `get_model_from_homology` if less than 5 % of the genes of a template are in its hits (was: a warning and an empty draft)
+* Raise `ValueError` in `get_model_from_homology` for a template that `preferred_order` leaves out and for two templates with one id (was: ignored)
+* Change the default `min_score_ratio_g` of `assign_kos` and `get_kegg_model_from_sequences` to 1.0, so that a gene keeps its best KO (was: 0.9)
+* Name the metabolites of `apply_assignment` and `relocate_reactions` `<base id>_<compartment>` (was: `<id>__<compartment>`)
+* Name the transports of `apply_assignment` and `relocate_reactions` `tr_<key>_<compartment>` (was: `tr_<number>_<compartment>`)
+* Count a transport in `predict_localization` for a metabolite used in several compartments (was: for every one outside the default compartment)
+* Assign a gene in `predict_localization` only to compartments with one of its reactions (was: to any compartment with a score)
 
-* New: `utils.solver` holds the support for optlang's scipy (HiGHS) interface, next to `set_raven_tolerance`.
-* `repair_scipy_problem` renumbers the variable columns after a removal and rebuilds a stale coefficient matrix.
-* `switch_to_scipy` and `edit_on_fast_solver` avoid the dense-matrix cost of building or editing a large model.
-* `optimize_model` returns a solution with its status for an infeasible or unbounded LP instead of raising.
-* `constraint_shadow_prices` reads the row marginals on the scipy interface.
+#### Context-specific models
 
-### Tasks
+* Compare expression with 1 TPM in `ftinit`, `score_for_init` and `rna_gene_scores` without a threshold or reference (was: the mean of each gene)
+* Change the default `prod_weight` of `ftinit` and `run_ftinit` to 5 (was: 0.5)
+* Raise `ValueError` in `run_ftinit` and `ftinit` for a score that is NaN or infinite, and for an essential reaction that cannot carry flux
+* Raise `ValueError` in `prep_init_model` for an external compartment that is not in the model (was: no reaction was classified as import)
 
-* `find_task_essential_reactions` takes `solve_time_limit`, a time limit in seconds for each solve on any solver, and `prep_init_model` passes it on. A knock-out solve that reaches the limit is not repeated and its reaction is not counted as essential, with one warning per task.
-* `find_task_essential_reactions` with `verbose=True` prints a progress line every 25 knock-out solves of a task in a sequential run (was: one line per finished task).
-* `find_task_essential_reactions` sets the RAVEN tolerance of 1e-9 on every solver (was: on Gurobi only, so GLPK solved at its default of 1e-7).
+#### Manipulation and gap-filling
+
+* Refuse unknown metabolites and genes by default in `add_reactions_from_equations` (`allow_new_mets=False`, `allow_new_genes=False`, was: `True`)
+* Refuse unknown metabolites by default in `change_reaction_equations` (`allow_new_mets=False`, was: `True`)
+* Name new metabolites `m_0001`, `m_0002`, ... in the functions that add reactions or change equations (was: `m1`, `m2`)
+* Test the current exchange bounds by default in `remove_no_flux_reactions` and `simplify_model` (`open_exchanges=False`, was: `True`)
+* Merge metabolites by name in `merge_compartments` (was: by id without the compartment suffix), and leave out metabolites without a reaction
+* Merge duplicates in `merge_compartments` with `contract_model`: the widest bounds and all genes (was: the values of the first one)
+* Mirror the bounds and the objective coefficient of a reaction that `sort_model` reverses (was: only the stoichiometry)
+* Raise `ValueError` for a lower bound above the upper bound in `set_reaction_bounds` and `apply_condition` (was: stored on the reaction)
+* Remove the option `variant` of `fill_gaps_fast_lp`; the method `"fast"` remains
+
+#### Biomass, annotation and files
+
+* Leave `proton_met` out of the mass fractions of `sum_biomass` and `scale_biomass` (was: each balancing proton counted)
+* Convert a metabolite in `metabolite_mass` from mmol/gDW to g/gDW with `mass_strategy="grams"` (was: ignored)
+* Replace `load_delta_g_csv` and `save_delta_g_csv` with `load_delta_g` and `save_delta_g` (was: comma-delimited files) (#211)
+* Write metabolites by name in `equations` and `equations_no_compartments` of `compare_models` (was: by id)
+* Name the struct in the `.mat` file of `export_for_git` `model` (was: the model id)
+
+### Analysis
+
+* New: `sample_crhmc` samples the flux space with CRHMC, also as `random_sampling(..., method="crhmc")` (#220)
+* Warn when `random_sampling` gets `thinning` or `warmup` without a method (#220)
+* Add the field `info` to `FluxSamplingResult` (#220)
+* Fix `random_sampling(..., method="random_objective")` for unbounded objectives, infinite bounds and genome-scale models
+* Raise `SamplingError` for infinite bounds in `random_sampling` with `"achr"` and `"chrr"` (was: `TypeError` or `OptimizationError`)
+* Fix `analyze_sampling` for a flux that changes direction, and for a reverse flux that starts or stops
+* Fix `fseof` for a model whose objective is minimised, and leave out reactions with a constant flux
+* Fix `trace_flux_path` in cycles, and recognise currency metabolites named with their compartment, as `ATP [cytoplasm]`
+* Fix the Z-score of a p-value of 0 in `reporter_metabolites` (was: 15, below the Z-score of a p-value of 1e-60)
+* Accept one metabolite name in `compare_fluxes` (was: each letter was a name)
+
+### Solvers
+
+* New: `utils.highs_interface` is an optlang interface to HiGHS for LP and MILP (`model.solver = "highs"`)
+* New: `set_default_solver` sets the default solver of cobra as raven_toolbox does when it is imported
+* New: `utils.milp.solve_milp` solves an LP or MILP of a model on any interface with Gurobi, HiGHS or GLPK (#219)
+* New: `utils.solver.keep_infeasible` prevents a second solve of an infeasible problem with the presolver of GLPK, which accepts violations of up to 1e-3
+* Apply `mip_gap_abs` in `run_ftinit` and `ftinit` on every solver (was: Gurobi only) (#223)
+* Report `feasible` in `FtInitResult.status` for a solution that optlang reports as `suboptimal` (#223)
+* Fix the copy of a model on the Gurobi interface: names such as `St` or `end`, the order of the variables, and every digit of the coefficients
+* Raise `TypeError` for an unknown keyword in `optimize_model`
+
+### Lipids
+
+* New: the `lipids` package converts between pooled and SLIME lipid models with `slimer`, `unslimer` and `set_lipid_composition` (#216)
+* New: `chain_balance` and `balance_chain_abundance` expand chain-specific reactions in `slimer` (#217)
 
 ### Biomass
 
-* New: `biomass.fit_maintenance` fits NGAM from a maintenance coefficient and GAM from chemostat substrate uptake, with a study-weighted Huber loss and a bootstrap over studies.
-* The steps of `fit_maintenance` are also available separately (`fit_gam`, `bootstrap_gam`, `uptake_grid`, `min_uptake`, `ngam_from_maintenance_coefficient`, `study_weights`, `huber_loss`, `log_ratio`), and `MaintenanceConfig` holds the reaction ids and metabolite names.
-* New: `get_gam` returns the GAM of a model.
-* `set_gam` takes `keep_offsets_of`: the coefficient of that metabolite becomes the value and the other GAM terms shift by the same amount, so a charge-balancing proton offset stays.
+* Add the optional fields `metabolite_name`, `scale_with` and `metabolite_mass` to `BiomassComponent` and `BiomassConfig` (#213, #215)
+* Raise `ValueError` in `sum_biomass` for a formula with parentheses, decimals or other signs (was: these parts were left out of the mass)
+* Raise `ValueError` in `scale_biomass` and `rescale_pseudoreaction` when a pseudoreaction does not produce the metabolite of the config
+* Fix `fit_parameters` for infeasible parameter values, measured values of 0 and NaN
+* Minimise the uptake in `min_uptake` whatever the objective direction of the model
+* Accept an iterator in `study_weights`
+* Warn in `set_gam` when a cofactor name is not in the biomass reaction, and accept one name as a string
 
-### Proteins and annotation
+### Annotation
 
-* New: `utils.protein.calculate_mw` computes the molecular weight of a protein from its amino acid sequence (average residue masses plus one water; the codes B, J, O, U, X and Z are recognised; an empty sequence gives NaN).
-* New: `annotation.find_met_smiles` fills `annotation["smiles"]` of the metabolites from PubChem, with a local TSV cache (`cache_path`) that is appended to after each lookup. `skip_prefixes` leaves out the metabolites whose name starts with one of the prefixes (for the enzyme pseudo-metabolites of enzyme-constrained models).
-* `find_met_smiles` does not write a failed request (no network, a timeout, a server error) to the cache. Only a final answer of PubChem (a match, or no compound of that name) is cached, and the requests are paused for 0.2 s to keep to the limit of 5 per second.
-* New: `annotation.met_smiles` reads the SMILES of a metabolite whether the annotation is a string or a list.
-
-### Data
-
-* The KEGG assets are the `kegg120` release of `toolbox-assets` (was: `kegg118`): the reference model and tables, the taxonomy and the profile HMM libraries of 4246 prokaryotic and 2724 eukaryotic KOs. The baked registry and `data/manifest.json` list them.
-
-## 3.0.0b2 (2026-11-01)
-
-Second beta toward 3.0. The main changes are RAVEN-format model export, SuppOrth homology input, and a closer match to RAVEN in homology, gap-filling, curation tables and `ftinit`.
-
-Breaking changes: `fill_gaps_kumar_milp` is renamed `fill_gaps_milp`, `omics.hpa` moved to `init.hpa`, `connect_blocked_reactions` renames `eps` to `threshold`, `ftinit` takes `rxn_scores` as a keyword, `manipulation.remove_genes` defaults to `blocked_reactions="constrain"`, `manipulation.merge_compartments` defaults to `drop_single_metabolite_reactions=False`, `init.ftinit` defaults to `big_m=1000`, and `export_for_git` writes its `.mat` file in the RAVEN structure.
+* Assign SBO:0000243 (gene) to genes in `add_sbo_terms` (#212)
+* Read identifiers as text in `load_delta_g` (was: `0012` or `NA` was read as a number or a missing value)
 
 ### Model I/O
 
-* New: `io.write_matlab_model` and `read_matlab_model` write and read the RAVEN model structure, field for field as RAVEN's exporter does. `read_matlab_model` reads a COBRA Toolbox `.mat` through cobra's reader. `export_for_git` writes its `.mat` file with `write_matlab_model` (was: cobra's COBRA Toolbox layout).
-* The SBML file of `export_for_git` writes subsystems as SBML groups and `rxnNotes`, `rxnReferences` and `rxnConfidenceScores` under the labels that RAVEN's `importModel` parses. It does not write the Python repr of `metaData` as a note (was: it did); only string-valued notes are written, and the model version and date are their own notes.
-* `read_yaml_model` reads the SBO term as a string and whole-number charges as ints, so charges
-  survive an SBML write.
-* The Excel export no longer lists InChI twice in the MIRIAM column.
-* New: `get_model_metadata` and `set_model_metadata`. `export_for_git` takes `version` and `date` and stamps them on the exported copy.
+* Write the group members and annotations of `export_for_git` in a fixed order (was: changed between processes) (#210)
+* Keep metabolite notes, the gene order and genes without a reaction in `write_matlab_model` and `read_matlab_model`
+* Write a missing charge or confidence score as NaN in `write_matlab_model` (was: 0), and read whole-number charges as `int`
+* Read reactions with both bounds above 1000 in `read_yaml_model` and `read_matlab_model` (was: `ValueError`)
+* Write a minimised objective as the maximisation of its negative in the YAML, MATLAB, Excel and git exports (was: read back as a maximisation)
 
-### Homology and curation
+### Curation
 
-* New: `reconstruction.homology.hits_from_supporth` and `run_supporth` read SuppOrth consensus
-  orthologs as homology input.
-* `get_model_from_homology` now matches RAVEN's `getModelFromHomology`: it keeps every hit tied
-  for the best bitscore at strictness 3, applies `max_evalue` exclusively, and filters
-  `only_genes_in_models` on the template gene. Hit values are parsed with round-trip float
-  precision, so a hit at the cutoff is no longer let through.
-* `get_model_from_homology` gained `keep_gene_free` and `preserve_notes` (default `False`) to keep gene-free reactions and the notes of the template. It drops duplicate genes, raises on gene ids that cobra would split, on an emptied search direction and on organism ids that differ only in case, and warns for `review_identity` on SuppOrth hits. It follows the complex policy `flag` or `drop`, the preferred order and the order of the templates. The draft model does not carry the version and date of the template.
-* `curation.batch_curate` stores notes, references, confidence score and InChI under the keys
-  the YAML layer uses.
+* Store EC codes as a list in `batch_curate` (was: one string joined by `;`)
+* Update the first of several reactions with the same stoichiometry in `batch_curate` (was: the last)
+* Raise `ValueError` in `batch_curate` for a metabolite that `mets_df` lists twice
+* Read gene tables as text in `rename_model_genes` and `process_protein_fasta_file` (was: `5723799` could become `5723799.0`)
+* Fix `process_protein_fasta_file` for genes with identical proteins and for sequences without a value in `header_col`
+* Fix an endless loop of `guess_composition`, formulas that it replaced and compositions with a negative number of atoms
+* Raise `ValueError` for a NaN score in `ConfidenceEntry`, and do not count an empty `pubmed` annotation as a citation
 
-### Gap-filling and analysis
+### Conditions and experiments
 
-* Renamed `gapfilling.fill_gaps_kumar_milp` to `fill_gaps_milp` (module `gapfilling.kumar_milp`
-  to `gapfilling.milp`, `KumarGapFillResult` to `MILPGapFillResult`), matching RAVEN's
-  `gapFillMILP`. It adds template reactions only; `reversed_reactions` and `weights` are removed.
-* `fill_gaps_milp` runs with integrality tolerance 1e-9 and returns `exit_status="not_restored"`
-  when the selection does not restore growth. An infeasible MILP on Gurobi no longer crashes.
-* `gap_report` raises a `ValueError` naming reactions with a forced flux when the model is
-  infeasible (was: a bare cobra `Infeasible`).
-* `biomass.scale_biomass` gained `target_total` and raises before changing the model when the
-  balancing component cannot absorb the change.
+* New: `copies: true` in a `bounds` entry of `apply_condition` also sets the split copies of the reaction in an enzyme-constrained model
+* Fix `apply_condition` for exchange reactions with a negative upper bound and for the charge of `charge_balance_met`
+* Report an infeasible condition on every solver in `simulate_conditions` (was: `TypeError` with scipy)
+* Set both bounds at once in `apply_flux_data_constraints` and `simulate_conditions` (was: `ValueError` for some bounds)
+* Leave the bounds of the biomass reaction unchanged for an unmeasured growth rate in `apply_flux_data_constraints` (was: bounds of NaN)
+* Leave unmeasured growth rates and fluxes of -1000 and 1000 out of `dataset_rmse`, and treat a simulated flux of at most 1e-9 as 0
+* Raise `ValueError` for a condition without a weight or without a measured uptake of its carbon source in `simulate_conditions`
+* Find the oxygen column by `oxygen`, `dioxygen` or `O2` in any case in `simulate_conditions`, and warn when it is missing
+* Use the first value of a reaction with two columns in `simulate_conditions` and `dataset_rmse` (was: the last)
+* Raise `ValueError` for a number with a comma in `load_flux_data` (was: read as not measured)
+
+### Manipulation
+
+* Fix `contract_model` for duplicates in opposite directions, for minimised objectives and for the EC codes of duplicates
+* Sort the clauses of a merged gene rule in `contract_model`, `merge_compartments` and `replace_metabolite`
+* Fix `convert_to_irreversible` for negative upper bounds and objectives, and raise `ValueError` when the id `<id>_REV` exists
+* Keep bounds outside the default range in `expand_model`
+* Fix `set_exchange_bounds` for forced fluxes and with `close_others=True`, and accept NumPy scalars, also in `set_variance_bounds`
+* Use the metabolite with the same name in the target compartment in `copy_to_compartment` (was: only one with a matching id)
+* Keep reaction annotations and gene names in `merge_compartments` and `copy_to_compartment`
+* Match the metabolites of a model only with those of the models before it in `merge_models`, and keep the solver of the first model
+* Leave the model unchanged when an equation of `add_reactions_from_equations` or `change_reaction_equations` is invalid
+* Sum the coefficients of metabolites with one name and compartment in `add_reactions_from_model` and `merge_models` (was: the last one)
+* Identify metabolites without a name by their id where metabolites are matched by name (was: as one metabolite)
+* Continue the transport ids of the model in `add_transport_reactions`, and add no transport from a compartment to itself
+* Leave out metabolites and reactions that cancel in `group_linear_reactions` and `copy_to_compartment`
+* Fix `constrain_reversible_reactions` for infinite bounds, apply its tolerance on every solver, and change `eps` to 1e-7 (was: 1e-10)
+* Fix `remove_dead_end_reactions` for reactions that only run backwards
+* Reverse the only reversible reaction of a subsystem in `sort_model(sort_reaction_order=True)`
+* Keep the gene rule when `change_gene_reaction_rules(..., replace=False)` gets an empty rule (was: removed)
+* Reverse the sign of the `deltaG` note of a reaction whose direction is reversed
+* Keep reactions with a trace flux in `remove_no_flux_reactions` and `simplify_model(delete_no_flux=True)`
+
+### Gap-filling
+
+* Solve the MILPs of `connect_blocked_reactions`, `fill_gaps_milp`, `fill_tasks` and `get_min_nr_fluxes` on every solver interface
+* Use reactions that run backwards, minimise the flux of all reactions and add reactions with a small flux in `fill_gaps_fast_lp`
+* Speed up `fill_gaps_fast_lp` (iIT341 without 20 reactions: 5.0 s to 1.5 s) and the search for blocked reactions (yeast-GEM: 146 s to 55 s), with HiGHS
+* Raise `ValueError` in the gap-filling functions for a model without a feasible flux distribution
+* Widen the bounds to find blocked reactions in `connect_blocked_reactions`, and warn when its optimum is not proven
+* Replace only infinite bounds with `big_m` in `get_min_nr_fluxes` and `fill_gaps_milp` (was: also larger finite bounds)
+* New: `time_limit` in `get_min_nr_fluxes`
+* Do not produce metabolites with a backward-only reaction in `analyse_topology`
+* Accept models with infinite bounds in `gap_report` and `remove_no_flux_reactions`
+* List every metabolite that cannot be produced in `needed_for_production` of `gap_report`, and cover all of them in `min_to_connect`
+* Accept one id as a string for `ignore_mets`, `seeds` and `targets` (was: read as a list of characters)
+
+### Reconstruction
+
+* Fix `assign_kos` for an E-value of 0 (was: a related KO with an E-value of 1e-290 replaced it)
+* Report up to 500 targets per query in `run_diamond` (was: 25)
+* Leave a gene to the next template of `preferred_order` in `get_model_from_homology` when the template before it loses the mapping
+* Compare the template gene with the model of its own template for `only_genes_in_models` in `get_model_from_homology`
+* Keep the references of the template reactions in `get_model_from_homology` (was: only with `preserve_notes=True`)
+* Replace the characters of a model id that a gene rule cannot hold by `_` in the placeholder genes of `get_model_from_homology`
+
+### Localization
+
+* Solve the MILPs of `predict_localization` and `assign_compartments` on every solver interface
+* Maximise the growth in `assign_compartments` and `relocate_reactions` for a model whose objective is minimised
+* New: argument `base_metabolite` in `predict_localization` and `apply_localization`
+* Add the transports of a pathway that `predict_localization` splits, and keep a reaction in its compartment when scores are equal
+* Accept a NumPy number as `transport_cost` in `predict_localization`
+* Copy annotation, notes and subsystem to the metabolites and reactions that `apply_assignment` adds
+* Skip transport reactions in `relocate_reactions`, and add no transport that the model already has
+* Fix `assign_compartments` for gap-filling candidates with other metabolite ids and for `multi_localize=True` with infinite bounds
+* Keep the first of several rows with one gene id in `LocalizationScores`, with a warning
+* Keep the raw confidence and join columns that get the same name in `LocalizationScores.with_compartments`
+* Read numeric gene ids as text in `load_deeploc` and `load_mulocdeep`
+* Read every name of a UniProt entry in `load_uniprot` and `fetch_uniprot_localization`
+* Read the text-mining files of COMPARTMENTS in `load_compartments`, and add the map `COMPARTMENTS_COMPARTMENT_MAP` for them
+
+### Tasks
+
+* Report a compartment that the model does not have in `ALLMETSIN[...]` as a task error (was: ignored)
+* Find the essential reactions of a task in a model with infinite bounds (was: the task was reported as failed)
+* Fail a task in `check_tasks` with GLPK when it is infeasible by less than 1e-3 (was: passed)
+* Ignore the changed bounds of a reaction that is not in the model, with a warning (was: the task failed)
+* Fail a task whose changed bounds exclude each other (was: `ValueError`, which ended the whole task list)
+
+### Data
+
+* Add BLAST+, DIAMOND and HMMER for macOS on Intel and the BRENDA data to the registries
+* New: `binaries.ensure_bundle` downloads and unpacks bundles of shared libraries (#220)
+* Merge the manifest of `RAVEN_PYTHON_MANIFEST` into the registries of data files and binaries (was: not read)
+* Fix the download of a data file by several processes at the same time
+* Raise `OSError` in `fetch_kegg_files` for an incomplete download and leave no partial file
 
 ### Context-specific models
 
-* `omics.hpa` moved to `init.hpa`; the `omics` package is removed.
-* `init.ftinit` / `run_ftinit` gained `feas_tol`, `opt_tol`, `int_feas_tol` and `presolve`
-  (defaults unchanged).
-* `init.ftinit` skips the tie-break when the primary solve stops at the time limit. `init.run_ftinit`, and so `ftinit`, warns when it solves with GLPK. `init.merge_linear` and `manipulation.merge_compartments` keep the solver of the source model.
-* With `resolve_ties`, the tie-break phases of `init.ftinit` and `init.fill_tasks` use 0.5 of `time_limit`. `init.fill_tasks` gained `mutate_in_place`.
+* Continue with the next run of a step in `ftinit` when a run has no solution (was: `OptimizationError`)
+* Warn in `ftinit` about an unproven gap only when the schedule of the step does not accept the gap
+* Remove isolated loops with a negative summed score in `ftinit` (was: every loop was kept)
+* Keep the metabolites that the tasks use in the model of `ftinit`, so that `check_tasks` finds them
+* Open the exchange reactions while `prep_init_model` and `ftinit` select reactions, and return the bounds of the template
+* Count a producer of a detected metabolite in `ftinit(..., metabolomics=...)` only in a direction that its bounds allow
+* Leave out reactions with score 0 from `FtInitResult.on_reactions`
+* Fix `merge_linear`: it merges in the order of the model, and keeps the objective and the direction of backward reactions
+* Treat a gene with score NaN as unscored in `remove_low_score_genes` (was: it could be removed)
+* Count a gene that a rule names twice once in `score_reactions_from_genes` and `remove_low_score_genes`
+* Leave out rows with a level that has no score in `hpa_gene_scores`, with a warning (was: `ValueError`)
+* Keep the highest level of repeated rows of a gene, tissue and cell type in `parse_hpa` (was: all rows)
+* Raise `ValueError` in `score_for_init` for a cell type that is not in the tissue and for a threshold of the wrong length
+* Accept expression of several cell types of one tissue without a threshold in `score_for_init` (was: `ValueError`)
+
+### Comparison
+
+* Compare gene rules by logic in `diff_models`: `a or (a and b)` equals `a` (was: reported as a difference)
+* Compare and show coefficients with 15 digits in `diff_models` and `compare_models` (was: 6)
+
+## 3.0.0b3 (2026-11-22)
+
+Third beta toward 3.0, with the `experiments` package, scipy solver support and a closer match of `export_for_git`, `get_model_from_homology` and `contract_model` to RAVEN. Changes are relative to 3.0.0b2.
+
+### Breaking changes
+
+* Change how `get_model_from_homology` handles genes of earlier templates and `complex_policy="drop"` (was: removed the gene or the whole reaction)
+* Rename `manipulation.remove_duplicate_reactions` to `contract_model` and add `dist_reverse` (default `True`)
+* Change the SBML and `dependencies.txt` of `export_for_git` for protein names, notes, version and date (was: version and date always written)
+
+### Model I/O
+
+* Write valid model ids, escaped model notes and gene SBO terms in the SBML of `export_for_git` (was: no `id` for an invalid SId)
+* Sort the compartments by abbreviation in `export_to_excel`, `write_matlab_model` and `export_for_git` (was: in order of first mention)
+
+### Experiments
+
+* New: the `experiments` package scores a model against growth rates and exchange fluxes, with `simulate_conditions` and `experiment_distance`
+
+### Solver
+
+* New: `utils.solver` supports the optlang scipy (HiGHS) interface with `switch_to_scipy` and `repair_scipy_problem`
+* Return a solution with its status from `optimize_model` for an infeasible or unbounded LP (was: raised)
+
+### Tasks
+
+* Add `solve_time_limit` and progress output to `find_task_essential_reactions`, and set the RAVEN tolerance on every solver (was: Gurobi only)
+
+### Biomass
+
+* New: `biomass.fit_maintenance` fits NGAM and GAM from maintenance and chemostat data
+* New: `get_gam` returns the GAM of a model, and `set_gam` gets `keep_offsets_of`
+
+### Proteins and annotation
+
+* New: `utils.protein.calculate_mw` computes the molecular weight of a protein sequence
+* New: `annotation.find_met_smiles` and `met_smiles` fill and read the SMILES of metabolites
+
+### Data
+
+* Use the `kegg120` release of `toolbox-assets` for the KEGG assets (was: `kegg118`)
+
+## 3.0.0b2 (2026-11-01)
+
+Second beta toward 3.0, with RAVEN-format model export, SuppOrth homology input and a closer match to RAVEN in homology, gap-filling, curation tables and `ftinit`.
+
+### Breaking changes
+
+* Rename `fill_gaps_kumar_milp` to `fill_gaps_milp` and `eps` of `connect_blocked_reactions` to `threshold`
+* Move `omics.hpa` to `init.hpa` and remove the rest of the `omics` package
+* Take `rxn_scores` of `ftinit` as a keyword and default to `big_m=1000` (was: 100)
+* Change the defaults of `manipulation.remove_genes` and `merge_compartments` (was: `blocked_reactions="remove"`, `drop_single_metabolite_reactions=True`)
+* Write the `.mat` file of `export_for_git` in the RAVEN structure (was: COBRA Toolbox layout)
+
+### Model I/O
+
+* New: `io.write_matlab_model` and `read_matlab_model` write and read the RAVEN model structure
+* New: `get_model_metadata` and `set_model_metadata`, and `version` and `date` in `export_for_git`
+* Change the SBML of `export_for_git`: subsystems as groups and notes under the labels RAVEN parses
+* Fix the reading of SBO terms and charges in `read_yaml_model` and the duplicate InChI in the Excel export
+
+### Homology and curation
+
+* New: `reconstruction.homology.hits_from_supporth` and `run_supporth` read SuppOrth orthologs
+* Match the hit filtering and the complex policy of `get_model_from_homology` to RAVEN
+* Add `keep_gene_free` and `preserve_notes` to `get_model_from_homology`
+* Store notes, references, confidence score and InChI in `curation.batch_curate` under the keys of the YAML layer
+
+### Gap-filling and analysis
+
+* Change `fill_gaps_milp` to add template reactions only, with integrality tolerance 1e-9 and `exit_status="not_restored"`
+* Fix the crash of `fill_gaps_milp` on an infeasible MILP with Gurobi
+* Raise a `ValueError` naming the forced reactions in `gap_report` for an infeasible model (was: a bare cobra `Infeasible`)
+* Add `target_total` to `biomass.scale_biomass` and check the balancing component before the model changes
+
+### Context-specific models
+
+* Add solver tolerances and `presolve` to `init.ftinit` and `run_ftinit`
+* Change the tie-break phases of `init.ftinit` and `init.fill_tasks` and add `mutate_in_place` to `fill_tasks`
+* Keep the solver of the source model in `init.merge_linear` and `manipulation.merge_compartments`
 
 ### Alignment with MATLAB RAVEN
 
-* `read_yaml_model` turns a `usage_prot_*` reaction forward when its `prot_pool` coefficient is positive and `prot_pool_exchange` when it is negative, as GECKO's `upgradeEcModel` does, and changes the sign of the objective coefficient of a reaction it turns (was: a negative lower bound decided, and the coefficient stayed, which reversed the objective of the model).
-* `write_yaml_model` writes an ec reaction without enzymes with no `enzymes` entry (was: `enzymes: !!omap []`). `read_yaml_model` reads a missing `enzymes` entry, a content-less `enzymes: !!omap` and `enzymes: !!omap []` as an empty enzyme map, so files written by earlier versions of GECKO, RAVEN and raven-toolbox still load.
-* `init.fill_tasks` with `resolve_ties=True` on Gurobi restores `MIPGap` and `MIPGapAbs` of `reference_model` after each gap-fill (was: 0.0 and 0.4 stayed set).
-* `tasks.find_task_essential_reactions` writes its `cache_path` as JSON (was: pickle) and ignores, with a warning, an existing file that is not a JSON cache of the current version, such as a pickle. `checkpoint_every` below 1 raises `ValueError` (was: a write after every task).
-* `init.hpa_gene_scores` uses the default level scores also for an empty `level_scores` mapping, and `init.rna_gene_scores` compares `tissue` case-insensitively and takes the highest TPM over tissue names that differ in case, as RAVEN's `scoreModel` does.
-* `localization.predict_localization` with `apply=True` returns a copy of the model in `LocalizationResult.model` also when no gene of the reactions to place has a score (was: the input model itself).
-* `localization.assign_compartments` takes the default growth floor (`min_growth=None`) as 10 % of the maximum flux of `biomass_reaction` (was: of the optimum of the model's current objective).
-* `reconstruction.kegg.organisms_in_domain` raises `ValueError` for an empty `domain` (was: it matched every organism).
-* `conditions.load_condition` returns an empty dict for a YAML file without content (was: `None`; other empty values such as `[]` are returned as they are), which `apply_condition` applies as a condition without steps, as RAVEN's `parseYAML` and `applyCondition` do.
-* `analysis.reporter_metabolites` leaves a scored gene that has no entry in `gene_fold_changes` out of both the `"up"` and `"down"` subsets (was: it counted as fold change 0 and joined `"up"`), like a gene with a NaN fold change.
-* `manipulation.constrain_reversible_reactions` skips the Gurobi tolerance setting only when the solver has no `Params` attribute (was: any exception was ignored).
-* `gapfilling.connect_blocked_reactions` raises a `RuntimeError` that names the non-optimal MILP (the message said that the blocked reactions cannot carry flux with all templates). `comparison.compare_models` annotates `tasks` as also accepting `os.PathLike`.
-* `manipulation.set_exchange_bounds` is annotated as returning `list[str | Metabolite]`: the entries of `mets` that are not exchanged, as supplied (ids, names or `Metabolite` objects).
-* `scripts/analyze_init_params.py` runs the `mip_gap`, `force_on` and `prep_scale` sweeps with the `ftinit` default `big_m` (1000, was: 100) and takes `--big-m` to set it. The `big_m` sweep starts at 1000, which is its reference row. The cached sweep results are keyed on `big_m`, so a resumed pickle from a run with another `big_m` is not reused.
-* Models read with `io.read_yaml_model` and `io.read_matlab_model` have `model.tolerance` set to 1e-9, the
-  feasibility and optimality tolerance RAVEN's `solveLP` gives the solver (cobrapy's default is 1e-6 for
-  Gurobi and 1e-7 for GLPK). `utils.solver.set_raven_tolerance` applies it to any other model.
-* `manipulation.remove_genes` defaults to `blocked_reactions="constrain"` (was: `"remove"`), as
-  RAVEN's `removeGenes` does: a reaction whose rule loses its last enzyme stays, with the rule
-  dropped and bounds `(0, 0)`. Pass `blocked_reactions="remove"` to delete such reactions.
-* `manipulation.remove_genes` also removes every gene that no remaining reaction named in its
-  rule before the removal, also when not requested (was: only the requested genes), as RAVEN's
-  `removeGenes` does, when at least one of the requested genes is in the model; when none is,
-  the model is not changed. A gene kept only by a constrained reaction stays.
-* `init.merge_linear` numbers the merged groups 1, 2, ... in the order of the first reaction
-  of each group in the original model, as RAVEN's `mergeLinear` does, so `group_ids` no
-  longer depends on the merge order.
-* `manipulation.merge_compartments` gives a merged metabolite the id of the copy already in
-  the merged compartment, if any, otherwise the id that sorts first (`ACCOA_c` for `ACCOA_c`
-  and `ACCOA_m`), as RAVEN's `mergeCompartments` does. It rewrote the first member's
-  compartment suffix to the merged compartment (`ACCOA_s`). The merged metabolite also keeps
-  the annotation of that copy (was: dropped), and `drop_single_metabolite_reactions` defaults to
-  `False`, as RAVEN's `deleteRxnsWithOneMet` (was: `True`).
-* `manipulation.merge_compartments` stores the base id of each merged metabolite in
-  `notes["merged_base_id"]` (`ACCOA` for the kept `ACCOA_c`; the own id when two merged
-  metabolites would get the same base id). The default metabolite key of
-  `localization.assign_compartments`, `apply_assignment`, `relocate_reactions` and
-  `curation_priority` is that stored base id, otherwise the id without the suffix of the
-  metabolite's own compartment, so the merged `ACCOA_c` in `s` and a universal `ACCOA_m` share
-  the key `ACCOA`. The four functions raise `ValueError` when two metabolites in one
-  compartment have the same key (was: one of them stood for both).
-* `manipulation.merge_compartments` documents where `notes["merged_base_id"]` survives: YAML
-  written and read by raven-toolbox, `copy()`, cobra JSON and SBML. RAVEN's `readYAMLmodel`
-  shows it in `metNotes` (`merged_base_id: ACCOA note: free text note`) and no RAVEN function
-  uses it. A round trip through RAVEN YAML or a .mat file loses it, and the localization
-  functions then key a merged `ACCOA_c` in `s` as `ACCOA_c`, without an error.
-* `io.read_yaml_model` puts the notes that `write_yaml_model` writes as a `notes` mapping (notes
-  without a RAVEN field) back into `notes` (was: nested under `notes["note"]`).
-* `reconstruction.homology.run_blast`, `run_diamond` and `run_supporth`, and
-  `reconstruction.kegg.run_hmmsearch`, `get_kegg_model_from_sequences`, `build_ko_hmm` and
-  `build_hmm_library`, use every CPU the process may run on when `threads` is not given, as
-  RAVEN's `getBlast`, `getDiamond`, `runSuppOrth` and `getKEGGModelForOrganism` do (was: the
-  machine's CPU count minus one).
-* `gapfilling.analyse_topology` takes RAVEN's `gapFillTopological` defaults. Seeds: the
-  metabolites of every reaction with only substrates and `lower_bound < 0` or only products
-  and `upper_bound > 0`, whatever its number of metabolites (was: one-metabolite reactions with
-  `lower_bound < 0`); a `UserWarning` when there is none (was: a message only when `verbose`).
-  Targets: the metabolites of the first objective reaction, substrates and products (was: every
-  metabolite of the model); `ValueError` when the model has no objective.
-* New: `utils.parse_gr_rule` reads a grRule in the grammar of RAVEN's `parseGrRule`
-  (`and`/`or` in any case, `&`, `&&`, `|`, `||`, operators as whole words). `manipulation.gpr_to_dnf`
-  now also takes a rule string and reads it with this parser, as RAVEN's `grRuleToDNF` does;
-  `utils.is_dnf` reads a string with it too, and both raise `ValueError` with the message of
-  RAVEN's `RAVEN:badGrRule` for a malformed rule. `G1 && G2`, `G1 || G2` and `G1 Or G2` are
-  read as rules, `G1&G2` is one gene id. Whitespace is what MATLAB's `isspace` counts, so a
-  no-break space (U+00A0), U+0085, U+2007 and U+202F are part of a word.
-* `curation.batch_curate` (and `batch_curate_from_tsv`) stores a gene rule as `parse_gr_rule`
-  reads it, so the reaction gets the genes that were checked: `G1&G2 or G3` has the genes
-  `G1&G2` and `G3`, as in RAVEN's `curateModelFromTables` (was: `G1`, `G2` and `G3`).
-* `io.read_yaml_model` reads gene rules with `parse_gr_rule`, so `G1&G2` written by
-  `write_yaml_model` is read back as one gene (was: `G1` and `G2`, cobra's reading). A rule that
-  `parse_gr_rule` refuses is read by cobra as before.
-* Functions that copy or build a gene rule keep RAVEN's reading of it, so `G1&G2` stays one
-  gene (was: the rule was copied as a string and cobra split `G1&G2` into `G1` and `G2`):
-  `manipulation.merge_compartments`, `copy_to_compartment`, `convert_to_irreversible`,
-  `merge_models`, `add_reactions_from_model`, `expand_model`, `change_gene_reaction_rules`,
-  `add_reactions_from_equations`, `localization.apply_assignment`, `init.fill_tasks`,
-  `init.remove_low_score_genes`, `reconstruction.homology.get_model_from_homology`,
-  `reconstruction.kegg.assemble_model_from_ko_genes` and `io.read_matlab_model`. A rule string
-  is read with `parse_gr_rule`; one that `parse_gr_rule` refuses is read by cobra. cobra's JSON
-  reader (`cobra.io.load_json_model`) still splits `G1&G2`; cobra's SBML reader keeps it.
-* `analysis.fseof` (and so `geckopy.ec_fseof`) solves each level with pFBA that holds the objective at 0.999999 of its optimum at that level, as RAVEN's `solveLP` does, where it held the full value. On the scipy solver (HiGHS) the optimum is only accurate to the solver's feasibility tolerance, so the second step was infeasible at the top level of ecYeastGEM and the scan returned 9 of 10 levels; it now returns all 10, as on Gurobi and GLPK. A level at which the biomass maximisation is infeasible still ends the scan.
-* `analysis.fseof` classifies a reaction as a target when its absolute flux exceeds 1e-10 at some level and its standard deviation is above 0, and takes slope and correlation on the absolute flux (was: the signed flux). A knock-out target has a last absolute flux of at most 1e-8. `flux_eps` gates the check against the theoretical maximum.
-* `analysis.fseof` takes the top of the scan as `max_fraction` of the target flux in the pFBA solution that maximises the target, as RAVEN's `FSEOF` and GECKO's `ecFSEOF` do, where it took the plain maximum (about 1e-6 relative difference).
-* `analysis.fseof` lists targets of equal score in model order (a stable sort), as MATLAB's `sort` does, where their order was arbitrary.
-* `analysis.fseof` gained `equality`: `True` fixes the target flux at each level as GECKO's `ecFSEOF` does, `False` (the default) keeps the lower bound of RAVEN's `FSEOF`.
-* `io.read_yaml_model` reads an ec reaction written as `- enzymes: !!omap` with nothing under the tag, the form GECKO and RAVEN write for a reaction without enzymes, as a reaction with no enzymes, as `readYAMLmodel` does. It raised `AttributeError: 'ScalarNode' object has no attribute 'flow_style'`.
-* `io.read_yaml_model` reads a scalar written as `""text""` (invalid YAML, written by older RAVEN and GECKO for a note that carried its own quotes) as `"text"`, as `readYAMLmodel` does. Files that parse as YAML are read unchanged.
-* `io.read_yaml_model` reads a double-quoted scalar with an unescaped quote inside, such as `- notes: "a "b" c"`, as `a "b" c`: it drops the outer pair of quotes and unescapes `\\` and `\"`, as `readYAMLmodel` does. This repair runs only when the strict parse fails.
-* `io.read_yaml_model` reads a single-quoted scalar with an apostrophe inside, such as `- name: 'it's'`, as `it's`: it drops the outer pair of quotes and reads each `''` as `'`, as `readYAMLmodel` does. This repair runs only when the strict parse fails; a comment after the closing quote is not handled.
-* `init.ftinit` and `init.run_ftinit` give each scored reaction its own big-M, its flux
-  capacity `max(min(ub, big_m), min(-lb, big_m), force_on)` with an infinite bound counted as
-  `big_m`, as RAVEN's `ftINITInternalAlg` does. `big_m` is the cap on that capacity; its
-  default is 1000 (was 100).
-* `tasks.find_task_essential_reactions` (and so `init.prep_init_model`) re-solves a knock-out
-  from a cold start when the warm-started solve does not report a feasible status, and
-  counts the reaction as essential only if that solve is not feasible either, as RAVEN's
-  `solveLP` does. Gurobi could report a feasible knock-out as infeasible when started from
-  the previous knock-out's basis, which added reactions to the essential set.
-* `init.ftinit` and `init.run_ftinit` with `resolve_ties` take each step's fluxes from the
-  least-total-flux solution for the tie-broken on set, so the direction and magnitude at
-  which the next step forces a reaction no longer depend on the solver's vertex.
-  That phase stops at a relative or absolute gap of 1e-6 and has the full `time_limit`, as
-  in RAVEN.
-* `init.ftinit` and `init.run_ftinit` with `resolve_ties`: among the least-total-flux
-  solutions, each step takes its fluxes from the one with the least id-rank-weighted backward
-  flux, so the direction of a flux that carries the same total either way no longer depends
-  on the solver. The id-rank phases rank a merged reaction by the smallest original reaction
-  id in its group (new `run_ftinit` argument `rank_keys`), so they no longer depend on which
-  member names it.
-* `init.ftinit` and `init.run_ftinit` with `resolve_ties` raise a `UserWarning` naming the
-  phase (`phase2c-minflux`, `phase2d-direction`) when the minimal-flux or the direction phase
-  finds no solution, as RAVEN does, and keep the fluxes of the phase before it. A phase that
-  stops at the time limit is adopted with a `UserWarning` that its fluxes are an unproven
-  incumbent.
-* `init.ftinit` with `resolve_ties`: the last step skips the minimal-flux and direction phases,
-  as no step reads its fluxes, and reports the fluxes of the id-rank phase. The reaction set
-  does not change.
-* Docstrings are rewritten in impersonal, present-tense wording with British spelling; the code is unchanged. Statements that differed from the code are corrected, for example `find_good_reactions`, `sum_biomass`, `diff_models`, `compare_models`, `set_gene_rule`, `constrain_reversible_reactions`, `ftinit` (essential forcing, `mip_gap`, determinism figures), `fast_lp` metabolite matching and `batch_curate` index matching.
+* Match the reading and writing of usage reactions, enzymes, notes and quoted scalars in `read_yaml_model` and `write_yaml_model` to RAVEN
+* New: `utils.parse_gr_rule` reads a grRule as RAVEN does, and `read_yaml_model`, `batch_curate` and `gpr_to_dnf` use it (was: cobra's reading)
+* Set `model.tolerance` to 1e-9 for models read with `read_yaml_model` and `read_matlab_model`, and add `utils.solver.set_raven_tolerance`
+* Keep a reaction whose rule loses its last enzyme in `manipulation.remove_genes` with bounds `(0, 0)` (was: removed)
+* Match the merged ids, annotations and ordering of `merge_compartments` and `init.merge_linear` to RAVEN
+* Use the stored base id of merged metabolites in `assign_compartments`, `relocate_reactions` and related functions
+* Take the seeds and targets of `analyse_topology` from the reactions and objective as `gapFillTopological` does
+* Match `analysis.fseof` to RAVEN in the scan, the classification and the order of targets, and add `equality`
+* Give each scored reaction its own big-M in `init.ftinit` and `run_ftinit`, and add `rank_keys`
+* Change the tie handling of `init.ftinit` with `resolve_ties` to take fluxes from the least-total-flux solution
+* Write the `cache_path` of `find_task_essential_reactions` as JSON (was: pickle) and re-solve a knock-out from a cold start when needed
+* Change the edge cases of `init.hpa_gene_scores`, `rna_gene_scores`, `assign_compartments` and `predict_localization`
+* Use every available CPU when `threads` is not given in `run_blast`, `run_diamond` and `run_supporth` (was: CPU count minus one)
 
 ### Further changes
 
-* `curation.batch_curate` and `batch_curate_from_tsv` follow `curateModelFromTables`: reaction tables are grouped by `rxnIdx` and name, the header spellings of RAVEN are accepted, a new reaction without bounds gets lower bound -inf and the stored `defaultUB` of the model (+inf when none is stored), new ids use the width of the largest existing id, an empty MIRIAM cell removes the namespace, and an empty charge or score is 0 for a new entity. The new argument `overwrite_with_empty` (default `True`) lets an empty cell of an existing entity clear the value. All tables are validated before the model changes: cells are trimmed as MATLAB `strtrim`, numbers follow the plain decimal rule of RAVEN, a charge must be a finite whole number, `rev` must be 0, 1, `true` or `false`, `rxnIdx` must be a whole number of at least 1, a malformed gene rule, a repeated `rxnIdx` and a gene listed twice raise, and repeated coefficients are summed.
-* `manipulation.merge_models` keeps all metabolites, genes and compartments of every model, concatenates the objectives, keeps the compartment name of the first model and appends new items in order (was: only items used by reactions, the objective dropped, the last name won). `add_transport_reactions` sets the subsystem to "Transport between <from> and <to>" for a reversible reaction and "Transport from <from> to <to>" otherwise (was: empty).
-* `manipulation.simplify_model` and `remove_duplicate_reactions` follow `simplifyModel` and `contractModel`: the order of the modes, the lowest-index survivor, reserved reactions and orphan metabolites; duplicates are grouped by stoichiometry and reversibility, with bounds and objective merged, and `remove_duplicate_reactions` has no `reserved` option. `remove_zero_interval_reactions` and `remove_no_flux_reactions` no longer remove genes. `expand_model` keeps the first isozyme copy at the original position.
-* New: `utils.sort_model` (counterpart of `sortModel`) and `utils.ids.next_ids`. `utils.generate_new_ids` takes the numeric maximum, as `generateNewIds` does.
-* `biomass.set_gam` stores the exact GAM value, checks the NGAM reaction before it edits the biomass reaction, and refuses an NGAM value without an NGAM reaction. The rebalancing of the charge refuses unset charges.
-* `init.ftinit` takes `tissue`, `celltype` and `hpa` by position, and `transcr` and `rxn_scores` as keywords, and has the new arguments `remove_genes`, `use_scores_for_tasks`, `no_gene_score`, `isozyme_scoring`, `complex_scoring`, `multiple_cell_scoring`, `hpa_level_scores` and `data_precedence`. Scoring follows `scoreModel` (level `None` scores -8, tissue and cell type names are compared case-insensitively, an unknown level raises). A call that passes `rxn_scores` by position needs the keyword. The output is built from the reference model with the bounds and directions of the template and has no gene or metabolite without a reaction.
-* `init.remove_low_score_genes` takes the new argument `tied_reactions`, a list that receives the ids of the reactions cut to one of tied isozymes.
-* `init.prep_init_model` prunes unused genes as `prepINITModel` does, keeps the metabolites that tasks name, accepts repeated and empty task ids and removes a task that cannot be performed by its position. `rescale_for_init` leaves bounds alone, and `prep_init_model` resets them to ±1000. `get_init_steps` with the full series ignores no metabolites and carries the single MILP run of RAVEN. `comparison.compare_models` fills the task matrix by position.
-* `tasks.parse_task_list` leaves a bound unchanged when its CHANGED LB or UB cell is empty (was: -1000 and 1000), raises when the ID column is first, as RAVEN does, and refuses a binary `.xls` file with an error that names `.xlsx`. `check_tasks` warns when a `name[comp]` matches several metabolites, and duplicate or conflicting task inputs and outputs raise `ValueError` (was: outputs overwrote input bounds).
-* `gapfilling.connect_blocked_reactions` renames `eps` to `threshold` (default 1.0), has the new argument `min_flux=0.1`, prices renamed template reactions by their template id, and restores the steady-state bounds after the net-production check. `connect_blocked_reactions` and `fill_gaps_fast_lp` rename a template reaction whose id is already a draft id to `<id>_<template id>`. FVA and blocked-reaction searches in gap-filling run in the calling process (was: a worker process, which hung on Python 3.14).
-* `analysis.reporter_metabolites` raises `ValueError` for p-values outside [0, 1] (was: they were dropped), centres the z-scores on the first one before taking moments, and returns only `all` with `std_z` 0 for a single gene or zero fold changes.
-* `io.write_yaml_model` quotes the YAML 1.1 booleans (`y`, `n`, `yes`, `no`, `on`, `off` in any case), writes a single ec code or SMILES annotation as a list, omits empty reaction names, and warns about metabolites with an empty or duplicate name. It writes `defaultLB` and `defaultUB` each when the stored metadata has it.
-* `io.export_for_git` writes the formats `yml`, `xml`, `mat`, `xlsx` and `txt` by default, the txt table headed `Rxn id` without padding, the gene name as `fbc:label` in SBML, and a `dependencies.txt` with the versions of python, cobra, libSBML, ruamel.yaml, scipy, openpyxl, raven_toolbox, and the model version and date. `main_branch_flag` raises when a raven_toolbox checkout is on a branch other than `main` or `master`, and the flags must be `bool`.
-* `write_fasta` writes only the header line for an empty sequence. `manipulation.add_reactions_from_equations` adds new genes in sorted order. The essential set of `tasks.find_task_essential_reactions` follows the reaction order of the model and does not depend on the hash seed.
-* `localization` parses UniProt locations by whole words, with isoform blocks, all columns and duplicate genes. `init.parse_hpa_rna` reads the `Sample` and `Value` columns, raises when the tissue or value column is missing, and keeps the last of repeated rows.
-* The package supports Python 3.14 and 3.15, and the CI tests both.
+* Follow `curateModelFromTables` in `curation.batch_curate` and `batch_curate_from_tsv`, and add `overwrite_with_empty`
+* Keep all metabolites, genes and compartments and concatenate the objectives in `manipulation.merge_models` (was: dropped)
+* Follow `simplify_model` and `contractModel` in `simplify_model` and `remove_duplicate_reactions`
+* Set the subsystem of `add_transport_reactions` to the transported route (was: empty)
+* New: `utils.sort_model` and `utils.ids.next_ids`
+* Store the exact GAM value in `biomass.set_gam` and check the NGAM reaction first
+* Add scoring options to `init.ftinit` and follow `scoreModel` in its scoring
+* Change `init.prep_init_model` to prune unused genes, keep task metabolites and reset bounds, as `prepINITModel` does
+* Validate task tables in `tasks.parse_task_list` and `check_tasks`, and keep a bound for an empty CHANGED LB or UB cell
+* Add `min_flux=0.1` to `connect_blocked_reactions` and rename template reactions with draft ids
+* Run FVA and blocked-reaction searches of gap-filling in the calling process (was: a worker process, which hung on Python 3.14)
+* Raise `ValueError` in `analysis.reporter_metabolites` for p-values outside [0, 1] (was: dropped)
+* Write YAML 1.1 booleans, single annotations and default bounds in `io.write_yaml_model` as RAVEN expects
+* Write the formats `yml`, `xml`, `mat`, `xlsx` and `txt` and a `dependencies.txt` by default in `io.export_for_git`
+* Make the output order deterministic in `find_task_essential_reactions` and `add_reactions_from_equations`
+* Fix the parsing of UniProt locations, HPA RNA tables and empty sequences in `localization`, `init.parse_hpa_rna` and `write_fasta`
+* Support Python 3.14 and 3.15 and test both in CI
 
 ### Packaging and docs
 
-* Assets are downloaded from `CompMetEng/toolbox-assets`; `publish_to_raven_data.py` is renamed `publish_to_toolbox_assets.py`.
-* The package metadata and the README name the GPL-3.0 licence of the `LICENSE` file (was: MIT).
-* The `docs/` tree and its Read the Docs build are removed; the documentation is on [raven-docs](https://github.com/CompMetEng/raven-docs). The project URLs point to `CompMetEng`, and `data/deeploc` is not part of the source distribution.
-* Docstrings are corrected for `reporter_metabolites`, `random_sampling`, `remove_no_flux_reactions`, `check_tasks`, `connect_blocked_reactions` and `find_leak_metabolite`.
+* Download assets from `CompMetEng/toolbox-assets` and rename `publish_to_raven_data.py` to `publish_to_toolbox_assets.py`
+* Name the GPL-3.0 licence in the package metadata and the README (was: MIT)
+* Remove the `docs/` tree; the documentation is on CompMetEng/raven-docs
+* Point the project URLs to `CompMetEng` and leave `data/deeploc` out of the source distribution
 
 ## 3.0.0b1 (2026-09-07)
 
 First beta toward 3.0, matching the upcoming MATLAB RAVEN 3.0 beta.
 
-* keep `ftinit()` as the only extraction pipeline.
-* `analysis.compare_fluxes` replaces `follow_changed`: a `compareFluxes` port, following RAVEN
-  dropping `followChanged`/`followFluxes`/`mapCompartments`.
-* `comparison.compare_models` gained EC-code / metabolite-name / equation overlap matrices,
-  folded from `compareRxnsGenesMetsComps`.
-* New: `curation.rename_model_genes`, ported from `renameModelGenes`.
-* New: `curation.get_gene_data`, `download_genome_data`, `process_protein_fasta_file`: the
-  genome-data cluster.
-* New: `manipulation.replace_metabolite`, ported from `replaceMets`.
-* New: `gapfilling.find_leak_metabolite`, ported from `findLeakMetabolite`.
-* New: `manipulation.remove_bad_reactions`, ported from `removeBadRxns`.
-* New: `gapfilling.gap_report`, ported from `gapReport`.
-* New: `analysis.trace_flux_path`, ported from `traceFluxPath`.
-* New: `analysis.get_flux_z` / `analyze_sampling`, ported from `getFluxZ`/`analyzeSampling`.
-* New: `analysis.fit_parameters`, ported from `fitParameters`.
-* New: `utils.guess_composition`, ported from `guessComposition`.
-* New: `analysis.walk_fluxes` / `FluxWalker`, ported from `walkFluxes`.
-* New: `analysis.get_min_nr_fluxes`, ported from `getMinNrFluxes`.
-* New: `utils.generate_new_ids`, ported from `generateNewIds`.
-* `init.ftinit` implements the metabolomics production-bonus (`metabolomics=`, `prod_weight=`).
-* `init.ftinit` reproducibility parameters renamed: `strict_gap`/`canonical` are now
-  `prove_abs_gap`/`resolve_ties`, with corrected determinism numbers.
-* ftINIT task gap-filling now edits the reference model in place instead of copying it, and is ~23%
-  faster on a genome-scale extraction.
-* Fixed three ftINIT/task-essential bugs: a task-essential boundary default, a checkpoint
-  file-handle leak, and a non-finite tie-break objective.
-* `manipulation.close_model` boundary-reaction detection is now structural, matching RAVEN.
-* `manipulation.convert_to_irreversible` now splits exchange reactions too, carries a negative
-  objective coefficient onto the reverse reaction, and gained an optional `rxns` restriction.
-* `conditions.apply_condition` raises on unknown charge during charge balancing instead of
-  silently miscalculating.
-* `annotation.load_delta_g_csv` now always records CSV values literally, matching `deltaGCSV`.
-* `manipulation.remove_dead_end_reactions` dead-end detection is now bounds-blind, matching RAVEN.
-* `analysis.get_min_nr_fluxes` no longer crashes with `GurobiError` reading fluxes from an
-  infeasible solve.
-* `analysis.fseof` gained an explicit `min_target` scan-floor override.
-* Fixed six redundant-calculation hot spots: `merge_linear`, batched `add_reactions` callers,
-  `analyse_topology`, `trace_flux_path`, `remove_dead_end_reactions`, `find_task_essential_reactions`.
-* `random_sampling` and `fill_gaps_fast_lp` parallelized with `ProcessPool`.
-* `io.write_yaml_model` fixed: an infinite/NaN bound wrote as a bare word instead of the YAML
-  token; `sort_ids=True` dropped the `!!omap` tag on `compartments`; unknown `metaData` fields
-  are now preserved on write; empty `gene_reaction_rule` is now dropped. `read_yaml_model` treats
-  a null genes/reactions/metabolites key as empty.
-* Parameter defaults measured and unified: BLAST/DIAMOND/HMMER threading, homology
-  `min_align_len`/`evalue`, `get_init_model.allow_excretion`.
-* Removed `io.export_model_to_sif`: a mislabeled port of a MATLAB function that never existed.
+* Keep `ftinit()` as the only extraction pipeline
+* Replace `follow_changed` with `analysis.compare_fluxes`, after `compareFluxes`
+* Add EC-code, metabolite-name and equation overlap matrices to `comparison.compare_models`
+* New: `curation.rename_model_genes`, `get_gene_data`, `download_genome_data` and `process_protein_fasta_file`
+* New: `manipulation.replace_metabolite` and `remove_bad_reactions`
+* New: `gapfilling.find_leak_metabolite` and `gap_report`
+* New: `analysis.trace_flux_path`, `get_flux_z`, `analyze_sampling`, `fit_parameters`, `walk_fluxes` and `get_min_nr_fluxes`
+* New: `utils.guess_composition` and `utils.generate_new_ids`
+* Add the metabolomics production bonus (`metabolomics=`, `prod_weight=`) to `init.ftinit`
+* Rename `strict_gap` and `canonical` of `init.ftinit` to `prove_abs_gap` and `resolve_ties`
+* Edit the reference model in place in ftINIT task gap-filling (was: a copy; about 23% faster)
+* Fix a task-essential boundary default, a checkpoint file-handle leak and a non-finite tie-break objective in ftINIT
+* Match `manipulation.close_model` and `remove_dead_end_reactions` to RAVEN in the detection of boundary reactions and dead ends
+* Change `convert_to_irreversible` to split exchange reactions, carry negative objective coefficients and accept `rxns`
+* Raise in `conditions.apply_condition` on unknown charge during charge balancing (was: silently miscalculated)
+* Record CSV values literally in `annotation.load_delta_g_csv`, as `deltaGCSV` does
+* Fix the `GurobiError` of `analysis.get_min_nr_fluxes` when reading fluxes from an infeasible solve
+* Add `min_target` to `analysis.fseof`
+* Run `random_sampling` and `fill_gaps_fast_lp` in parallel with `ProcessPool`
+* Fix the `io.write_yaml_model` and `read_yaml_model` handling of infinite bounds, `!!omap` tags, unknown `metaData` and empty keys
+* Unify the defaults of BLAST, DIAMOND and HMMER threading, homology `min_align_len` and `evalue`, and `get_init_model.allow_excretion`
+* Remove `io.export_model_to_sif`, a port of a MATLAB function that does not exist
 
 ## 0.4.0 (2026-08-28)
 
-A `raven-gecko-parity` cross-validation harness closed six MATLAB-parity divergences and brought
-the YAML writer to byte-parity; ftINIT gained an opt-in deterministic-extraction mode; compartment
-placement and gap-filling in `assign_compartments` were fixed for determinism and reliability.
+Six MATLAB-parity divergences closed, byte-parity of the YAML writer, and opt-in deterministic ftINIT extraction.
 
-* `convert_to_irreversible` now carries a reaction's annotations, subsystem and notes onto its
-  `_REV` half, matching `convertToIrrev`.
-* `ftinit` gained opt-in deterministic extraction (`strict_gap`, `canonical`) for reproducible
-  MILP tie-breaking, default off.
-* `assign_compartments`'s gap-fill now uses a flux-based fill (pFBA) instead of cobra's
-  unreliable indicator-MILP gapfill.
-* `assign_compartments` reaction placement is now deterministic and score-aligned instead of a
-  solver tie-break (yeast agreement 52.8% → 72.5%).
-* `diff_models` compares GPRs as logic (DNF-normalised), not text; operand order no longer
-  registers as a difference.
-* `load_delta_g_csv` now stamps every matched value literally by default, matching `deltaGCSV`.
-* `confidence.annotate_confidence` runs every applicable scorer in one call; `curation_priority`
-  can now drop curator-settled placements from the review queue.
-* New `thiele_palsson_score` derives the Thiele & Palsson 2010 confidence score from the
-  `gene_association` facet.
-* `merge_compartments`/`copy_to_compartment` are now public API; `merge_compartments` no longer
-  drops single-metabolite reactions or the model objective.
-* Six MATLAB-parity divergences closed via the new `raven-gecko-parity` harness: `check_tasks`
-  boundary semantics, `apply_condition` exchange-reset direction, `remove_duplicate_reactions`
-  GPR union, `add_reactions_from_equations` metabolite naming, `export_to_excel` default-bound
-  cells.
-* `write_yaml_model` brought to byte-parity with `writeYAMLmodel.m`: numeric coercion, `metaData`
-  field order, MIRIAM collapsing, compartment defaulting, quoting, indentation. `read_yaml_model`
-  no longer crashes on a model with no genes.
-* BLAST/homology defaults matched to RAVEN and measured: `run_blast.evalue` → `1e-4`,
-  `min_align_len` → `100`; new `review_identity` surfaces near-miss homology candidates.
-* New `set_exchange_bounds`, RAVEN's `setExchangeBounds` port.
-* New cross-language parity testing harness (`tests/parity/`): exact, set-level, and
-  statistical comparison tiers against real MATLAB RAVEN output.
-* Fixed a downloaded binary bundle leaving its non-primary executables non-executable.
+* Carry the annotations, subsystem and notes of a reaction onto its `_REV` half in `convert_to_irreversible`, as `convertToIrrev` does
+* Add opt-in deterministic extraction to `ftinit` (`strict_gap`, `canonical`), off by default
+* Place reactions deterministically in `assign_compartments` with a flux-based gap-fill (was: a solver tie-break and an indicator-MILP gapfill)
+* Compare GPRs in `diff_models` as logic, DNF-normalised (was: as text)
+* Stamp every matched value literally in `load_delta_g_csv`, as `deltaGCSV` does
+* Run every applicable scorer in `confidence.annotate_confidence` in one call
+* Let `curation_priority` drop curator-settled placements from the review queue
+* New: `thiele_palsson_score` derives the Thiele and Palsson 2010 confidence score
+* Make `merge_compartments` and `copy_to_compartment` public API, keeping single-metabolite reactions and the objective
+* Match `check_tasks`, `apply_condition`, `remove_duplicate_reactions`, `add_reactions_from_equations` and `export_to_excel` to RAVEN
+* Bring `write_yaml_model` to byte-parity with `writeYAMLmodel.m`
+* Fix the crash of `read_yaml_model` on a model with no genes
+* Match the BLAST and homology defaults to RAVEN (`run_blast.evalue` 1e-4, `min_align_len` 100)
+* New: `review_identity` surfaces near-miss homology candidates
+* New: `set_exchange_bounds`, after RAVEN's `setExchangeBounds`
+* New: the parity tests in `tests/parity/` compare results with MATLAB RAVEN output
+* Fix the non-executable files of a downloaded binary bundle
 
 ## 0.3.0 (2026-07-16)
 
-Compartment localisation and per-reaction confidence tracking, new gap-filling and
-flux-sampling algorithms, ftINIT brought to parity with RAVEN, and KEGG artefact hosting
-moved to the dedicated `raven-data` repository.
+Compartment localisation and confidence tracking, new gap-filling and flux-sampling algorithms, and ftINIT brought to parity with RAVEN.
 
-* `export_for_git` can pin the MATLAB `.mat` variable name via `varname`.
-* `ftinit`/`prep_init_model` now match RAVEN's model preparation, solver parameters, and gap
-  schedule; new `manipulation.simplify_model`. Human-GEM prep model sizes now match RAVEN's.
-* New confidence facets `equation` and `gene_association` (mass/charge balance, GPR presence)
-  plus `facet_summary`; validated against yeast-GEM's own curated confidence levels.
-* Fixed `get_elemental_balance` crashing on an unparseable polymer formula (now `unknown`).
-* Fixed `score_localization_confidence` vetoing reactions it simply couldn't measure.
-* Fixed gap-fill materialising on the wrong compartment metabolite in `assign_compartments`.
-* New `localization.transport_evidence`: per-gene transporter evidence lowers a metabolite's
-  transport cost in the assignment MILPs.
-* `assign_compartments`/`apply_assignment`/`AssignmentProposal` consolidated into raven-toolbox
-  from the standalone `assignCompartments` repo.
-* Benchmarked the compartment-assignment MILP against CarveFungi's own carve-MILP and against
-  RAVEN's `predictLocalization`, more accurate and deterministic on both.
-* New `triage_localization`: flags genes/reactions whose localisation call is shakiest, each
-  with a plain-English reason.
-* Retuned `DEEPLOC_COMPARTMENT_TRUST` and the `min_confidence`/`membrane_threshold` gates from
-  real yeast validation data.
-* Cross-species DeepLoc benchmarks (yeast, *Arabidopsis*, *Chlamydomonas*, Human-GEM): DeepLoc
-  2.1 generalises across kingdoms.
-* `load_deeploc` gained `normalise=False` for raw calibrated probabilities (accuracy-neutral for
-  assignment).
-* New `combine_scores` (weighted-sum consensus across localisation predictors) and
-  `min_confidence=`/`membrane_split=` loader gates.
-* New `prepare_deeploc_input`, `fetch_protein_sequences`, `write_fasta`: writes a
-  DeepLoc-ready protein FASTA for a model's genes.
-* New localisation loaders: `load_mulocdeep`, `load_compartments`, `load_uniprot`,
-  `fetch_uniprot_localization`. Removed `load_wolfpsort`.
-* Flux sampling: CHRR and ACHR unified under `random_sampling(method=...)`; ACHR is now the
-  default. **Breaking:** pass `method="random_objective"` for the previous default.
-* New gap-filling algorithms: `fill_gaps_fast_lp` (+ SWIFTCORE variant), `fill_gaps_kumar_milp`,
-  `analyse_topology`.
-* KEGG artefacts moved from `raven-toolbox` releases to the dedicated `raven-data` repository.
-* Refreshed `kegg118` artefact set; fixed 404ing release-asset URLs.
-* Binary provisioning split into `runtime`/`build` sets with an explicit
-  `raven-toolbox-binaries` fetch CLI; native-Windows HMMER support;
-  `RAVEN_PYTHON_AUTOFETCH=0` toggle.
-* KEGG artefact build is now resumable (skips completed stages) and reports progress via `tqdm`.
-* `export_to_excel` writes populated `model.ec` data (ENZYMES/ENZRXNS sheets).
-* CI now runs on macOS and Windows in addition to Linux.
-* Docstring rendering fixes for `set_gam` and `add_sbo_terms` (no API change).
+* Add the `varname` option to `export_for_git` for the MATLAB `.mat` variable name
+* Match the model preparation, solver parameters and gap schedule of `ftinit` and `prep_init_model` to RAVEN
+* New: `manipulation.simplify_model`
+* New: the confidence facets `equation` and `gene_association`, and `facet_summary`
+* Fix `get_elemental_balance` and `score_localization_confidence` on unparseable formulas and unmeasurable reactions
+* Fix the gap-fill of `assign_compartments` using the wrong compartment metabolite
+* New: `localization.transport_evidence` and `triage_localization` rank the transport cost and the least certain calls
+* Consolidate `assign_compartments`, `apply_assignment` and `AssignmentProposal` from the `assignCompartments` repo
+* Retune `DEEPLOC_COMPARTMENT_TRUST` and the `min_confidence` and `membrane_threshold` gates, and add `normalise=False` to `load_deeploc`
+* New: `combine_scores`, `prepare_deeploc_input`, `fetch_protein_sequences` and `write_fasta`
+* New: `load_mulocdeep`, `load_compartments`, `load_uniprot` and `fetch_uniprot_localization`
+* Remove `load_wolfpsort`
+* Unify CHRR and ACHR under `random_sampling(method=...)` and use ACHR as default (was: `random_objective`)
+* New: `fill_gaps_fast_lp` (with a SWIFTCORE variant), `fill_gaps_kumar_milp` and `analyse_topology`
+* Move the KEGG artefacts to the `raven-data` repository and refresh the `kegg118` set
+* Split the binary provisioning into `runtime` and `build` sets with the `raven-toolbox-binaries` fetch CLI
+* Support HMMER on native Windows and add the `RAVEN_PYTHON_AUTOFETCH=0` toggle
+* Make the KEGG artefact build resumable and report progress via `tqdm`
+* Write `model.ec` data to the ENZYMES and ENZRXNS sheets in `export_to_excel`
+* Run CI on macOS and Windows as well as Linux
 
 ## 0.2.0 (2026-06-14)
 
-Project rename plus KEGG-reconstruction and CI improvements.
+Project rename, KEGG reconstruction and CI improvements.
 
-* Project renamed `raven-python` → `raven-toolbox`; import package is now `raven_toolbox`.
-* `get_kegg_model_from_sequences` uses `hmmsearch` instead of `hmmscan`.
-* `get_kegg_model_for_organism_from_artefacts` auto-resolves its taxonomy artefact.
-* Test data no longer ships real KEGG records; they are generated at runtime instead.
-* Removed the unimplemented `visualization` stub and its extra.
-* CI updated to Node 24 / `actions/checkout@v5` / `actions/setup-python@v6`.
+* Rename the project from `raven-python` to `raven-toolbox` and the import package to `raven_toolbox`
+* Use `hmmsearch` instead of `hmmscan` in `get_kegg_model_from_sequences`
+* Resolve the taxonomy artefact automatically in `get_kegg_model_for_organism_from_artefacts`
+* Generate the KEGG test records at runtime (was: real records shipped)
+* Remove the unimplemented `visualization` stub and its extra
+* Update CI to Node 24, `actions/checkout@v5` and `actions/setup-python@v6`
 
 ## 0.1.0 (2026-06-10)
 
-First release with published, downloadable KEGG artefacts, plus a cobra-aligned hardening pass.
+First release with downloadable KEGG artefacts and a hardening pass.
 
-* KEGG artefacts published (`kegg116`): `ensure_kegg_data`/`ensure_kegg_hmm_library` fetch
-  version-pinned, SHA256-verified files from the GitHub release; gzip instead of xz so MATLAB
-  and Windows can read them without an external tool.
-* New `reconstruction.kegg.phyl_dist` (`PhylDist`), a port of RAVEN's `getPhylDist`.
-* `raven_toolbox.__version__` now derives from installed package metadata.
-* Solver/feasibility failures now raise `cobra.exceptions.OptimizationError` consistently.
-* Hardening pass: path-traversal guard on ZIP extraction, `random_sampling` NaN guard,
-  `connect_blocked_reactions` non-positive-penalty guard, SHA256 cache re-verification, and
-  fixes for a handful of latent edge-case crashes, each with a regression test.
+* Publish the `kegg116` KEGG artefacts with SHA256-verified, version-pinned download in `ensure_kegg_data` and `ensure_kegg_hmm_library`
+* Use gzip instead of xz for the artefacts, so MATLAB and Windows read them
+* New: `reconstruction.kegg.phyl_dist` (`PhylDist`), after RAVEN's `getPhylDist`
+* Derive `raven_toolbox.__version__` from the installed package metadata
+* Raise `cobra.exceptions.OptimizationError` consistently on solver and feasibility failures
+* Guard ZIP extraction against path traversal
+* Guard `random_sampling` against NaN and `connect_blocked_reactions` against non-positive penalties
+* Re-verify the SHA256 of the cache
+* Fix a handful of edge-case crashes, each with a regression test
 
 ## 0.1.0a1 (2026-05-30)
 
-First alpha release. Covers the functional scope of RAVEN built on cobrapy: de-novo
-reconstruction (KEGG / homology), context-specific modeling (tINIT / ftINIT), metabolic-task
-validation, connectivity gap-filling, HPA omics ingestion, sub-cellular localisation,
-N-model comparison, reporter metabolites, FSEOF, flux sampling, and the RAVEN-style I/O
-formats (YAML / SIF / Excel). Validated against MATLAB RAVEN on Human-GEM (Jaccard 0.975–0.980).
+First alpha release, covering the functional scope of RAVEN built on cobrapy. Validated against MATLAB RAVEN on Human-GEM (Jaccard 0.975 to 0.980).
 
-* Licensed under MIT (previously GPL-3.0-or-later).
-* Sphinx + MyST documentation site.
-* Not yet implemented: visualization, metabolomics-based (f)tINIT scoring, published
-  binary/KEGG-artefact release bundles.
+* Change the licence to MIT (was: GPL-3.0-or-later)
+* Add a Sphinx and MyST documentation site

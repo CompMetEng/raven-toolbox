@@ -20,6 +20,8 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
 
+from raven_toolbox.utils.solver import optimize_model
+
 __all__ = ["ParameterPosition", "FitParametersResult", "fit_parameters"]
 
 
@@ -91,17 +93,20 @@ def _apply_parameters(
 
 def _evaluate(
     parameters: np.ndarray,
-    model: cobra.Model,
+    fitted: cobra.Model,
     x_rxns: Sequence[str],
     x_values: np.ndarray,
     rxns_to_fit: Sequence[str],
     values_to_fit: np.ndarray,
     parameter_positions: Sequence[ParameterPosition],
     fit_to_ratio: bool,
-) -> tuple[float, np.ndarray, cobra.Model]:
-    parameters = np.abs(parameters)
-    fitted = model.copy()
-    _apply_parameters(fitted, parameters, parameter_positions)
+) -> tuple[float, np.ndarray]:
+    """Residual sum of squares and fluxes of ``fitted`` with the parameters set in place.
+
+    The sum is infinite, and the fluxes of the data point are NaN, when the model has no optimal
+    solution at a data point.
+    """
+    _apply_parameters(fitted, np.abs(parameters), parameter_positions)
 
     n_points = x_values.shape[0]
     resulting_fluxes = np.empty((n_points, len(rxns_to_fit)))
@@ -110,13 +115,20 @@ def _evaluate(
         with fitted:
             for rxn_id, v in zip(x_rxns, x_values[i], strict=True):
                 fitted.reactions.get_by_id(rxn_id).bounds = (float(v), float(v))
-            solution = fitted.optimize()
+            solution = optimize_model(fitted)
             fit_flux = solution.fluxes.loc[list(rxns_to_fit)].to_numpy()
+        if solution.status != "optimal":
+            resulting_fluxes[i] = np.nan
+            rss = np.inf
+            continue
         resulting_fluxes[i] = fit_flux
-        residual = fit_flux / values_to_fit[i] - 1.0 if fit_to_ratio else fit_flux - values_to_fit[i]
-        rss += float(residual @ residual)
+        measured = values_to_fit[i]
+        residual = fit_flux - measured
+        if fit_to_ratio:
+            residual /= np.where(measured == 0, 1.0, measured)
+        rss += float(np.nansum(residual**2))
 
-    return rss, resulting_fluxes, fitted
+    return rss, resulting_fluxes
 
 
 def fit_parameters(
@@ -148,12 +160,14 @@ def fit_parameters(
         measurements.
     values_to_fit:
         Measured values for ``rxns_to_fit``, shaped *data points ×
-        len(rxns_to_fit)*, columns in ``rxns_to_fit`` order.
+        len(rxns_to_fit)*, columns in ``rxns_to_fit`` order. NaN marks a value that was
+        not measured, which is left out.
     parameter_positions:
         One :class:`ParameterPosition` per fitted parameter.
     fit_to_ratio:
         When True (default), the residual is the predicted flux divided by the
-        measured value minus 1. When False, it is the predicted minus the
+        measured value minus 1; a measured value of 0 has no ratio, and the
+        residual is the predicted flux. When False, it is the predicted minus the
         measured flux.
     initial_guess:
         Starting value for each parameter (default 1 for every parameter).
@@ -161,6 +175,13 @@ def fit_parameters(
     Returns
     -------
     FitParametersResult
+
+    Raises
+    ------
+    ValueError
+        If a reaction is not in the model, or if the model has no optimal solution at one of the
+        data points with the initial guess. Later parameter values without a solution count as an
+        infinitely bad fit.
     """
     missing_x = [r for r in x_rxns if r not in model.reactions]
     if missing_x:
@@ -173,17 +194,23 @@ def fit_parameters(
     values_to_fit = np.atleast_2d(np.asarray(values_to_fit, dtype=float))
     guess = np.ones(len(parameter_positions)) if initial_guess is None else np.asarray(initial_guess, dtype=float)
 
-    def objective(params: np.ndarray) -> float:
-        rss, _, _ = _evaluate(
-            params, model, x_rxns, x_values, rxns_to_fit, values_to_fit, parameter_positions, fit_to_ratio
-        )
-        return rss
+    fitted_model = model.copy()
 
-    opt = minimize(objective, guess, method="Nelder-Mead")
+    def evaluate(params: np.ndarray) -> tuple[float, np.ndarray]:
+        return _evaluate(params, fitted_model, x_rxns, x_values, rxns_to_fit, values_to_fit,
+                         parameter_positions, fit_to_ratio)
+
+    _, initial_fluxes = evaluate(guess)
+    unsolved = np.flatnonzero(np.isnan(initial_fluxes).any(axis=1)).tolist()
+    if unsolved:
+        raise ValueError(
+            f"The model has no optimal solution with the initial guess {guess.tolist()} at the data "
+            f"points {unsolved}. Give another initial_guess or check the bounds of the model."
+        )
+    with np.errstate(invalid="ignore"):  # the difference of two infinite sums
+        opt = minimize(lambda params: evaluate(params)[0], guess, method="Nelder-Mead")
     parameters = np.abs(opt.x)
-    fitness_score, resulting_fluxes, fitted_model = _evaluate(
-        parameters, model, x_rxns, x_values, rxns_to_fit, values_to_fit, parameter_positions, fit_to_ratio
-    )
+    fitness_score, resulting_fluxes = evaluate(parameters)
 
     return FitParametersResult(
         parameters=parameters,

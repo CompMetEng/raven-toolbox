@@ -1,6 +1,6 @@
 {
   "manifest_version": 1,
-  "generated": "2026-11-03",
+  "generated": "2026-12-21",
   "data": {
     "kegg": {
       "version": "kegg120",
@@ -56,6 +56,49 @@
           "bytes": 1231364
         }
       }
+    },
+    "brenda": {
+      "version": "brenda-2026.1-1",
+      "description": "BRENDA 2026.1 for GECKO and geckopy: kcat, specific activity and molecular weight per EC number, substrate and organism; wild-type kcat measurements after the outlier screen; their sequences and substrates; combination parameters.",
+      "license": "CC BY 4.0 (BRENDA, https://www.brenda-enzymes.org); converted, grouped and screened.",
+      "source": "https://github.com/CompMetEng/toolbox-assets/releases/tag/brenda-2026.1-1",
+      "files": {
+        "kcat.tsv.gz": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/kcat.tsv.gz",
+          "sha256": "a6f448f81cb9bc62c829bbfb8043ec7e873ce58e70362e9bc3b94d0a1f01bbda",
+          "bytes": 638914
+        },
+        "kcatCombineParams.tsv": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/kcatCombineParams.tsv",
+          "sha256": "9e2bed95cfa1073db409eee39161126a643ddfef06cc093c2de5a77aebaa7cda",
+          "bytes": 2823
+        },
+        "measurements.tsv.gz": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/measurements.tsv.gz",
+          "sha256": "88bc0d7ead734f04c69e51c5a105660037146ec73c85dc12f5d5ca74bf9ba31a",
+          "bytes": 1032524
+        },
+        "mw.tsv.gz": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/mw.tsv.gz",
+          "sha256": "99b6cacdf28d36826986fe0de578306b39ebb58f504afb7d9af1268218bf7c61",
+          "bytes": 476888
+        },
+        "sa.tsv.gz": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/sa.tsv.gz",
+          "sha256": "e93bc0991e1fd817fd213a8ef507cf8d56bc58429beb8ff7a4e0c600e73acbc4",
+          "bytes": 340854
+        },
+        "sequences.fasta.gz": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/sequences.fasta.gz",
+          "sha256": "3be2bf96068a2f05dbf791f2ca56dca1b083b8e19316cb475edd5d910a7fdc9d",
+          "bytes": 1824788
+        },
+        "substrates.tsv.gz": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/brenda-2026.1-1/substrates.tsv.gz",
+          "sha256": "bbd672ad55978dc01d5c3b66fd5461d67e55336dfb088e3f1b3445d4dcf8818f",
+          "bytes": 671349
+        }
+      }
     }
   },
   "binaries": {
@@ -80,9 +123,14 @@
           "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/blast-2.17.0/blast-2.17.0-windows-x86_64.zip",
           "sha256": "b80d6ee1c1f85b8c18ae009e7d2ee844738d1a17338928570f5113ecd16e8326",
           "bytes": 13016674
+        },
+        "macos-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/blast-2.17.0/blast-2.17.0-macos-x86_64.zip",
+          "sha256": "30695a6dd5f1408ee177af2653fd0bfb22384514fc09a031a1a57297929ffa6a",
+          "bytes": 17693402
         }
       },
-      "description": "NCBI BLAST+ (homology reconstruction). Windows ZIP bundles nghttp2.dll.",
+      "description": "NCBI BLAST+ (homology reconstruction). Windows ZIP bundles nghttp2.dll. The macOS Intel files are the NCBI build for Intel Macs and require macOS 14 or later.",
       "license": "Public domain (NCBI)."
     },
     "diamond": {
@@ -105,9 +153,14 @@
           "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/diamond-2.1.17/diamond-2.1.17-windows-x86_64.zip",
           "sha256": "daabab3d6072f4a37e701a5e02944f0fbcf8791ae5daa125fb7b5daed4a9be6d",
           "bytes": 3341980
+        },
+        "macos-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/diamond-2.1.17/diamond-2.1.17-macos-x86_64.zip",
+          "sha256": "504c0c238614cbd9d238fd8eb4b18ec6bc2bc869f2ee91964d31ee94c53cc79e",
+          "bytes": 3261630
         }
       },
-      "description": "DIAMOND protein aligner (homology reconstruction).",
+      "description": "DIAMOND protein aligner (homology reconstruction). The macOS Intel file is built from source with the deployment target macOS 13.4.",
       "license": "GPL-3.0-only."
     },
     "hmmer": {
@@ -130,10 +183,246 @@
           "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/hmmer-3.4.0/hmmer-3.4.0-macos-arm64.zip",
           "sha256": "89596237e4a6a325a5f8526983696a1197e6970b1352db81a9817a165cd62f82",
           "bytes": 339284
+        },
+        "macos-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/hmmer-3.4.0/hmmer-3.4.0-macos-x86_64.zip",
+          "sha256": "2a93222eca061f106b5bd7aabd9268f6f3c351281b4a60785cb192fc7a6d7b66",
+          "bytes": 404224
         }
       },
-      "description": "HMMER hmmsearch (KEGG HMM query). Linux/macOS 3.4.0; Windows is the native 3.3.2 build (Cygwin, bundles cygwin1.dll) \u2014 reads the same HMMER3/f format.",
+      "description": "HMMER hmmsearch (KEGG HMM query). Linux/macOS 3.4.0; Windows is the native 3.3.2 build (Cygwin, bundles cygwin1.dll) \u2014 reads the same HMMER3/f format. The macOS Intel file is built from source with the deployment target macOS 13.4.",
       "license": "BSD-3-Clause."
+    },
+    "polytopesampler": {
+      "version": "v1",
+      "provides": [
+        "PackedChol0",
+        "PackedChol1",
+        "PackedChol4",
+        "cpuInfo"
+      ],
+      "platforms": {
+        "linux-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesampler-v1/polytopesampler-v1-linux-x86_64.zip",
+          "sha256": "336fe1efdbd003316508010d603999a03bebe167082b1d920e386327e042ce86",
+          "bytes": 4150312
+        },
+        "macos-arm64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesampler-v1/polytopesampler-v1-macos-arm64.zip",
+          "sha256": "2d7f176098e84a717b6abe5171778d4c40a22d2b04d9d63bfcc9697ff822a454",
+          "bytes": 243683,
+          "provides": [
+            "PackedChol0",
+            "PackedChol1",
+            "PackedChol4"
+          ]
+        },
+        "macos-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesampler-v1/polytopesampler-v1-macos-x86_64.zip",
+          "sha256": "086ff4940be93894c56125c1fabf5523564a5a44198e69f9b08d639a2b1fa908",
+          "bytes": 591389
+        },
+        "windows-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesampler-v1/polytopesampler-v1-windows-x86_64.zip",
+          "sha256": "df338b903380d2b27dc9821f272f2483311deb8825f0ea426246f8941d3a9fab",
+          "bytes": 396020
+        }
+      },
+      "description": "Serial mex solver of the PolytopeSampler (constrained Riemannian Hamiltonian Monte Carlo) for RAVEN sampleCRHMC. All files are built from the RAVEN copy of the source (upstream commit f85505c with the changes listed in src/external/PolytopeSampler/README.md) on the platforms they are for: g++ 14.2.1 in a glibc 2.28 container on Linux (AVX2 and SSE variants, libstdc++ and libgcc linked statically), Visual C++ 2022 on Windows (AVX2 and SSE variants), Clang 17 on Intel macOS (both file names built without AVX2 instructions) and on Apple silicon (plain C++ lanes). Each ZIP holds the GPL licence, the QD licence and a VERSION file.",
+      "license": "GPL-3.0-only (PolytopeSampler); the QD library is the modified BSD licence of LBNL (COPYING-qd)."
+    },
+    "polytopesampler-openmp": {
+      "version": "v1",
+      "provides": [
+        "PackedChol0",
+        "PackedChol1",
+        "PackedChol4",
+        "cpuInfo"
+      ],
+      "platforms": {
+        "linux-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesampler-v1/polytopesampler-openmp-v1-linux-x86_64.zip",
+          "sha256": "d24aa149f6e118ccd3af771f8dcd3fb1d82a7842c6c3d12faeb52d28e715ba6b",
+          "bytes": 4157775
+        }
+      },
+      "description": "OpenMP mex solver of the PolytopeSampler: the double-double lanes run in parallel threads and give the same numbers as the serial build, bit by bit. Linux x86_64 only; needs libgomp and glibc 2.25 or newer.",
+      "license": "GPL-3.0-only (PolytopeSampler); the QD library is the modified BSD licence of LBNL (COPYING-qd)."
+    },
+    "polytopesolver": {
+      "version": "v1",
+      "provides": [
+        "libpolytopesolver0",
+        "libpolytopesolver1",
+        "libpolytopesolver4"
+      ],
+      "platforms": {
+        "linux-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesolver-v1/polytopesolver-v1-linux-x86_64.zip",
+          "sha256": "380d8bd50269a54c076f29f138031532ac49fc6073a2bfbf5e96349fd2f17880",
+          "bytes": 4862340
+        },
+        "macos-arm64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesolver-v1/polytopesolver-v1-macos-arm64.zip",
+          "sha256": "0990d0961d4cd4c55eb970c6b5c7679cb2e3d700d196080d1f76050b0279297a",
+          "bytes": 711745
+        },
+        "macos-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesolver-v1/polytopesolver-v1-macos-x86_64.zip",
+          "sha256": "8d6ec624306003fc3bd6899e9bae71f1befbfbf96980808a6072e8b2caddff5a",
+          "bytes": 1694479
+        },
+        "windows-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesolver-v1/polytopesolver-v1-windows-x86_64.zip",
+          "sha256": "cec5287102de66ff5fdb49a1f9453206ce1f57a37a3444c61838e516a28be8b8",
+          "bytes": 1466803
+        }
+      },
+      "description": "Shared libraries of the PolytopeSampler solver for the Python function sample_crhmc, loaded with ctypes: the factorisation lanes (double, double-double and quad-double) and the AMD and METIS row ordering. Serial build for Linux (AVX2 and SSE variants), Windows, Intel macOS and Apple silicon. Each ZIP holds the licences and a VERSION file.",
+      "license": "GPL-3.0-only (PolytopeSampler); the QD library is the modified BSD licence of LBNL (COPYING-qd); SuiteSparse AMD is BSD-3-Clause (COPYING-amd); METIS is Apache-2.0 (COPYING-metis)."
+    },
+    "polytopesolver-openmp": {
+      "version": "v1",
+      "provides": [
+        "libpolytopesolver0",
+        "libpolytopesolver1",
+        "libpolytopesolver4"
+      ],
+      "platforms": {
+        "linux-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/polytopesolver-v1/polytopesolver-openmp-v1-linux-x86_64.zip",
+          "sha256": "06ed5d4ffeacb04cd301dbb9b8fc8bff7b5c636a80937447573048f988cc9034",
+          "bytes": 4868425
+        }
+      },
+      "description": "OpenMP build of the PolytopeSampler solver libraries for Linux x86_64: the double-double lanes run in parallel threads and give the same numbers as the serial build, bit by bit. Needs libgomp.",
+      "license": "GPL-3.0-only (PolytopeSampler); the QD library is the modified BSD licence of LBNL (COPYING-qd); SuiteSparse AMD is BSD-3-Clause (COPYING-amd); METIS is Apache-2.0 (COPYING-metis)."
+    },
+    "glpkmex": {
+      "version": "5.0",
+      "provides": [
+        "glpkcc",
+        "glpk"
+      ],
+      "platforms": {
+        "linux-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/glpkmex-5.0/glpkmex-5.0-linux-x86_64.zip",
+          "sha256": "7e1243a9e3bd22b89a6fd4007c6aefa0d89ad1cd4ca9e7016835c497bc3fc0c0",
+          "bytes": 460581
+        },
+        "macos-arm64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/glpkmex-5.0/glpkmex-5.0-macos-arm64.zip",
+          "sha256": "cacb0252e0978952c76062a41b8af6d49f9de0ed4f3c1b547a8c83ba12cf58e7",
+          "bytes": 391082
+        },
+        "macos-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/glpkmex-5.0/glpkmex-5.0-macos-x86_64.zip",
+          "sha256": "6a978ebcc14f33bb04c5043619adcfa03c571971c202ef89967d84456632b847",
+          "bytes": 442941
+        },
+        "windows-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/glpkmex-5.0/glpkmex-5.0-windows-x86_64.zip",
+          "sha256": "61d221f5561b98c78ea7b6d9f33fcd9c99ca79b3b1d261c938e841e488860cde",
+          "bytes": 304664
+        }
+      },
+      "description": "MATLAB interface of GLPK (glpkmex, commit 137c003) for RAVEN: the mex file glpkcc and the wrapper glpk.m. The GLPK library is linked statically, so a bundle needs no installed solver. Built by the workflow build-solver-mex.yml on Linux x86_64 (glibc 2.28 container), macOS Apple silicon, macOS Intel and Windows x86_64; every file was loaded in MATLAB and solved a small LP and MILP before it was packed. The ZIP holds the GPL licence text.",
+      "license": "GPL-3.0."
+    },
+    "scipmex": {
+      "version": "9.2.4",
+      "provides": [
+        "scip",
+        "scipvar"
+      ],
+      "platforms": {
+        "linux-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/scipmex-9.2.4/scipmex-9.2.4-linux-x86_64.zip",
+          "sha256": "2f1644d5296be15adc17694558cfdcb5359357765b76fc7ffab003d4dff647fa",
+          "bytes": 4905063
+        },
+        "macos-arm64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/scipmex-9.2.4/scipmex-9.2.4-macos-arm64.zip",
+          "sha256": "8fab524c87c902db4bb2da7bf7a0853bb07efb1e5f1ce34439c9169874a86001",
+          "bytes": 3312320
+        },
+        "macos-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/scipmex-9.2.4/scipmex-9.2.4-macos-x86_64.zip",
+          "sha256": "ea28114b48426f9ffdfab83dbe49b367335660a783367c6e763bb2c672fb7c25",
+          "bytes": 3777276
+        },
+        "windows-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/scipmex-9.2.4/scipmex-9.2.4-windows-x86_64.zip",
+          "sha256": "b7d5b611436ac3df2af2facf72d8133c3d73476d7292c4284802d9bf76532539",
+          "bytes": 3477892
+        }
+      },
+      "description": "MATLAB interface of SCIP 9.2.4 (MatlabSCIPInterface, commit b26d69f) for RAVEN, with SoPlex as LP solver: the mex file scip and the wrappers scip.m and scipvar.m. SCIP and SoPlex are linked statically. Built by the workflow build-solver-mex.yml on Linux x86_64 (glibc 2.28 container), macOS Apple silicon, macOS Intel and Windows x86_64; every file was loaded in MATLAB and solved a small LP and MILP before it was packed. The ZIP holds the licences of the interface, SCIP and SoPlex.",
+      "license": "SCIP and SoPlex: Apache-2.0; MatlabSCIPInterface: BSD-2-Clause."
+    },
+    "highsmex": {
+      "version": "1.15.1",
+      "provides": [
+        "highsmex",
+        "callhighs"
+      ],
+      "platforms": {
+        "linux-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/highsmex-1.15.1/highsmex-1.15.1-linux-x86_64.zip",
+          "sha256": "971bcc35cd9536ba907372eca92525758d3425626889ebe2b98d1759c1879186",
+          "bytes": 3163630
+        },
+        "macos-arm64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/highsmex-1.15.1/highsmex-1.15.1-macos-arm64.zip",
+          "sha256": "e7204566f76ce1d9a49a1f204376e34d092dc00db7172492259218c95ea202cd",
+          "bytes": 1979527
+        },
+        "macos-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/highsmex-1.15.1/highsmex-1.15.1-macos-x86_64.zip",
+          "sha256": "035bb8f1c7b857375b5a01ac41198ec449603d1fb882de65796fa4a9e1cdb480",
+          "bytes": 2240833
+        },
+        "windows-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/highsmex-1.15.1/highsmex-1.15.1-windows-x86_64.zip",
+          "sha256": "8e6f1cf1e962964b94e3fb5fb8dda1b81725c90b13e29c7f2bb6ee0b721a5335",
+          "bytes": 1988186
+        }
+      },
+      "description": "MATLAB interface of HiGHS 1.15.1 (HiGHSMEX commit 5a9a000, not part of the HiGHS distribution) for RAVEN: the mex file highsmex and the wrapper callhighs.m (the only supported entry point), with highsoptset.m and verHiGHSMEX.m. HiGHS is built without HiPO, BLAS and zlib and linked statically. Built by the workflow build-highs-mex.yml (run 50543765965) on Linux x86_64 (glibc 2.28 container), macOS Apple silicon, macOS Intel and Windows x86_64; every file was loaded in MATLAB R2025b and solved an LP and a MILP. The macOS files require macOS 13.4 or later. The interface for the irreducible infeasible subsystem is not included.",
+      "license": "MIT (HiGHS and HiGHSMEX); the ZIP holds the licence texts and the third-party notices."
+    },
+    "libsbmlmex": {
+      "version": "5.22.0",
+      "provides": [
+        "raven_sbml.TranslateSBML",
+        "raven_sbml.OutputSBML",
+        "raven_sbml.getStructureFieldnames",
+        "raven_sbml.getDefaultValues"
+      ],
+      "platforms": {
+        "linux-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/libsbmlmex-5.22.0/libsbmlmex-5.22.0-linux-x86_64.zip",
+          "sha256": "8b0a563f182ef4aec914a6be7b0d55ed1c392e7a990707970287217f64856579",
+          "bytes": 8242000
+        },
+        "macos-arm64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/libsbmlmex-5.22.0/libsbmlmex-5.22.0-macos-arm64.zip",
+          "sha256": "6d2fff15ffd327e0ece41a1a4bf240074c4d57c49979e439ba3685bc601c6f56",
+          "bytes": 5564967
+        },
+        "macos-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/libsbmlmex-5.22.0/libsbmlmex-5.22.0-macos-x86_64.zip",
+          "sha256": "81faf418775c966ed3a0c3f49dd0c1f1622faf598a4977e1a0b4943bd25874dc",
+          "bytes": 5765323
+        },
+        "windows-x86_64": {
+          "url": "https://github.com/CompMetEng/toolbox-assets/releases/download/libsbmlmex-5.22.0/libsbmlmex-5.22.0-windows-x86_64.zip",
+          "sha256": "34a223dac8d5f0571723c149af2f7293a5b0a886a2b235c3814f13d3b66f6188",
+          "bytes": 4034257
+        }
+      },
+      "description": "MATLAB interface of libSBML 5.22.0 for RAVEN, in the package +raven_sbml: the mex files TranslateSBML and OutputSBML and the MATLAB helper functions they call (in +raven_sbml/private, two of them also as public functions), with the licence texts. libSBML is built with the stable packages (comp, distrib, fbc, groups, layout, multi, qual, render, spatial, l3v2extendedmath), with Expat and zlib, and linked statically; .bz2 files are not supported. Built by the workflow build-libsbml-mex.yml (run 50700732676) on Linux x86_64 (glibc 2.28 container), macOS Apple silicon, macOS Intel and Windows x86_64; every file was loaded in MATLAB and read and wrote a model with the Flux Balance Constraints package.",
+      "license": "LGPL-2.1"
     }
   }
 }

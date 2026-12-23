@@ -1,4 +1,4 @@
-function generate_oracles()
+function generate_oracles(only)
 % generate_oracles  Record MATLAB RAVEN's answers for the parity checks.
 %
 % Runs a set of RAVEN functions on the fixtures in tests/data/parity/ and
@@ -18,6 +18,15 @@ function generate_oracles()
 %
 % Commit the resulting JSON together with the RAVEN commit it came from, which
 % is recorded in oracles/PROVENANCE.md by this function.
+%
+% generate_oracles('lipids') writes only the oracles of the lipid conversion
+% (tests/parity/test_lipids_parity.py) and records their RAVEN commit in
+% oracles/PROVENANCE_lipids.md, so that the other oracles keep their recorded
+% provenance. The lipid functions are in RAVEN's src/lipids.
+%
+% generate_oracles('biomass') writes only the biomass mass fractions with given
+% molar masses (tests/parity/test_biomass_parity.py) and records their RAVEN
+% commit in oracles/PROVENANCE_biomass.md.
 
 here = fileparts(mfilename('fullpath'));
 repoRoot = fileparts(fileparts(here));
@@ -27,16 +36,90 @@ if ~exist(oracleDir, 'dir')
     mkdir(oracleDir);
 end
 
-model = readYAMLmodel(fullfile(fixtureDir, 'tiny.yml'));
+if nargin < 1
+    only = 'all';
+end
 
-writeOracle(oracleDir, 'model_structure', modelStructure(model));
-writeOracle(oracleDir, 'elemental_balance', elementalBalance(model));
-writeOracle(oracleDir, 'gpr_dnf', gprDnf(model));
-writeOracle(oracleDir, 'reporter_fold_changes', reporterFoldChanges(model));
-writeOracle(oracleDir, 'empty_condition', emptyCondition(model));
+if strcmp(only, 'all')
+    model = readYAMLmodel(fullfile(fixtureDir, 'tiny.yml'));
 
-writeProvenance(oracleDir);
+    writeOracle(oracleDir, 'model_structure', modelStructure(model));
+    writeOracle(oracleDir, 'elemental_balance', elementalBalance(model));
+    writeOracle(oracleDir, 'gpr_dnf', gprDnf(model));
+    writeOracle(oracleDir, 'reporter_fold_changes', reporterFoldChanges(model));
+    writeOracle(oracleDir, 'empty_condition', emptyCondition(model));
+    writeProvenance(oracleDir, 'PROVENANCE.md', 'readYAMLmodel');
+end
+if any(strcmp(only, {'all', 'lipids'}))
+    lipidOracles(fixtureDir, oracleDir);
+    writeProvenance(oracleDir, 'PROVENANCE_lipids.md', 'slimer');
+end
+if any(strcmp(only, {'all', 'biomass'}))
+    biomassOracles(fixtureDir, oracleDir);
+    writeProvenance(oracleDir, 'PROVENANCE_biomass.md', 'getBiomassFractions');
+end
 fprintf('Oracles written to %s\n', oracleDir);
+end
+
+
+function biomassOracles(fixtureDir, oracleDir)
+% Mass fractions of the lipid pseudoreaction of tests/data/parity/biomass_lipid.yml: the mass
+% from the formula (R groups count as zero), with given molar masses, with a given mass and
+% the offset of a strategy, and with the strategy 'grams', where a given mass marks a
+% metabolite in mmol/gDW. The proton of the pseudoreaction does not count.
+model = readYAMLmodel(fullfile(fixtureDir, 'biomass_lipid.yml'));
+cases = struct('name', {'formula', 'given', 'given_minus_water', 'grams'}, ...
+    'strategy', {'mw', 'mw', 'mw_minus_water', 'grams'}, ...
+    'ids', {{}, {'pc_c'}, {'pc_c', 'erg_c'}, {'pc_c'}}, ...
+    'masses', {[], 760, [760 400], 760});
+out = struct();
+for i = 1:numel(cases)
+    config = struct('biomass_rxn', 'r_biomass', 'proton_met', 'h_c');
+    config.components = {struct('name', 'lipid', 'pseudoreaction_name', 'lipid pseudoreaction', ...
+        'mass_strategy', cases(i).strategy)};
+    if ~isempty(cases(i).ids)
+        config.metabolite_mass = struct('id', cases(i).ids, 'mass', num2cell(cases(i).masses));
+    end
+    fractions = getBiomassFractions(model, config);
+    out.(cases(i).name) = struct('strategy', cases(i).strategy, 'ids', {cases(i).ids}, ...
+        'masses', reshape(cases(i).masses, 1, []), 'lipid', fractions.lipid);
+end
+writeOracle(oracleDir, 'biomass_metabolite_mass', out);
+end
+
+
+function lipidOracles(fixtureDir, oracleDir)
+% The lipid conversion on the toy model in tests/data/parity/lipids: the lipid composition of
+% the condition HIGH, and the SLIME model of the condition REF.
+dir = fullfile(fixtureDir, 'lipids');
+config = readLipidConfig(fullfile(dir, 'config.yml'));
+pooled = readYAMLmodel(fullfile(dir, 'pooled.yml'));
+
+composed = setLipidComposition(pooled, config, 'HIGH');
+writeOracle(oracleDir, 'lipids_composition', lipidModel(composed));
+
+slime = slimer(pooled, config, 'REF', 'verbose', false);
+writeOracle(oracleDir, 'lipids_slime', lipidModel(slime));
+end
+
+
+function out = lipidModel(model)
+% Ids, bounds, stoichiometry, and the names and formulas that the lipid functions set.
+out = struct();
+out.rxns = reshape(model.rxns, 1, []);
+out.mets = reshape(model.mets, 1, []);
+out.lb = reshape(model.lb, 1, []);
+out.ub = reshape(model.ub, 1, []);
+out.metNames = reshape(model.metNames, 1, []);
+out.metFormulas = reshape(model.metFormulas, 1, []);
+out.rxnNames = reshape(model.rxnNames, 1, []);
+[metIdx, rxnIdx, coeff] = find(model.S);
+entries = cell(1, numel(coeff));
+for k = 1:numel(coeff)
+    entries{k} = struct('rxn', model.rxns{rxnIdx(k)}, 'met', model.mets{metIdx(k)}, ...
+        'coefficient', coeff(k));
+end
+out.stoichiometry = entries;
 end
 
 
@@ -139,11 +222,11 @@ fprintf(fid, '%s', jsonencode(data, 'PrettyPrint', true));
 end
 
 
-function writeProvenance(oracleDir)
+function writeProvenance(oracleDir, fileName, probe)
 % Record which RAVEN produced these answers, so a stale oracle is visible.
 commit = 'unknown';
 try
-    ravenDir = fileparts(which('readYAMLmodel'));
+    ravenDir = fileparts(which(probe));
     [status, out] = system(sprintf('git -C "%s" rev-parse HEAD', ravenDir));
     if status == 0
         commit = strtrim(out);
@@ -162,7 +245,7 @@ text = sprintf([ ...
     'affect these functions, and commit the result.\n'], ...
     commit, version, datestr(now, 'yyyy-mm-dd'));
 
-fid = fopen(fullfile(oracleDir, 'PROVENANCE.md'), 'w');
+fid = fopen(fullfile(oracleDir, fileName), 'w');
 cleanup = onCleanup(@() fclose(fid));
 fprintf(fid, '%s', text);
 end

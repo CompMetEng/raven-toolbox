@@ -112,20 +112,18 @@ def analyze_sampling(
         - ``concordant``: probability that flux and expression both changed
           significantly, in the same direction (RAVEN's ``pR``).
         - ``expression_only``: probability that expression changed significantly
-          but flux did not, or that they changed in opposite directions (``pH``).
+          but flux did not (``pH``).
         - ``flux_only_or_discordant``: probability that flux changed
           significantly but expression did not, or that they changed in opposite
           directions (``pM``).
 
     Notes
     -----
-    Two differences from ``analyzeSampling.m``. First, ``analyzeSampling.m``
-    computes an "opposite flux direction" branch (``pM=erf(|Z|)``,
-    ``pH=(1-pM)*...``, ``pR=0``) whose results are unconditionally overwritten
-    by the next branch before ``scores`` is read; this dead code is not
-    replicated. Second, ``analyzeSampling.m`` bundles its own ``tcdf`` (a
-    pure-MATLAB fallback for when the Statistics Toolbox is not installed); this
-    function uses ``scipy.stats.t.cdf``.
+    The change of a flux is the change of its magnitude: a mean of -9 is a larger
+    flux than a mean of -5, and a mean of 0 is a smaller one. A flux whose mean has
+    opposite signs in the two conditions has changed direction. It is scored as a
+    change of flux that does not agree with the expression, whatever the sign of the
+    expression change, so ``concordant`` is 0.
     """
     reaction_ids = _check_same_reactions(solutions_a, solutions_b)
     tex = np.asarray(t_expression, dtype=float)
@@ -144,21 +142,16 @@ def analyze_sampling(
     mean_b = solutions_b.mean().to_numpy()
     zf = get_flux_z(solutions_a, solutions_b).to_numpy()
 
-    # A more-negative mean in B than A reads as a flux *decrease* under the
-    # general Z-score formula, but when both conditions sit on the same side
-    # of zero (or one is exactly zero) and that side is negative, a larger
-    # magnitude is really an *increase* in (reverse) flux -- so the sign is
-    # flipped to match, exactly as analyzeSampling.m does.
-    with np.errstate(divide="ignore", invalid="ignore"):
-        same_sign_or_zero = ~((mean_b / mean_a) < 0)
-    flip = same_sign_or_zero & (mean_b < 0)
-    zf = np.where(flip, -zf, zf)
+    # The Z-score has the sign of mean_b - mean_a. For a reverse flux (no mean above
+    # zero) the sign is flipped, so that it is positive for a larger magnitude.
+    zf = np.where((mean_a <= 0) & (mean_b <= 0), -zf, zf)
+    changed_direction = np.sign(mean_a) * np.sign(mean_b) < 0
 
     confidence_expr = 2 * _student_t.cdf(np.abs(tex), df) - 1
     p_flux = erf(np.abs(zf))
 
     with np.errstate(divide="ignore", invalid="ignore"):
-        discordant = (zf / tex) < 0
+        discordant = changed_direction | ((zf / tex) < 0)
 
     concordant = np.where(discordant, 0.0, p_flux * confidence_expr)
     expression_only = np.where(discordant, (1 - p_flux) * confidence_expr, confidence_expr * (1 - p_flux))

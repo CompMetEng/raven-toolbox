@@ -56,6 +56,7 @@ def _template():
             {"id": "R_iso", "equation": "b --> d", "gene_reaction_rule": "tg2 or tg3"},
             {"id": "R_cplx", "equation": "a --> d", "gene_reaction_rule": "tg4 and tg5"},
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     return m
 

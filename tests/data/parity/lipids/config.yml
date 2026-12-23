@@ -1,0 +1,55 @@
+lipids:
+  tables: lipids/
+  default_condition: REF
+  pooled_biomass_rxn: r_0003
+  slime_layer:
+    backbone_rxn: r_9001
+    chain_rxn: r_9002
+    merge_rxn: r_0003
+    backbone_exchange: r_9003
+    chain_exchange: r_9004
+    backbone_met: s_9003
+    chain_met: s_9004
+    lipid_met: s_0008
+  chains:
+    - label: "16:0"
+      formula: C16H32O2
+      chain_met: s_9001
+      acyl_coa: [s_0006]
+      fatty_acid: []
+    - label: "18:1"
+      formula: C18H34O2
+      chain_met: s_9002
+      acyl_coa: [s_0007]
+      fatty_acid: []
+  excluded_classes: []
+  pools:
+    acyl_coa:
+      c: {met: s_0004, rxn: r_0001}
+lipid_conversion:
+  slime_layer:
+    backbone_rxn: r_9001
+    chain_rxn: r_9002
+    merge_rxn: r_0003
+    backbone_exchange: r_9003
+    chain_exchange: r_9004
+    backbone_met: s_9003
+    chain_met: s_9004
+    lipid_met: s_0008
+  excluded_classes:
+    - lyso B
+  chain_names:
+    - label: "16:0"
+      fatty_acid: palmitate
+      acyl_coa: [acyl-CoA 16:0]
+    - label: "18:1"
+      fatty_acid: oleate
+      acyl_coa: [acyl-CoA 18:1]
+  lookup_classes:
+    - class: lyso A
+      template: lyso A {fatty_acid}
+  merge_names:
+    - name: merged, name
+      members:
+        - a (1)
+        - b (2)

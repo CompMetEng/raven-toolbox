@@ -159,3 +159,66 @@ def test_already_complete_model_guesses_nothing():
     result = guess_composition(m, print_results=False)
 
     assert result == GuessCompositionResult(guessed=[], could_not_guess=[])
+
+
+def _one_way(*reactions):
+    m = cobra.Model("m")
+    x_e = cobra.Metabolite("x_e", name="x", compartment="e")
+    known = cobra.Metabolite("k_c", name="k", compartment="c", formula="C2H6")
+    for rxn_id in reactions:
+        r = cobra.Reaction(rxn_id)
+        m.add_reactions([r])
+        r.add_metabolites({x_e: -1} if rxn_id.startswith("EX") else {known: -1, x_e: 1})
+    return m
+
+
+def test_an_exchange_reaction_does_not_block_the_guess():
+    m = _one_way("EX_x", "T")
+    guess_composition(m, print_results=False)
+    assert m.metabolites.x_e.formula == "C2H6"
+
+
+def test_a_metabolite_with_only_an_exchange_reaction_is_not_guessed():
+    m = _one_way("EX_x")
+    result = guess_composition(m, print_results=False)
+    assert not m.metabolites.x_e.formula
+    assert "x" not in result.guessed
+
+
+def test_metabolites_without_a_name_are_guessed_separately():
+    m = cobra.Model("m")
+    for i, formula in enumerate(("CH4", "H2O")):
+        r = cobra.Reaction(f"R{i}")
+        m.add_reactions([r])
+        r.add_metabolites({cobra.Metabolite(f"k{i}_c", compartment="c", formula=formula): -1,
+                           cobra.Metabolite(f"u{i}_c", compartment="c"): 1})
+    guess_composition(m, print_results=False)
+    assert (m.metabolites.u0_c.formula, m.metabolites.u1_c.formula) == ("CH4", "H2O")
+
+
+def _one_reaction(mets, coefficients):
+    m = cobra.Model("t")
+    m.add_metabolites(mets)
+    r = cobra.Reaction("R1")
+    m.add_reactions([r])
+    r.add_metabolites(dict(zip(mets, coefficients, strict=False)))
+    return m
+
+
+def test_a_formula_in_the_model_is_copied_and_not_changed():
+    """b has a formula in another compartment; the unbalanced reaction does not replace it."""
+    m = _one_reaction([_met("a_c", "A", "C6H12O6"), _met("b_c", "B"),
+                       _met("b_e", "B", "C3H6O3", "e")], [-1, 1])
+    result = guess_composition(m, print_results=False)
+    assert [met.formula for met in m.metabolites] == ["C6H12O6", "C3H6O3", "C3H6O3"]
+    assert (result.guessed, result.could_not_guess) == (["B"], [])
+
+
+def test_a_composition_with_negative_atoms_is_refused():
+    """a + x -> w: x would have -6 C, so the reaction is incomplete."""
+    m = _one_reaction([_met("a_c", "A", "C6H12O6"), _met("x_c", "X"), _met("w_c", "W", "H2O")],
+                      [-1, -1, 1])
+    with pytest.warns(UserWarning, match="inconsistencies"):
+        result = guess_composition(m, print_results=False)
+    assert not m.metabolites.x_c.formula
+    assert result.could_not_guess == ["X"]

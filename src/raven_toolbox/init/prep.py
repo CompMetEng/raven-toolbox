@@ -20,6 +20,7 @@ import cobra
 from raven_toolbox.init.merge import merge_linear
 from raven_toolbox.manipulation.simplify import simplify_model
 from raven_toolbox.tasks import Task, find_task_essential_reactions
+from raven_toolbox.utils.sort import reverse_reaction
 
 
 @dataclass
@@ -186,9 +187,17 @@ def rescale_for_init(model: cobra.Model, max_stoich_diff: float = 25.0) -> None:
         rxn.add_metabolites({m: c * scale for m, c in capped.items()}, combine=False)
 
 
+def _open_exchanges(model: cobra.Model) -> dict[str, tuple[float, float]]:
+    """Open the exchange reactions to at least -1000 and 1000; return the bounds they had."""
+    old = {r.id: r.bounds for r in model.reactions if _is_exchange_reaction(r)}
+    for rid, (lower, upper) in old.items():
+        model.reactions.get_by_id(rid).bounds = (min(lower, -1000.0), max(upper, 1000.0))
+    return old
+
+
 def _restore_reactions(model: cobra.Model, saved: dict) -> None:
-    """Put back the bounds, stoichiometry and objective coefficient saved per reaction id."""
-    for rid, (lb, ub, stoich, objective) in saved.items():
+    """Put back the bounds, stoichiometry, objective coefficient and Gibbs energy saved per reaction id."""
+    for rid, (lb, ub, stoich, objective, delta_g) in saved.items():
         rxn = model.reactions.get_by_id(rid)
         if dict(rxn.metabolites) != stoich:
             rxn.add_metabolites(stoich, combine=False)
@@ -196,6 +205,8 @@ def _restore_reactions(model: cobra.Model, saved: dict) -> None:
             rxn.bounds = (lb, ub)
         if rxn.objective_coefficient != objective:
             rxn.objective_coefficient = objective
+        if "deltaG" in rxn.notes:
+            rxn.notes["deltaG"] = delta_g
 
 
 def _equation_metabolites(equation: str) -> list[str]:
@@ -245,8 +256,7 @@ def _orient_forward(rxn: cobra.Reaction, direction: int) -> None:
     ``minModel1.lb(selInd) = 0``). The MILP forces the essential flux again later.
     """
     if direction < 0:  # flip so the forced (reverse) direction becomes forward
-        rxn.add_metabolites({m: -2 * c for m, c in rxn.metabolites.items()})
-        rxn.bounds = (-rxn.upper_bound, -rxn.lower_bound)
+        reverse_reaction(rxn)
     rxn.lower_bound = 0.0
 
 
@@ -290,12 +300,17 @@ def prep_init_model(
     several metabolites share a ``name[compartment]``, only the first in model order is kept).
     RAVEN ``prepINITModel`` does the same.
 
+    The exchange reactions are open to at least -1000 and 1000 in both simplifications and in the
+    merged model on which :func:`ftinit` selects the reactions, as in RAVEN, so the scores and not
+    the medium of the template decide on the reactions of a nutrient. The reference model, and
+    with it the extracted model, has the bounds of the template.
+
     With the first simplification, every gene left without a reaction is removed from the
     reference model afterwards (RAVEN ``prepINITModel`` removes unused genes there), including
     genes that had no reaction in the template. Task ids may repeat (for example as category
     codes) and may be empty; a task that cannot be performed is removed by its position, so a
     task with the same id that can be performed stays. Raises :class:`ValueError` when a task
-    id is not text.
+    id is not text and when ``ext_comp`` is not a compartment of the model.
 
     Parameters
     ----------
@@ -324,10 +339,11 @@ def prep_init_model(
         larger merged model that may reach a different extraction optimum.
     scale : bool
         Keyword-only; default ``True``. When ``False``, the merged model's stoichiometry is
-        not rescaled. Without scaling, a small ``big_m`` can make the MILP infeasible. The
-        `INIT parameter calibration study
-        <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/init-param-calibration.md>`_
-        on raven-docs compares the pipeline with and without scaling.
+        not rescaled. Without scaling, ftINIT was infeasible for five of five cell
+        lines on Human-GEM with ``prove_abs_gap=1.0``, and an earlier build with the default
+        gaps was feasible (`ftINIT reproducibility study
+        <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/ftinit-determinism.md>`_
+        on raven-docs).
     verbose : bool
         Keyword-only; default ``False``. Prints one line per phase plus per-task progress
         during essential-reaction discovery.
@@ -344,6 +360,10 @@ def prep_init_model(
         bad = [t.id for t in tasks if not isinstance(t.id, str)]
         if bad:
             raise ValueError(f"Task ids must be text, got {bad[0]!r} of type {type(bad[0]).__name__}")
+    compartments = sorted({m.compartment for m in template.metabolites if m.compartment})
+    if compartments and ext_comp not in compartments:
+        raise ValueError(f"The external compartment {ext_comp!r} is not in the model. "
+                         f"Set ext_comp to one of {compartments}.")
     ref_model = template.copy()
 
     if simplify:
@@ -356,12 +376,18 @@ def prep_init_model(
         # flux — zero-interval, topological dead-ends, then FVA-blocked (deleteMinMax).
         # Without the FVA-blocked and zero-interval passes the MILP runs on a ~10% larger
         # model and reaches a different (bypass-heavy) optimum.
+        # The exchanges are open meanwhile: the scores decide on a reaction that is blocked only by
+        # the medium of the template, and a task sets its own uptake.
         # prepINITModel removes the reactions but keeps every metabolite through the task check;
         # it removes the unused metabolites afterwards, except those that tasks name (below).
         template_order = {m.id: i for i, m in enumerate(ref_model.metabolites)}
         before = list(ref_model.metabolites)
+        template_bounds = _open_exchanges(ref_model)
         simplify_model(ref_model, delete_zero_interval=True, delete_dead_end=True,
                        delete_no_flux=True)
+        for rid, bounds in template_bounds.items():
+            if rid in ref_model.reactions:
+                ref_model.reactions.get_by_id(rid).bounds = bounds
         lost = [m for m in before if m.id not in ref_model.metabolites]
         if lost and tasks is not None:
             restored = [cobra.Metabolite(m.id, formula=m.formula, name=m.name, charge=m.charge,
@@ -421,14 +447,19 @@ def prep_init_model(
                 [m for m in ref_model.metabolites if not m.reactions and m.id not in keep_ids]
             )
 
-    # Orienting essentials and tightening reversibility change the bounds, the stoichiometry
-    # direction and the objective coefficient of these reactions only. They are restored on
-    # ref_model after the merge, so that the extracted model keeps the bounds of the template.
-    changeable = [r for r in ref_model.reactions if r.id in essential_pre or r.lower_bound < 0]
+    # Opening the exchanges, orienting essentials and tightening reversibility change the bounds,
+    # the stoichiometry direction, the objective coefficient and the Gibbs energy of these
+    # reactions only. They are restored on ref_model after the merge, so that the extracted model
+    # keeps the values of the template.
+    changeable = [r for r in ref_model.reactions
+                  if r.id in essential_pre or r.lower_bound < 0 or _is_exchange_reaction(r)]
     saved = {
-        r.id: (r.lower_bound, r.upper_bound, dict(r.metabolites), r.objective_coefficient)
+        r.id: (r.lower_bound, r.upper_bound, dict(r.metabolites), r.objective_coefficient,
+               r.notes.get("deltaG"))
         for r in changeable
     }
+
+    _open_exchanges(ref_model)
 
     # Orient essentials irreversibly (forced direction → forward) before merging, so
     # the merge keeps them forward and the MILP forces them with a simple lower bound.

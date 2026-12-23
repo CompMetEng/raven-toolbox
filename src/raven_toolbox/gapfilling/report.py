@@ -20,15 +20,13 @@ as ``gapReport.m`` does with the reactions that ``getExchangeRxns`` returns.
 """
 from __future__ import annotations
 
-import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
 import cobra
-from cobra.flux_analysis import find_blocked_reactions
 
-from raven_toolbox.gapfilling.fill import GapFillResult, connect_blocked_reactions
+from raven_toolbox.gapfilling.fill import GapFillResult, carrying_flux, connect_blocked_reactions
 
 __all__ = ["GapReportResult", "MinToConnect", "gap_report", "print_gap_report"]
 
@@ -43,10 +41,7 @@ class MinToConnect:
 
     ``connects`` counts the not-produced metabolites that giving this one a free
     source makes producible, directly or transitively, and that no earlier entry of
-    the set has connected. The count includes the metabolite itself only when the
-    rest of the network can drain it once it has a source (for example, another
-    reaction consumes it on net). A metabolite with no other reaction does not
-    connect itself.
+    the set has connected. The count includes the metabolite itself.
     """
 
     metabolite: str
@@ -71,14 +66,12 @@ class GapReportResult:
         Metabolites that cannot have net production.
     needed_for_production:
         Metabolite id to the ids of the not-produced metabolites that a free
-        source of it makes producible, directly or transitively (see
-        :class:`MinToConnect` on when the list includes the metabolite itself).
+        source of it makes producible, directly or transitively. The list includes the
+        metabolite itself.
     min_to_connect:
         Metabolites to give a free source, chosen greedily (most newly connected
-        metabolites first). The selection stops when no remaining metabolite
-        connects any remaining metabolite (a metabolite whose reach is only itself is
-        still selected), so a not-produced metabolite that no selected metabolite
-        connects is not covered.
+        metabolites first). Every not-produced metabolite is connected by one of them or is
+        one of them.
     can_produce_without_input:
         Metabolites that can be produced with every boundary reaction closed.
     can_consume_without_output:
@@ -99,20 +92,14 @@ class GapReportResult:
     gap_fill: GapFillResult | None = None
 
 
-def _blocked_ids(model: cobra.Model, reactions: list[cobra.Reaction] | None = None) -> set[str]:
-    return set(
-        find_blocked_reactions(
-            model, reaction_list=reactions, zero_cutoff=_FLUX_THRESHOLD, processes=1
-        )
-    )
-
-
-def _relaxed_copy(model: cobra.Model) -> cobra.Model:
-    """A copy in which every metabolite may accumulate (net production allowed)."""
-    relaxed = model.copy()
-    for met in relaxed.metabolites:
-        met.constraint.ub = None
-    return relaxed
+def _blocked_ids(
+    model: cobra.Model, reactions: Iterable[cobra.Reaction], *, net_production: bool = False
+) -> set[str]:
+    """Ids among reactions that cannot carry flux; net_production lets every metabolite
+    accumulate."""
+    ids = [r.id for r in reactions]
+    return set(ids) - carrying_flux(
+        model, ids, threshold=_FLUX_THRESHOLD, net_production=net_production)
 
 
 def _subgraphs(model: cobra.Model) -> list[list[str]]:
@@ -164,7 +151,7 @@ def _can_exchange(model: cobra.Model, direction: Literal["produce", "consume"]) 
         probes[met.id] = probe
     working.add_reactions(list(probes.values()))
 
-    blocked = _blocked_ids(working, list(probes.values()))
+    blocked = _blocked_ids(working, probes.values())
     return [met_id for met_id, probe in probes.items() if probe.id not in blocked]
 
 
@@ -202,8 +189,7 @@ def _greedy_min_to_connect(
             reach = _reachable(edges[mid], edges, remaining)
             if len(reach) > len(best_reach):
                 best_reach, best_id = reach, mid
-        if best_id is None or not best_reach:
-            break
+        assert best_id is not None  # each remaining metabolite reaches itself
         result.append(MinToConnect(metabolite=best_id, connects=len(best_reach)))
         remaining -= best_reach
 
@@ -225,24 +211,24 @@ def _check_production(
         excrete[met.id] = rxn
     working.add_reactions(list(excrete.values()))
 
-    blocked = _blocked_ids(working, list(excrete.values()))
+    blocked = _blocked_ids(working, excrete.values())
     not_produced = [met.id for met in allowed if excrete[met.id].id in blocked]
     not_produced_rxns = [excrete[mid] for mid in not_produced]
 
     # For each not-produced metabolite, flip its own excretion reaction into an
     # uptake (the same reaction, not a parallel one -- checkProduction.m negates
     # the S-matrix column in place) and see which not-produced metabolites'
-    # excretion reactions that unblocks. A metabolite with no other reaction of
-    # its own does *not* unlock itself this way: flipped to pure uptake, nothing
-    # is left to make it carry flux, unlike a parallel uptake alongside the
-    # still-present excretion reaction, which would trivially loop.
+    # excretion reactions that unblocks. The metabolite itself is always available with an
+    # uptake, although its flipped reaction can be blocked: a metabolite that is consumed only
+    # together with other missing metabolites is not used by any reaction.
     needed_for_production: dict[str, list[str]] = {}
     for mid in not_produced:
         target = working.metabolites.get_by_id(mid)
         with working:
             excrete[mid].add_metabolites({target: 2.0})  # -1 (excrete) -> +1 (uptake)
             blocked_now = _blocked_ids(working, not_produced_rxns)
-        needed_for_production[mid] = [other for other in not_produced if excrete[other].id not in blocked_now]
+        needed_for_production[mid] = [other for other in not_produced
+                                      if other == mid or excrete[other].id not in blocked_now]
 
     min_to_connect = _greedy_min_to_connect(not_produced, needed_for_production)
     return not_produced, needed_for_production, min_to_connect
@@ -253,8 +239,11 @@ def _require_feasible(model: cobra.Model, condition: str) -> None:
 
     The message lists the reactions with a forced flux.
     """
-    if not math.isnan(model.slim_optimize(error_value=float("nan"))):
-        return
+    with model:
+        model.objective = model.problem.Objective(0)  # an unbounded objective is not infeasible
+        model.slim_optimize()
+        if model.solver.status == "optimal":
+            return
     forced = [r.id for r in model.reactions if r.lower_bound > 0 or r.upper_bound < 0]
     hint = f" Reactions with a forced flux: {', '.join(forced)}." if forced else ""
     raise ValueError(
@@ -294,8 +283,10 @@ def gap_report(
         reactions to zero before the call removes the cause.
     """
     _require_feasible(model, "under its own bounds")
-    no_flux_reactions = [r.id for r in model.reactions if r.id in _blocked_ids(model)]
-    no_flux_reactions_relaxed = [r.id for r in model.reactions if r.id in _blocked_ids(_relaxed_copy(model))]
+    blocked = _blocked_ids(model, model.reactions)
+    blocked_relaxed = _blocked_ids(model, model.reactions, net_production=True)
+    no_flux_reactions = [r.id for r in model.reactions if r.id in blocked]
+    no_flux_reactions_relaxed = [r.id for r in model.reactions if r.id in blocked_relaxed]
 
     subgraphs = _subgraphs(model)
 

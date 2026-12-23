@@ -4,10 +4,12 @@ from __future__ import annotations
 from textwrap import dedent
 
 import cobra
+import numpy as np
 import pandas as pd
 import pytest
 
 from raven_toolbox.localization import (
+    COMPARTMENTS_COMPARTMENT_MAP,
     DEFAULT_COMPARTMENT_MAP,
     LocalizationProposal,
     LocalizationResult,
@@ -197,6 +199,30 @@ def test_load_compartments_tsv(tmp_path):
     assert s2.df.loc["YGL001C", "m"] == pytest.approx(1.0)
 
 
+def test_load_compartments_text_mining_reads_the_confidence(tmp_path):
+    """The text-mining channel has a web address in the last column."""
+    p = tmp_path / "textmining.tsv"
+    p.write_text(
+        "YGL001C\tERG26\tGO:0005739\tMitochondrion\t6.1\t3.0\thttps://example.org/a\n"
+        "YGL001C\tERG26\tGO:0005829\tCytosol\t4.2\t1.5\thttps://example.org/b\n"
+    )
+    s = load_compartments(p, compartment_map=DEFAULT_COMPARTMENT_MAP)
+    assert s.df.loc["YGL001C", "m"] == pytest.approx(1.0)
+    assert s.df.loc["YGL001C", "c"] == pytest.approx(0.5)
+
+
+def test_compartments_map_has_no_cytoplasm(tmp_path):
+    p = tmp_path / "knowledge.tsv"
+    p.write_text(
+        "g1\tn1\tGO:0005737\tCytoplasm\t5.0\n"
+        "g1\tn1\tGO:0005739\tMitochondrion\t5.0\n"
+        "g2\tn2\tGO:0005829\tCytosol\t5.0\n"
+    )
+    s = load_compartments(p, compartment_map=COMPARTMENTS_COMPARTMENT_MAP)
+    assert s.df.loc["g1"].to_dict() == {"c": 0.0, "m": 1.0}
+    assert s.df.loc["g2"].to_dict() == {"c": 1.0, "m": 0.0}
+
+
 def test_load_uniprot(tmp_path):
     # UniProtKB TSV export (accession / primary / ordered-locus / Subcellular location [CC])
     p = tmp_path / "uniprot.tsv"
@@ -216,6 +242,16 @@ def test_load_uniprot(tmp_path):
     assert s.df.loc["YAL001C", "m"] == 0.0
     # a protein with no annotation is absent (treated as "no signal" downstream)
     assert "YBR002C" not in s.genes
+
+
+def test_load_uniprot_reads_every_name_of_an_entry(tmp_path):
+    """The entries of E. coli list the names of two strains, such as b0720 JW0710."""
+    p = tmp_path / "uniprot.tsv"
+    p.write_text("Gene Names (ordered locus)\tSubcellular location [CC]\n"
+                 "b0720 JW0710\tSUBCELLULAR LOCATION: Cytoplasm\n")
+    s = load_uniprot(p, compartment_map={"Cytoplasm": "c"})
+    assert sorted(s.genes) == ["JW0710", "b0720"]
+    assert (s.df["c"] == 1).all()
 
 
 def test_load_uniprot_autodetects_location_column(tmp_path):
@@ -607,3 +643,139 @@ def test_write_fasta_empty_sequence_has_no_body_line(tmp_path):
     p = tmp_path / "x.fasta"
     write_fasta({"P3": "MKV", "P4": ""}, p)
     assert p.read_text() == ">P3\nMKV\n>P4\n"
+
+
+def test_load_deeploc_numeric_and_repeated_gene_ids(tmp_path):
+    """A numeric gene id matches the gene ids of a model, and the first of two rows is used."""
+    path = tmp_path / "deeploc.csv"
+    path.write_text("Protein_ID,Localizations,Cytoplasm,Mitochondrion\n1234,x,0.2,0.8\n1234,x,0.9,0.1\n")
+    with pytest.warns(UserWarning, match="duplicate genes"):
+        scores = load_deeploc(path, compartment_map=DEFAULT_COMPARTMENT_MAP)
+    assert scores.genes == ["1234"]
+    assert scores.df.loc["1234", "m"] == 1.0
+
+
+def test_load_mulocdeep_numeric_gene_ids(tmp_path):
+    path = tmp_path / "mu.tsv"
+    path.write_text("name\tCytoplasm\tMitochondrion\n1234\t0.2\t0.8\n")
+    assert load_mulocdeep(path).genes == ["1234"]
+
+
+def test_with_compartments_joins_labels_and_keeps_the_raw_confidence():
+    scores = LocalizationScores(
+        pd.DataFrame({"Cytoplasm": [0.4], "Nucleus": [0.1], "Cytosol": [1.0]}, index=["g1"]),
+        raw_confidence=pd.Series([0.7], index=["g1"]))
+    renamed = scores.with_compartments({"Cytoplasm": "c", "Cytosol": "c", "Nucleus": "n"})
+    assert renamed.df.loc["g1"].to_dict() == {"c": 1.0, "n": 0.1}
+    assert renamed.raw_confidence.to_dict() == {"g1": 0.7}
+
+
+def _scores(**rows):
+    return LocalizationScores(pd.DataFrame.from_dict(rows, orient="index", columns=["c", "m"]))
+
+
+def _placed(model, scores, reactions, **options):
+    proposal = predict_localization(model, scores, reactions, apply=False, **options)
+    moved = dict(zip(proposal.moved["rxn_id"], proposal.moved["to_compartment"], strict=True))
+    transports = set(zip(proposal.added_transports["met_id"],
+                         proposal.added_transports["compartment"], strict=True))
+    return moved, transports
+
+
+def _linear(*steps, exchanges=()):
+    """Reactions ``(id, substrate, product)`` with the gene ``g_<id>`` and an exchange per id."""
+    model = cobra.Model("linear")
+    mets = {m: cobra.Metabolite(m, name=m[:-2], compartment=m[-1])
+            for m in dict.fromkeys([m for _r, *ms in steps for m in ms] + list(exchanges))}
+    model.add_metabolites(list(mets.values()))
+    for rid, a, b in steps:
+        rxn = cobra.Reaction(rid, lower_bound=0, upper_bound=1000)
+        model.add_reactions([rxn])
+        rxn.add_metabolites({mets[a]: -1, mets[b]: 1})
+        rxn.gene_reaction_rule = f"g_{rid}"
+    for m in exchanges:
+        rxn = cobra.Reaction(f"EX_{m}", lower_bound=-10, upper_bound=1000)
+        rxn.add_metabolites({mets[m]: -1})
+        model.add_reactions([rxn])
+    return model
+
+
+@pytest.mark.parametrize("solver", ["glpk", "scipy"])
+def test_predict_solves_on_every_solver_interface(solver):
+    model = _linear(("r1", "A_c", "B_c"))
+    model.solver = solver
+    assert _placed(model, _scores(g_r1=[0.2, 0.9]), ["r1"], time_limit=0.5) == ({"r1": "m"}, set())
+
+
+def test_predict_moves_a_pathway_with_transports_at_its_ends_only():
+    """The intermediate of two reactions in m stays in m and needs no transport."""
+    model = _linear(("r1", "A_c", "B_c"), ("r2", "B_c", "C_c"), exchanges=("A_c", "C_c"))
+    moved, transports = _placed(model, _scores(g_r1=[0.1, 1.0], g_r2=[0.1, 1.0]), ["r1", "r2"])
+    assert moved == {"r1": "m", "r2": "m"}
+    assert transports == {("A_c", "m"), ("C_c", "m")}
+
+
+def test_predict_keeps_reactions_that_are_where_the_evidence_places_them():
+    model = _linear(("r1", "A_m", "B_m"), ("r2", "B_m", "C_m"))
+    assert _placed(model, _scores(g_r1=[0.2, 0.8], g_r2=[0.2, 0.8]), ["r1", "r2"]) == ({}, set())
+
+
+def test_predict_connects_a_pathway_that_it_splits():
+    """r2 leaves m: its substrate is made in m, so the result needs a transport of B."""
+    model = _linear(("r1", "A_m", "B_m"), ("r2", "B_m", "C_m"))
+    scores = _scores(g_r1=[0.0, 1.0], g_r2=[1.0, 0.0])
+    result = predict_localization(model, scores, ["r1", "r2"])
+    assert [r.reaction for r in result.added_transports] == ["B_c <=> B_m"]
+    assert result.model.reactions.r2.reaction == "B_c --> C_c"
+    assert result.proposal.objective == pytest.approx(1.5)
+
+
+def test_predict_adds_no_transport_next_to_one_of_the_model():
+    model = _linear(("r1", "A_c", "B_c"), ("r2", "A_m", "D_m"), ("T", "A_c", "A_m"),
+                    exchanges=("A_c", "B_c"))
+    assert _placed(model, _scores(g_r1=[0.0, 1.0]), ["r1"]) == ({"r1": "m"}, {("B_c", "m")})
+
+
+def test_predict_moves_many_reactions_of_one_gene_for_a_small_score_difference():
+    """Preferring the current compartment decides ties only, whatever the number of reactions."""
+    model = _linear(*[(f"r{i}", f"A{i}_c", f"B{i}_c") for i in range(30)])
+    for i in range(30):
+        model.reactions.get_by_id(f"r{i}").gene_reaction_rule = "g"
+    ids = [f"r{i}" for i in range(30)]
+    moved, _ = _placed(model, _scores(g=[0.30, 0.32]), ids, transport_cost=0)
+    assert moved == dict.fromkeys(ids, "m")
+
+
+def test_predict_keeps_every_reaction_of_many_at_equal_scores():
+    model = _linear(*[(f"r{i}", f"A{i}_c", f"B{i}_c") for i in range(300)])
+    scores = _scores(**{f"g_r{i}": [0.5, 0.5] for i in range(300)})
+    ids = [f"r{i}" for i in range(300)]
+    assert _placed(model, scores, ids, transport_cost=0) == ({}, set())
+
+
+def test_predict_keeps_a_reaction_without_evidence_for_another_compartment():
+    model = _linear(("r1", "A_m", "B_m"), ("r2", "D_m", "E_m"))
+    model.reactions.r1.gene_reaction_rule = ""
+    assert _placed(model, _scores(g_r2=[0.5, 0.5]), ["r1", "r2"]) == ({}, set())
+
+
+@pytest.mark.parametrize("cost", [0.1, np.int64(0), {"A": 0.1}, {"A_c": 0.1, "B": 0.1}])
+def test_predict_accepts_numpy_and_mapped_transport_costs(cost):
+    model = _linear(("r1", "A_c", "B_c"), exchanges=("A_c", "B_c"))
+    assert _placed(model, _scores(g_r1=[0.0, 1.0]), ["r1"], transport_cost=cost)[0] == {"r1": "m"}
+
+
+def test_predict_adds_a_favoured_transport_only_to_a_compartment_with_the_metabolite():
+    model = _linear(("r1", "A_c", "B_c"), exchanges=("A_c", "B_c"))
+    assert _placed(model, _scores(g_r1=[1.0, 0.0]), ["r1"], transport_cost=-0.1) == ({}, set())
+
+
+def test_predict_matches_metabolites_by_the_given_key():
+    """The ids of yeast-GEM differ per compartment for one metabolite."""
+    model = _linear(("r1", "1_c", "2_c"), ("r2", "3_m", "4_m"), exchanges=("1_c", "2_c"))
+    model.metabolites.get_by_id("1_c").name = model.metabolites.get_by_id("3_m").name = "ATP"
+    result = predict_localization(model, _scores(g_r1=[0.0, 1.0]), ["r1"], transport_cost=0.1,
+                                  base_metabolite=lambda m: m.name)
+    assert result.model.reactions.r1.reaction == "3_m --> 2_m"
+    # ATP is in both compartments without a transport before the placement.
+    assert [r.reaction for r in result.added_transports] == ["2_c <=> 2_m"]

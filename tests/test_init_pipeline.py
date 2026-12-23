@@ -3,7 +3,10 @@
 Oracles: RAVEN tinitTests T0001/T0002 on testModel with the default '1+1' schedule.
 """
 
+from types import SimpleNamespace
+
 import cobra
+import pytest
 from tinit_oracles import (
     TEST_MODEL_FTINIT_NO_TASKS,
     TEST_MODEL_FTINIT_SPONT_R7_R10,
@@ -23,8 +26,9 @@ from raven_toolbox.init import (
     prep_init_model,
     score_reactions_from_genes,
 )
+from raven_toolbox.init.ftinit import _metabolomics_producers
 from raven_toolbox.init.score import gene_scores_from_expression
-from raven_toolbox.tasks import Task
+from raven_toolbox.tasks import Task, check_tasks
 
 
 def _scores(model):
@@ -490,17 +494,32 @@ def _dead_end_task_model():
     return m
 
 
-def test_ftinit_output_has_no_metabolite_without_a_reaction():
-    # The task keeps U in the reference model although its only reaction is removed by the
-    # first simplification; RAVEN's final removeReactions(..., true, true) drops it again.
+def test_ftinit_output_keeps_the_metabolites_of_the_tasks():
+    # The first simplification removes the only reaction of U. check_tasks needs U in the output.
     task = Task(id="MAKE_U", inputs=[("A[e]", 0.0, 1000.0)], outputs=[("U[c]", 0.0, 1000.0)])
     prep = prep_init_model(_dead_end_task_model(), [task], ext_comp="e", scale=False)
     assert "U[c]" in [f"{m.name}[{m.compartment}]" for m in prep.ref_model.metabolites]
     out = ftinit(prep, rxn_scores={"R1": 1.0, "R2": 1.0})
     assert [t.id for t in prep.tasks] == ["MAKE_U"]
     assert {r.id for r in out.reactions} == {"EXA", "R1", "R2", "EXC"}
-    assert [m.id for m in out.metabolites] == ["A_e", "B_c", "C_c"]
-    assert all(m.reactions for m in out.metabolites)
+    assert [m.id for m in out.metabolites] == ["A_e", "B_c", "C_c", "U_c"]
+    (result,) = check_tasks(out, [task])
+    assert result.error is None
+
+
+@pytest.mark.parametrize("bounds, expected", [
+    ((0, 10), {"R"}), ((-10, 10), {"R"}), ((-10, 0), set()), ((0, 0), set())])
+def test_metabolomics_producers_follow_the_bounds(bounds, expected):
+    """R makes B from A; when it can only run backwards it does not produce B."""
+    m = cobra.Model("m")
+    r = cobra.Reaction("R", lower_bound=bounds[0], upper_bound=bounds[1])
+    r.add_metabolites({cobra.Metabolite("A_c", name="A", compartment="c"): -1,
+                       cobra.Metabolite("B_c", name="B", compartment="c"): 1})
+    m.add_reactions([r])
+    prep = SimpleNamespace(ref_model=m, min_model=m, group_of={}, orig_rxn_ids=[], group_ids=[])
+    assert _metabolomics_producers(prep, ["B"]) == {"B": expected}
+    backward = {"R"} if bounds[0] < 0 else set()
+    assert _metabolomics_producers(prep, ["A"]) == {"A": backward}
 
 
 def test_ftinit_output_has_no_gene_without_a_reaction_also_without_simplification():
@@ -514,3 +533,50 @@ def test_ftinit_output_has_no_gene_without_a_reaction_also_without_simplificatio
     assert "GX" in prep.ref_model.genes
     out = ftinit(prep, rxn_scores={"R1": 1.0, "R2": 1.0})
     assert "GX" not in out.genes
+
+
+def _model_from(equations):
+    from raven_toolbox.manipulation import add_reactions_from_equations
+
+    model = cobra.Model("m")
+    model.compartments = {"e": "extracellular"}
+    add_reactions_from_equations(
+        model, [{"id": rid, "equation": eq, "bounds": bounds} for rid, eq, bounds in equations],
+        allow_new_mets=True, allow_new_genes=True, compartment="e")
+    for met in model.metabolites:
+        met.name = met.id
+    return model
+
+
+@pytest.mark.parametrize("score, kept", [(-5.0, False), (5.0, True)])
+def test_the_scores_decide_on_an_isolated_loop(score, kept):
+    """A loop merges to an empty reaction, so it is not in the model of the MILP."""
+    model = _model_from([
+        ("EX_a", "a <=> ", (-1000, 1000)), ("R", "a --> b", (0, 1000)), ("EX_b", "b --> ", (0, 1000)),
+        ("L1", "p --> q", (0, 1000)), ("L2", "q --> p", (0, 1000)),
+    ])
+    prep = prep_init_model(model)
+    assert prep.group_of["L1"] == prep.group_of["L2"] != 0
+    assert not {"L1", "L2"} & {r.id for r in prep.min_model.reactions}
+    out = ftinit(prep, rxn_scores={"R": 1.0, "L1": 2.0, "L2": score}, fill_gaps=False)
+    assert {r.id for r in out.reactions} == {"EX_a", "R", "EX_b"} | ({"L1", "L2"} if kept else set())
+    assert {"p", "q"} <= {m.id for m in out.metabolites} or not kept
+
+
+@pytest.mark.parametrize("score, kept", [(-5.0, False), (5.0, True)])
+@pytest.mark.parametrize("simplify", [True, False])
+def test_the_scores_decide_on_a_reaction_of_a_nutrient_outside_the_medium(score, kept, simplify):
+    """The exchanges are open while the reactions are selected; the bounds of the template return."""
+    model = _model_from([
+        ("EX_a", "a <=> ", (-10, 1000)), ("R1", "a --> b", (0, 1000)), ("R2", "a --> b", (0, 500)),
+        ("EX_n", "n <=> ", (0, 1000)), ("RN", "n --> b", (0, 1000)), ("EX_c", "c <=> ", (0, 0)),
+        ("EX_b", "b --> ", (0, 1000)),
+    ])
+    template = _bounds_and_stoichiometry(model)
+    prep = prep_init_model(model, simplify=simplify)
+    assert _bounds_and_stoichiometry(prep.ref_model) == {
+        rid: state for rid, state in template.items() if rid in prep.ref_model.reactions}
+    out = ftinit(prep, rxn_scores={"R1": 1.0, "R2": 1.0, "RN": score}, fill_gaps=False)
+    assert ("RN" in out.reactions) is kept
+    assert out.reactions.EX_n.bounds == (0, 1000)
+    assert out.reactions.EX_a.bounds == (-10, 1000)

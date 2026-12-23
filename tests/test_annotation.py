@@ -9,8 +9,8 @@ import pandas as pd
 from raven_toolbox.annotation import (
     DEFAULT_BIOMASS_MET_NAMES,
     add_sbo_terms,
-    load_delta_g_csv,
-    save_delta_g_csv,
+    load_delta_g,
+    save_delta_g,
 )
 from raven_toolbox.annotation.sbo import _default_transport_detector
 
@@ -49,6 +49,32 @@ def _toy_model() -> cobra.Model:
 
 
 # --- add_sbo_terms -----------------------------------------------------
+
+def _toy_model_with_genes() -> cobra.Model:
+    m = _toy_model()
+    m.reactions.get_by_id("metab1").gene_reaction_rule = "g1 or g2"
+    return m
+
+
+def test_genes_get_gene_sbo():
+    m = _toy_model_with_genes()
+    add_sbo_terms(m)
+    assert [g.annotation["sbo"] for g in m.genes] == ["SBO:0000243", "SBO:0000243"]
+
+
+def test_existing_gene_sbo_is_kept():
+    m = _toy_model_with_genes()
+    m.genes.get_by_id("g1").annotation["sbo"] = "SBO:0000000"
+    add_sbo_terms(m)
+    assert m.genes.get_by_id("g1").annotation["sbo"] == "SBO:0000000"
+    assert m.genes.get_by_id("g2").annotation["sbo"] == "SBO:0000243"
+
+
+def test_genes_can_be_left_alone():
+    m = _toy_model_with_genes()
+    add_sbo_terms(m, assign_genes=False)
+    assert all("sbo" not in g.annotation for g in m.genes)
+
 
 def test_default_biomass_names_set_is_reasonable():
     assert {"biomass", "DNA", "RNA", "protein", "lipid"} <= DEFAULT_BIOMASS_MET_NAMES
@@ -90,33 +116,6 @@ def test_biomass_pseudoreaction_gets_pseudo_sbo_by_default():
     assert m.reactions.get_by_id("biomass_rxn").annotation["sbo"] == "SBO:0000629"
 
 
-def test_legacy_bug_flag_scopes_pseudo_to_last_reaction():
-    """The yeast-GEM compat flag must restrict the pseudo override to
-    the last reaction; if biomass_rxn is last, it still wins."""
-    m = _toy_model()
-    add_sbo_terms(m, only_last_reaction_for_pseudo=True)
-    # biomass_rxn was added last → still gets the pseudo SBO.
-    assert m.reactions.get_by_id("biomass_rxn").annotation["sbo"] == "SBO:0000629"
-
-
-def test_legacy_bug_flag_skips_pseudo_when_not_last():
-    """Reorder: a non-pseudo reaction last; the bug flag should leave
-    the pseudoreaction with whatever non-pseudo SBO it already had."""
-    m = _toy_model()
-    # Swap last two reactions so the pseudo is NOT last.
-    rxns = list(m.reactions)
-    new_order = rxns[:-2] + rxns[-1:] + rxns[-2:-1]
-    m.reactions._generate_index()  # noqa: SLF001 (rebuild before reorder)
-    # Easier: copy bounds, set order via remove+re-add
-    m.remove_reactions([rxns[-2], rxns[-1]])
-    m.add_reactions(new_order[-2:])
-    add_sbo_terms(m, only_last_reaction_for_pseudo=True)
-    bio = m.reactions.get_by_id("biomass_rxn")
-    # The biomass reaction has a single bounded reactant set (atp_c -1,
-    # biomass +1) → 2 mets → falls to default SBO:0000176.
-    assert bio.annotation["sbo"] == "SBO:0000176"
-
-
 def test_fill_semantic_preserves_existing():
     m = _toy_model()
     rxn = m.reactions.get_by_id("metab1")
@@ -148,14 +147,14 @@ def test_save_then_load_round_trip(tmp_path):
     m.metabolites.get_by_id("glc_e").notes["deltaG"] = "0.5"
 
     csv = tmp_path / "met_dg.csv"
-    written = save_delta_g_csv(m.metabolites, csv)
+    written = save_delta_g(m.metabolites, csv)
     assert written == len(m.metabolites)
     df = pd.read_csv(csv)
-    assert list(df.columns) == ["Var1", "Var2"]
+    assert list(df.columns) == ["id", "deltaG"]
 
     # Reload on a fresh model
     fresh = _toy_model()
-    stamped = load_delta_g_csv(fresh.metabolites, csv)
+    stamped = load_delta_g(fresh.metabolites, csv)
     assert stamped == 2
     assert fresh.metabolites.get_by_id("atp_c").notes["deltaG"] == "-12.34"
     assert fresh.metabolites.get_by_id("glc_e").notes["deltaG"] == "0.5"
@@ -164,10 +163,10 @@ def test_save_then_load_round_trip(tmp_path):
 def test_save_writes_nan_for_missing_notes(tmp_path):
     m = _toy_model()  # no notes set
     csv = tmp_path / "met_dg.csv"
-    save_delta_g_csv(m.metabolites, csv)
+    save_delta_g(m.metabolites, csv)
     df = pd.read_csv(csv)
     assert len(df) == len(m.metabolites)
-    assert df["Var2"].apply(lambda v: math.isnan(v)).all()
+    assert df["deltaG"].apply(lambda v: math.isnan(v)).all()
 
 
 def test_load_skips_nan_rows(tmp_path):
@@ -180,31 +179,40 @@ def test_load_skips_nan_rows(tmp_path):
         {"Var1": ["atp_c", "glc_e"], "Var2": [math.nan, 1.0]}
     ).to_csv(csv, index=False)
 
-    load_delta_g_csv(m.metabolites, csv)
+    load_delta_g(m.metabolites, csv)
     assert m.metabolites.get_by_id("atp_c").notes["deltaG"] == "preserved"
     assert m.metabolites.get_by_id("glc_e").notes["deltaG"] == "1.0"
 
 
 def test_load_stores_the_missing_sentinel_literally(tmp_path):
     """The ΔG side-car tables write 10000000 for "no valid ΔG", and yeast-GEM's side-car carries it on
-    777 of its 4102 reaction rows. load_delta_g_csv does not interpret CSV values, so this is recorded
-    like any other matched value -- matching RAVEN's loadDeltaGCSV, which has no sentinel concept at
+    777 of its 4102 reaction rows. load_delta_g does not interpret CSV values, so this is recorded
+    like any other matched value -- matching RAVEN's loadDeltaG, which has no sentinel concept at
     all. Callers who need to treat it as absent filter it themselves after loading."""
     m = _toy_model()
     csv = tmp_path / "met_dg.csv"
     pd.DataFrame({"Var1": ["atp_c", "glc_e"], "Var2": [10000000.0, 1.0]}).to_csv(csv, index=False)
 
-    stamped = load_delta_g_csv(m.metabolites, csv)
+    stamped = load_delta_g(m.metabolites, csv)
     assert stamped == 2
     assert m.metabolites.get_by_id("atp_c").notes["deltaG"] == "10000000.0"
     assert m.metabolites.get_by_id("glc_e").notes["deltaG"] == "1.0"
+
+
+def test_load_reads_ids_that_look_like_numbers_or_missing_values(tmp_path):
+    m = cobra.Model("ids")
+    m.add_metabolites([cobra.Metabolite(i) for i in ("0012", "3", "NA")])
+    path = tmp_path / "met.tsv"
+    path.write_text("mets\tdeltaG\n0012\t-1.5\n3\t2\nNA\t4\n")
+    assert load_delta_g(m.metabolites, path) == 3
+    assert [x.notes["deltaG"] for x in m.metabolites] == ["-1.5", "2.0", "4.0"]
 
 
 def test_custom_columns_and_note_key(tmp_path):
     m = _toy_model()
     m.metabolites.get_by_id("atp_c").notes["dG_kJ"] = "-30.5"
     csv = tmp_path / "out.csv"
-    save_delta_g_csv(
+    save_delta_g(
         m.metabolites, csv,
         id_column="id", value_column="dG", note_key="dG_kJ",
     )
@@ -212,8 +220,54 @@ def test_custom_columns_and_note_key(tmp_path):
     assert list(df.columns) == ["id", "dG"]
 
     fresh = _toy_model()
-    load_delta_g_csv(
+    load_delta_g(
         fresh.metabolites, csv,
         id_column="id", value_column="dG", note_key="dG_kJ",
     )
     assert fresh.metabolites.get_by_id("atp_c").notes["dG_kJ"] == "-30.5"
+
+
+def test_tab_delimited_is_the_default_and_round_trips(tmp_path):
+    m = _toy_model()
+    m.metabolites.get_by_id("atp_c").notes["deltaG"] = "-12.34"
+    m.metabolites.get_by_id("glc_e").notes["deltaG"] = "10000000"
+    tsv = tmp_path / "met_dg.tsv"
+    save_delta_g(m.metabolites, tsv)
+    lines = tsv.read_text().splitlines()
+    assert lines[0] == "id\tdeltaG"
+    assert lines[1].startswith("atp_c\t-12.34")
+
+    fresh = _toy_model()
+    assert load_delta_g(fresh.metabolites, tsv) == 2
+    assert fresh.metabolites.get_by_id("atp_c").notes["deltaG"] == "-12.34"
+    # Integer-looking values are recorded as floats whatever the other rows hold
+    assert fresh.metabolites.get_by_id("glc_e").notes["deltaG"] == "10000000.0"
+
+
+def test_load_reads_the_first_two_columns_whatever_their_labels(tmp_path):
+    m = _toy_model()
+    tsv = tmp_path / "met_dg.tsv"
+    tsv.write_text("Var1\tVar2\natp_c\t-1.5\n")
+    assert load_delta_g(m.metabolites, tsv) == 1
+    assert m.metabolites.get_by_id("atp_c").notes["deltaG"] == "-1.5"
+
+
+def test_explicit_sep_overrides_the_extension(tmp_path):
+    m = _toy_model()
+    m.metabolites.get_by_id("atp_c").notes["deltaG"] = "2.5"
+    path = tmp_path / "met_dg.txt"
+    save_delta_g(m.metabolites, path, sep=";")
+    assert path.read_text().splitlines()[0] == "id;deltaG"
+    fresh = _toy_model()
+    assert load_delta_g(fresh.metabolites, path, sep=";") == 1
+
+
+def test_transport_reactions_need_one_metabolite_in_two_compartments_not_two_without_names():
+    m = cobra.Model("m")
+    for rxn_id, mets in (("R1", {"a_c": -1, "b_m": 1}), ("R2", {"d_c": -1, "d_m": 1})):
+        r = cobra.Reaction(rxn_id)
+        m.add_reactions([r])
+        r.add_metabolites({cobra.Metabolite(i, compartment=i[-1]): c for i, c in mets.items()})
+    add_sbo_terms(m)
+    assert m.reactions.R1.annotation["sbo"] == "SBO:0000176"
+    assert m.reactions.R2.annotation["sbo"] == "SBO:0000655"

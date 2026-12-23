@@ -1,4 +1,4 @@
-"""Tests for compare_fluxes (analysis/compare_fluxes.py, compareFluxes port)."""
+"""Tests for compare_fluxes (analysis/flux_comparison.py, compareFluxes port)."""
 import cobra
 import numpy as np
 import pandas as pd
@@ -153,3 +153,12 @@ def test_accepts_a_plain_mapping(model):
         {"r1": 3.0, "r2": 0.0, "r3": 0.0},
     )
     assert list(result.changed["reaction"]) == ["r1"]
+
+
+def test_metabolite_list_accepts_one_name(model):
+    name = model.metabolites[0].name
+    before, after = (pd.Series(flux, index=[r.id for r in model.reactions]) for flux in (1.0, 2.0))
+    one = compare_fluxes(model, before, after, metabolite_list=name)
+    assert one.missing_metabolites == []
+    pd.testing.assert_frame_equal(
+        one.changed, compare_fluxes(model, before, after, metabolite_list=[name]).changed)

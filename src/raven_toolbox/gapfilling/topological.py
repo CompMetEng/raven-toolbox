@@ -22,6 +22,9 @@ from dataclasses import dataclass, field
 
 import cobra
 
+from raven_toolbox.gapfilling.templates import as_models
+from raven_toolbox.utils.parse import as_ids
+
 
 @dataclass
 class TopologicalAnalysisResult:
@@ -48,16 +51,12 @@ class TopologicalAnalysisResult:
     pruning_fraction: float = 0.0
 
 
-def _as_models(templates: cobra.Model | Iterable[cobra.Model]) -> list[cobra.Model]:
-    return [templates] if isinstance(templates, cobra.Model) else list(templates)
-
-
 def _compute_scope(model: cobra.Model, seed_ids: set[str]) -> set[str]:
     """Fixed-point BFS: find all metabolites reachable from ``seed_ids``.
 
-    Each reaction counts its unreachable substrates. A reaction fires forward when
-    all its substrates are reachable; a reversible reaction (lb < 0) also fires in
-    reverse when all its products are reachable.
+    Each reaction counts its unreachable substrates. A reaction with ub > 0 fires forward when
+    all its substrates are reachable; a reaction with lb < 0 fires in reverse when all its
+    products are reachable.
 
     Complexity: O(|metabolites| + |reactions|).
     """
@@ -69,6 +68,7 @@ def _compute_scope(model: cobra.Model, seed_ids: set[str]) -> set[str]:
     sub_count_fwd: dict[str, int] = {}  # remaining unreachable substrates (forward)
     sub_count_rev: dict[str, int] = {}  # remaining unreachable products   (reverse)
     rxn_is_rev: dict[str, bool] = {}
+    rxn_is_fwd: dict[str, bool] = {}
 
     for rxn in model.reactions:
         subs = [m.id for m, c in rxn.metabolites.items() if c < 0]
@@ -76,6 +76,7 @@ def _compute_scope(model: cobra.Model, seed_ids: set[str]) -> set[str]:
         sub_count_fwd[rxn.id] = len(subs)
         sub_count_rev[rxn.id] = len(prods)
         rxn_is_rev[rxn.id] = rxn.lower_bound < 0
+        rxn_is_fwd[rxn.id] = rxn.upper_bound > 0
         for mid in subs:
             met_to_fwd_sub_rxns[mid].append(rxn.id)
             rxn_to_substrates[rxn.id].append(mid)
@@ -90,7 +91,7 @@ def _compute_scope(model: cobra.Model, seed_ids: set[str]) -> set[str]:
 
     # Reactions with zero substrates fire immediately in forward direction
     for rxn_id, cnt in sub_count_fwd.items():
-        if cnt == 0 and rxn_id not in fired_fwd:
+        if cnt == 0 and rxn_is_fwd[rxn_id]:
             fired_fwd.add(rxn_id)
             for p in rxn_to_products[rxn_id]:
                 if p not in reachable:
@@ -102,6 +103,8 @@ def _compute_scope(model: cobra.Model, seed_ids: set[str]) -> set[str]:
 
         # Forward: mid is a substrate of some reactions
         for rxn_id in met_to_fwd_sub_rxns.get(mid, []):
+            if not rxn_is_fwd[rxn_id]:
+                continue
             sub_count_fwd[rxn_id] -= 1
             if sub_count_fwd[rxn_id] == 0 and rxn_id not in fired_fwd:
                 fired_fwd.add(rxn_id)
@@ -171,7 +174,7 @@ def analyse_topology(
     ValueError
         If ``targets`` is not given and the model has no objective reaction.
     """
-    templates = _as_models(templates)
+    templates = as_models(templates)
 
     # ---- Seeds ----
     if seeds is None:
@@ -189,7 +192,7 @@ def analyse_topology(
                 stacklevel=2,
             )
     else:
-        seed_ids = set(seeds)
+        seed_ids = as_ids(seeds)
 
     # ---- Targets ----
     all_model_met_ids = {m.id for m in model.metabolites}
@@ -202,7 +205,7 @@ def analyse_topology(
             )
         target_ids = {m.id for m, c in objective[0].metabolites.items() if c != 0}
     else:
-        target_ids = set(targets) & all_model_met_ids
+        target_ids = as_ids(targets) & all_model_met_ids
 
     # ---- BFS scope computation ----
     reachable = _compute_scope(model, seed_ids)
@@ -230,8 +233,8 @@ def analyse_topology(
     producer_index: dict[str, list[str]] = defaultdict(list)
     for rxn_id, rxn in all_template_rxns.items():
         for m, c in rxn.metabolites.items():
-            # Forward production (c > 0) or reverse production (c < 0, reversible)
-            if c > 0 or (c < 0 and rxn.lower_bound < 0):
+            # Produced in the forward or in the reverse direction, as the bounds allow
+            if (c > 0 and rxn.upper_bound > 0) or (c < 0 and rxn.lower_bound < 0):
                 producer_index[m.id].append(rxn_id)
 
     candidate_rxns: dict[str, list[str]] = {}

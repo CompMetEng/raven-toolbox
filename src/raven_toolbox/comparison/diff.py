@@ -164,7 +164,7 @@ def _diff_reactions(
                 if abs(sa[mid] - sb[mid]) > tol:
                     _push(
                         diffs, counters, "stoich", cap,
-                        f"{rxn_id}: coef[{mid}] A={sa[mid]:.6g} B={sb[mid]:.6g}",
+                        f"{rxn_id}: coef[{mid}] A={sa[mid]:.15g} B={sb[mid]:.15g}",
                     )
 
         if ra.lower_bound != rb.lower_bound or ra.upper_bound != rb.upper_bound:
@@ -248,10 +248,10 @@ def _diff_annotations(
 def _canonical_gpr(reaction: cobra.Reaction) -> str:
     """Canonical, order-insensitive form of a reaction's GPR, for logic-level comparison.
 
-    Expands the parsed GPR to disjunctive normal form, then sorts the genes within each
-    isozyme clause and sorts the clauses, so ``a and b`` equals ``b and a`` and ``a or b``
-    equals ``b or a``. Follows ``diffModels`` except that gene ids are lowercased and duplicate
-    clauses collapse.
+    Expands the parsed GPR to disjunctive normal form, leaves out the clauses that contain
+    another clause (``a or (a and b)`` equals ``a``), then sorts the genes within each isozyme
+    clause and sorts the clauses, so ``a and b`` equals ``b and a`` and ``a or b`` equals
+    ``b or a``. Follows ``diffModels`` except that gene ids are lowercased.
 
     A rule that cobra could not parse (``gpr.body`` is ``None`` while the rule string is
     non-empty) is compared as a whitespace-normalised, lowercased string, so a malformed
@@ -264,8 +264,11 @@ def _canonical_gpr(reaction: cobra.Reaction) -> str:
         except ValueError:
             clauses = None
         if clauses is not None:
-            canon = sorted({tuple(sorted({g.lower() for g in clause})) for clause in clauses})
-            return " | ".join(" & ".join(clause) for clause in canon)
+            minimal: list[set[str]] = []
+            for genes in sorted(({g.lower() for g in clause} for clause in clauses), key=len):
+                if not any(kept <= genes for kept in minimal):
+                    minimal.append(genes)
+            return " | ".join(" & ".join(clause) for clause in sorted(map(sorted, minimal)))
     return " ".join((reaction.gene_reaction_rule or "").lower().split())
 
 

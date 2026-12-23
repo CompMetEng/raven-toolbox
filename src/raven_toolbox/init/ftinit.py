@@ -32,17 +32,14 @@ essential reactions. ``allow_excretion`` relaxes ``S·v = 0`` to ``≥ 0``; ``re
 sets the score of positive reversible reactions to 0 (used in the staging schedule); such a
 reaction that produces a metabolomics-detected metabolite still gets an indicator.
 
-Needs a MILP solver (cobra's configured optlang solver). In the `INIT solver benchmark
-<https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/init-solver-benchmark.md>`_
-on raven-docs (Human-GEM, one cell line), Gurobi completed the full pipeline in 92 s; GLPK
-completed it in 2182 s with both main steps stopped at the time limit (Jaccard index 0.892
-against the Gurobi result); optlang's ``scipy`` interface failed because it handles
-continuous variables only. The constants ``force_on`` and ``force_on_ess`` (default 0.1) and
-``big_m`` (default 1000) are parameters whose values depend on the scale of the model; calibration
-tables are in the `INIT parameter calibration
-study
-<https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/init-param-calibration.md>`_
-on raven-docs. Each scored reaction's on/off (direction) constraints use its own big-M,
+Needs a MILP solver: Gurobi, HiGHS or GLPK (see ``backend`` of ``run_ftinit``). On Human-GEM
+(five cell lines), the models built with HiGHS and with GLPK differed from the Gurobi model by a
+median of 114 to 171 reactions; two builds with different seeds of Gurobi by 125. The
+`ftINIT reproducibility study
+<https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/ftinit-determinism.md>`_
+on raven-docs has the measurements. The constants ``force_on`` and ``force_on_ess`` (default 0.1)
+and ``big_m`` (default 1000) have the values of RAVEN and were not varied.
+Each scored reaction's on/off (direction) constraints use its own big-M,
 as RAVEN's ``ftINITInternalAlg`` does: its flux capacity ``max(min(ub, big_m),
 min(-lb, big_m), 0)`` (an infinite bound counts as ``big_m``), raised to ``force_on`` so
 that the "on" floor stays feasible. ``big_m`` is therefore the cap on that capacity. Free and
@@ -59,7 +56,7 @@ from __future__ import annotations
 import math
 import warnings
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import cobra
 from cobra.exceptions import OptimizationError
@@ -72,12 +69,19 @@ from raven_toolbox.init.merge import group_rxn_scores
 from raven_toolbox.init.model_scores import TranscrData, score_for_init
 from raven_toolbox.init.steps import get_init_steps
 from raven_toolbox.init.taskfill import fill_tasks
+from raven_toolbox.utils.milp import (
+    MilpResult,
+    MilpSettings,
+    backend_interface,
+    default_backend,
+    solve_milp,
+)
 
 _FORCE_ON = 0.1  # min flux for a reaction to count as "on" (RAVEN forceOnLim)
 _BIG_M = 1000.0  # cap on a scored reaction's per-reaction big-M (RAVEN's bigMCap)
-_EXTRACT_SEED = 1234  # RAVEN optimizeProb Seed (default for the ``seed`` parameter)
+_EXTRACT_SEED = 1234  # default of ``seed``; RAVEN's ftINIT uses 1 in the first run and 1234 after it
 _EXTRACT_THREADS = 1  # RAVEN forces single-threaded solving; see the ``threads`` parameter
-_EXTRACT_TOL = 1e-9   # RAVEN optimizeProb Feasibility/Optimality/IntFeas tolerances (Gurobi's floor)
+_EXTRACT_TOL = 1e-9   # Gurobi's minimum; RAVEN has 1e-8 for feasibility, 1e-9 for the other two
 _EXTRACT_PRESOLVE = 2  # RAVEN optimizeProb Presolve (aggressive)
 
 
@@ -102,6 +106,14 @@ def _reaction_big_m(lb: float, ub: float, cap: float, force_on: float) -> float:
 _TIE_BREAK_TIME_FRACTION = 0.5
 
 
+def _check_scores(rxn_scores: Mapping[str, float]) -> None:
+    """Raise ``ValueError`` for reaction scores that are NaN or infinite."""
+    bad = [rid for rid, score in rxn_scores.items() if not math.isfinite(score)]
+    if bad:
+        raise ValueError(f"The scores of {len(bad)} reaction(s) are not finite numbers "
+                         f"(for example {bad[0]}); leave a reaction without a score out")
+
+
 def _dbg(msg: str) -> None:
     """Print a diagnostic line to stderr when FTINIT_DEBUG is set (off by default)."""
     import os
@@ -122,6 +134,7 @@ class FtInitResult:
     on_reactions: set[str] = field(default_factory=set)  # scored reactions turned on (indicator)
     achieved_gap: float | None = None  # solver's final relative MIP gap (RAVEN's multi-run driver)
     status: str | None = None  # solver status of the accepted solve ('optimal', 'time_limit', ...)
+    gap_met: bool = False  # the run schedule of a step ended at a gap that it accepts
 
 
 def run_ftinit(
@@ -145,13 +158,14 @@ def run_ftinit(
     rank_keys: Mapping[str, str] | None = None,
     _pin_fluxes: bool = True,
     metabolomics: Mapping[str, Iterable[str]] | None = None,
-    prod_weight: float = 0.5,
+    prod_weight: float = 5.0,
     seed: int = _EXTRACT_SEED,
     threads: int = _EXTRACT_THREADS,
     feas_tol: float = _EXTRACT_TOL,
     opt_tol: float = _EXTRACT_TOL,
     int_feas_tol: float = _EXTRACT_TOL,
     presolve: int = _EXTRACT_PRESOLVE,
+    backend: str | None = None,
 ) -> FtInitResult:
     """Run the single-step ftINIT MILP and return the extracted model.
 
@@ -164,7 +178,8 @@ def run_ftinit(
         The model to extract from. It is not changed.
     rxn_scores : Mapping[str, float] or None
         Reaction id to score. A reaction without a score has score 0 and is left free in the
-        model, neither scored nor removable. The default None scores no reaction.
+        model, neither scored nor removable. The default None scores no reaction. A score that
+        is NaN or infinite raises ``ValueError``.
     essential_rxns : Iterable[str] or None
         Reaction ids forced to carry flux, by default none. The flux is at least
         ``force_on_ess``, clamped to the reaction's capacity in the forced direction, that is
@@ -172,7 +187,8 @@ def run_ftinit(
         ``essential_force``.
     essential_directions : Mapping[str, int] or None
         Maps an essential reaction id to ``+1`` (forward) or ``-1`` (reverse) for the forced
-        direction. An essential reaction without an entry is forced forward.
+        direction. An essential reaction without an entry is forced forward. A reaction whose
+        bounds allow no flux in the forced direction raises ``ValueError``.
     essential_force : Mapping[str, float] or None
         Maps an essential reaction id to the flux magnitude it is forced to carry, in place of
         ``force_on_ess``. The default None uses ``force_on_ess`` for every essential reaction.
@@ -197,19 +213,14 @@ def run_ftinit(
         ``bigMCap``). The module docstring describes how the big-M is derived.
     mip_gap : float or None
         Relative MIP gap. The default None leaves the solver default (Gurobi: MIPGap≈1e-4).
-        It is applied on Gurobi only, and a named series of :func:`raven_toolbox.init.ftinit`
+        It is applied by the gurobi and highs backends, and a named series of :func:`raven_toolbox.init.ftinit`
         ignores it (every step has its own run schedule), so it acts on a step without a
-        schedule. In a single step-0 solve of Human-GEM (one cell line; `INIT parameter
-        calibration study
-        <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/init-param-calibration.md>`_
-        on raven-docs) the solve took 24 to 25 s for every ``mip_gap`` from 0.0002 to 0.1, and
-        the Jaccard index of the reaction set against the one from ``mip_gap`` 0.0002 fell
-        below 0.97 from ``mip_gap`` 0.03.
+        schedule.
     mip_gap_abs : float or None
         Absolute gap that is made relative to the objective. The default None disables it.
         When set and ``prove_abs_gap`` is None, an estimate solve is added before the final
         solve (limited to ``max(1, min(time_limit // 10, 30))`` s when ``time_limit`` is set).
-        On Gurobi, if the estimate objective ``obj`` is non-zero (step-2 objectives are
+        If the estimate objective ``obj`` is non-zero (step-2 objectives are
         negative), the final solve uses the relative gap
         ``min(max(mip_gap or 0, mip_gap_abs / |obj|), 1)``, which is RAVEN's
         AbsMIPGap/|objVal|.
@@ -264,13 +275,12 @@ def run_ftinit(
         trade-off of RAVEN; the mass balance of the rest of the network makes the "on" flag
         meaningful). The default None adds no metabolomics terms.
     prod_weight : float
-        Reward per metabolite in the ``mon`` terms of ``metabolomics``. The default 0.5 is the
-        default of RAVEN's ``ftINITInternalAlg`` when the argument is empty. It is unused when
-        ``metabolomics`` is not given.
+        Reward per metabolite in the ``mon`` terms of ``metabolomics``. The default is 5.0, as in
+        :func:`ftinit`. It is unused when ``metabolomics`` is not given.
     seed : int
-        Gurobi's ``Seed`` parameter (default 1234, RAVEN's value). The MILP is degenerate, so
-        the seed selects which of many equal-score optima the solver returns. Varying it
-        measures the dependence of a result on the tie-break. It is applied on Gurobi only.
+        Seed of the solver (default 1234). The MILP is degenerate, so the seed selects which of
+        many equal-score optima the solver returns. Varying it measures the dependence of a
+        result on the tie-break. The gurobi and highs backends apply it.
     threads : int
         Gurobi's ``Threads`` (default 1, RAVEN's value). More threads can shorten the solve, and
         with more than one thread two runs of the same input can return different reaction
@@ -278,10 +288,10 @@ def run_ftinit(
         The number of threads does not select between equal optima in a controlled way, so it
         does not replace ``resolve_ties``. The `ftINIT reproducibility study
         <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/ftinit-determinism.md>`_
-        on raven-docs measures the spread between seeds. It is applied on Gurobi only.
+        on raven-docs measures the spread between seeds. The gurobi and highs backends apply it.
     feas_tol : float
-        Gurobi's ``FeasibilityTol``. The default is 1e-9 (RAVEN's value and Gurobi's minimum;
-        Gurobi's own default is 1e-6). See the note on tolerances below.
+        Gurobi's ``FeasibilityTol``. The default is 1e-9 (Gurobi's minimum; RAVEN uses
+        1e-8, and Gurobi's own default is 1e-6). See the note on tolerances below.
     opt_tol : float
         Gurobi's ``OptimalityTol``. The default is 1e-9 (Gurobi's own default is 1e-6).
     int_feas_tol : float
@@ -290,7 +300,15 @@ def run_ftinit(
         reaction's big-M times ``int_feas_tol``, so a larger ``int_feas_tol`` loosens the
         on/off gate in proportion to that big-M.
     presolve : int
-        Gurobi's ``Presolve`` (default 2, RAVEN's value).
+        Gurobi's ``Presolve`` (default 2, RAVEN's value). The other backends read it as on
+        (non-zero) or off.
+    backend : {"gurobi", "glpk", "highs"} or None
+        The solver that solves the MILP, see :func:`raven_toolbox.utils.milp.solve_milp`. The
+        default None is ``"gurobi"`` for a model on the gurobi interface and ``"highs"`` for every
+        other model. The MILP is built on the interface of the backend, so a model on any interface
+        can use each of them. The ``gurobi`` and ``highs`` backends apply
+        every setting above. The ``glpk`` backend applies ``time_limit`` and ``presolve``; a
+        setting that the backend does not apply has no effect.
 
     Notes
     -----
@@ -305,19 +323,20 @@ def run_ftinit(
     those of phase 2b.
     """
     scores = dict(rxn_scores or {})
+    _check_scores(scores)
     essential = set(essential_rxns or [])
     directions = dict(essential_directions or {})
     essential_force = dict(essential_force or {})
     ignore_met_names = set(ignore_mets)
-    prob = model.problem
+    solver_name = default_backend(model.problem.Model()) if backend is None else backend
+    prob = backend_interface(solver_name)  # the backend solves the MILP without copying it
     opt = prob.Model()
-    on_gurobi = _is_gurobi(prob)
-    if prob.__name__ == "optlang.glpk_interface":
+    if solver_name == "glpk":
         warnings.warn(
             "ftINIT is solving its MILP with GLPK, which rarely solves a genome-scale "
-            "ftINIT MILP within time_limit, and the seed, threads, tolerance, presolve and "
-            "MIP-gap settings are Gurobi parameters that GLPK ignores. Set "
-            "model.solver = 'gurobi' first.",
+            "ftINIT MILP within time_limit, and the seed, threads, tolerance and MIP-gap "
+            "settings are Gurobi and HiGHS parameters that GLPK ignores. Use "
+            "the default backend (HiGHS) or set model.solver = 'gurobi'.",
             stacklevel=2,
         )
     # With presolve "auto" (GLPK's default), optlang solves again from scratch after
@@ -352,8 +371,12 @@ def run_ftinit(
             # stricter native bound if the model already forces more flux. The forced
             # magnitude may be set per reaction (RAVEN's min(0.99·|prev flux|, 0.1), so
             # a reaction is never forced above what it carried before).
-            force = essential_force.get(rid, force_on_ess) if essential_force else force_on_ess
-            if directions.get(rid, 1) >= 0:
+            force = essential_force.get(rid, force_on_ess)
+            forward = directions.get(rid, 1) >= 0
+            if force > 0 and (ub if forward else -lb) <= 0:
+                raise ValueError(f"The bounds ({lb:g}, {ub:g}) of the essential reaction {rid} "
+                                 f"allow no {'forward' if forward else 'reverse'} flux")
+            if forward:
                 forced = min(force, ub)  # clamp to capacity so we never make lb > ub
                 v = prob.Variable(f"v_{rid}", lb=max(forced, lb, 0.0), ub=ub)
             else:  # reverse: flux ≤ -force
@@ -482,24 +505,21 @@ def run_ftinit(
     obj_expr = add([mul([Real(score), ind]) for ind, score in indicators.values()]
                    + met_bonus_terms)
     opt.objective = prob.Objective(obj_expr, direction="max")
-    if on_gurobi:
-        # Match RAVEN's optimizeProb defaults exactly, because the ftINIT MILP is highly
-        # degenerate and the chosen incumbent (hence which reactions are kept) depends on
-        # these:
-        #   * Threads=1 — RAVEN forces single-threaded solving; multi-threaded Gurobi
-        #     picks among equal optima non-deterministically and can even report the MILP
-        #     infeasible (RAVEN issue #607). This is the dominant reproducibility lever.
-        #   * Presolve=2, FeasibilityTol/OptimalityTol/IntFeasTol=1e-9 — RAVEN's
-        #     optimizeProb defaults (the ``presolve``/``feas_tol``/``opt_tol``/
-        #     ``int_feas_tol`` parameters); they steer which optimal vertex a degenerate
-        #     MILP lands on and how binaries round at the 0.5 on/off cut.
-        #   * Seed — fixed by default so tie-breaking is reproducible (see ``seed``).
-        opt.problem.Params.Threads = threads
-        opt.problem.Params.Presolve = presolve
-        opt.problem.Params.FeasibilityTol = feas_tol
-        opt.problem.Params.OptimalityTol = opt_tol
-        opt.problem.Params.IntFeasTol = int_feas_tol
-        opt.problem.Params.Seed = seed
+    # Match RAVEN's optimizeProb defaults exactly, because the ftINIT MILP is highly degenerate
+    # and the chosen incumbent (hence which reactions are kept) depends on these:
+    #   * Threads=1: RAVEN forces single-threaded solving; multi-threaded Gurobi picks among
+    #     equal optima non-deterministically and can even report the MILP infeasible (RAVEN
+    #     issue #607). This is the dominant reproducibility lever.
+    #   * Presolve=2, FeasibilityTol/OptimalityTol/IntFeasTol=1e-9: RAVEN's optimizeProb
+    #     defaults (the ``presolve``/``feas_tol``/``opt_tol``/``int_feas_tol`` parameters);
+    #     they steer which optimal vertex a degenerate MILP lands on and how binaries round
+    #     at the 0.5 on/off cut.
+    #   * Seed: fixed by default so tie-breaking is reproducible (see ``seed``).
+    # Every solve states these settings, because only Gurobi keeps them between solves.
+    base = MilpSettings(
+        threads=threads, seed=seed, presolve=presolve, feasibility_tol=feas_tol,
+        optimality_tol=opt_tol, int_feasibility_tol=int_feas_tol,
+    )
     if prove_abs_gap is not None:
         # One solve proven to this fixed absolute gap (MIPGap 0, MIPGapAbs prove_abs_gap),
         # replacing the relative-gap escalation below. In the four-seed sweep on Human-GEM
@@ -507,66 +527,62 @@ def run_ftinit(
         # ended optimal and reached the optimum, while the default escalation ended 4.0 to
         # 12.0 below it. In that sweep the flux phases of resolve_ties reached the time limit in
         # 3 of 4 seeds (phase2c-minflux) and 4 of 4 seeds (phase2d-direction).
-        if on_gurobi:
-            opt.problem.Params.MIPGap = 0.0
-            opt.problem.Params.MIPGapAbs = prove_abs_gap
-    elif mip_gap is not None and on_gurobi:
-        opt.problem.Params.MIPGap = mip_gap
+        base = replace(base, mip_gap=0.0, mip_gap_abs=prove_abs_gap)
+    elif mip_gap is not None:
+        base = replace(base, mip_gap=mip_gap)
 
+    def solve(**changes) -> MilpResult:
+        return solve_milp(opt, replace(base, **changes), backend=solver_name)
+
+    final_gap = base.mip_gap
     if prove_abs_gap is None and mip_gap_abs is not None:
         # RAVEN's multi-run gap strategy (ftINIT.m). The final staged step has a
         # near-zero objective (it mostly removes small negative-score reactions), so a
         # fixed *relative* gap becomes an almost-zero absolute gap the solver cannot
-        # reach in the time limit — it stops with extra bypass reactions on, giving a
+        # reach in the time limit: it stops with extra bypass reactions on, giving a
         # suboptimal model. A fixed *absolute* gap (Gurobi MIPGapAbs) is unsafe: on a
         # small-objective model the solver stops at the first garbage incumbent within
-        # it. Instead: a quick estimate solve, then re-solve (warm-started, same model)
-        # with a *relative* gap scaled to the objective — max(mip_gap, mip_gap_abs/|obj|)
+        # it. Instead: a quick estimate solve, then re-solve (same model) with a
+        # *relative* gap scaled to the objective: max(mip_gap, mip_gap_abs/|obj|)
         # = RAVEN's AbsMIPGap/|objVal|, safe at any scale.
-        if time_limit is not None:
-            opt.configuration.timeout = max(1, min(int(time_limit) // 10, 30))
-        opt.optimize()
-        obj = abs(opt.objective.value) if opt.objective.value is not None else 0.0
-        _dbg(f"[ftinit] estimate solve: obj={opt.objective.value} status={opt.status}")
-        if obj > 0 and on_gurobi:
-            eff_gap = min(max(mip_gap or 0.0, mip_gap_abs / obj), 1.0)
-            _dbg(f"[ftinit] eff_gap = max({mip_gap}, {mip_gap_abs}/{obj:.1f}) = {eff_gap:.5f}")
-            opt.problem.Params.MIPGap = eff_gap
+        estimate_limit = max(1, min(int(time_limit) // 10, 30)) if time_limit is not None else None
+        estimate = solve(time_limit=estimate_limit)
+        obj = abs(estimate.objective) if estimate.objective is not None else 0.0
+        _dbg(f"[ftinit] estimate solve: obj={estimate.objective} status={estimate.status}")
+        if obj > 0:
+            final_gap = min(max(mip_gap or 0.0, mip_gap_abs / obj), 1.0)
+            _dbg(f"[ftinit] eff_gap = max({mip_gap}, {mip_gap_abs}/{obj:.1f}) = {final_gap:.5f}")
 
-    if time_limit is not None:
-        opt.configuration.timeout = int(time_limit)
-    opt.optimize()
-    _achieved = None
-    if on_gurobi:
-        try:  # unset when there is no MIP incumbent, e.g. no integer variables at all
-            _achieved = opt.problem.MIPGap
-        except AttributeError:
-            pass
-    _status = opt.status  # capture before the tie-resolution phase 2 re-solves in place
-    _dbg(f"[ftinit] final solve: obj={opt.objective.value} status={_status} "
+    res = solve(time_limit=int(time_limit) if time_limit is not None else None,
+                mip_gap=final_gap)
+    _achieved = res.mip_gap
+    _status = res.status
+    _dbg(f"[ftinit] final solve: obj={res.objective} status={_status} "
          f"achieved_gap={_achieved}")
     # Accept a near-optimal incumbent (when a MIP gap / time limit is set), as RAVEN does,
     # but only if the solver actually holds one to read.
-    if opt.status not in ("optimal", "feasible", "suboptimal", "time_limit") \
-            or not _has_solution(opt):
+    if not _usable(res):
         raise OptimizationError(
-            f"ftINIT MILP produced no usable solution (status: {opt.status}); "
+            f"ftINIT MILP produced no usable solution (status: {res.status}); "
             "increase time_limit or loosen prove_abs_gap."
         )
 
-    # Report the *primary* (score) objective; the tie-resolution phase replaces it
-    # in place, so capture it before that.
-    primary_obj = float(opt.objective.value) if opt.objective.value is not None else 0.0
+    # Report the *primary* (score) objective; the tie-resolution phase replaces the
+    # objective of the model, so keep this one.
+    primary_obj = float(res.objective) if res.objective is not None else 0.0
 
     # RAVEN: a reaction is "on" iff its indicator ≥ 0.5 (positive indicators are
     # continuous and can land fractionally when a reaction can carry only tiny flux).
-    def _read_solution():
-        on = {rid for rid, (ind, _) in indicators.items() if (ind.primal or 0.0) >= 0.5}
-        fluxes = {rid: sum(sign * (var.primal or 0.0) for var, sign in terms)
+    def _read_solution(values):
+        # A producer of a detected metabolite can have an indicator and score 0; such a reaction
+        # is kept but not turned on (RAVEN: turnedOnRxns=(onoff2>=0.5)&(rxnScores~=0)).
+        on = {rid for rid, (ind, score) in indicators.items()
+              if score and values.get(ind.name, 0.0) >= 0.5}
+        fluxes = {rid: sum(sign * values.get(var.name, 0.0) for var, sign in terms)
                   for rid, terms in flux_terms.items()}
         return on, fluxes
 
-    on, fluxes = _read_solution()  # the primary optimum
+    on, fluxes = _read_solution(res.values)  # the primary optimum
     # tie resolution is best-effort: keep its result only if phase 2 actually converged.
     # It is skipped when the primary solve stopped at the time limit: phase 2 would pin
     # an unproven incumbent's objective, so it cannot select among true optima, and at
@@ -578,20 +594,22 @@ def run_ftinit(
 
     if resolve_ties and indicators and _status == "time_limit":
         _dbg("[ftinit] tie-break skipped: the primary solve stopped at the time limit")
-    elif resolve_ties and indicators and _resolve_ties(opt, prob, obj_expr, indicators,
-                                                        primary_obj, time_limit, rank_key):
-        on, fluxes = _read_solution()
+    elif resolve_ties and indicators and (
+            tied := _resolve_ties(opt, prob, obj_expr, indicators, primary_obj, time_limit,
+                                  rank_key, solve, res)) is not None:
+        on, fluxes = _read_solution(tied.values)
         # Like phases 2a/2b, only when there is a removable (negative-score) reaction.
         # Phases 2c and 2d change the fluxes, not the on set; the next ftINIT step reads them.
-        held = (_min_abs_flux(opt, prob, indicators, flux_terms, time_limit)
+        held = (_min_abs_flux(opt, prob, indicators, flux_terms, time_limit, solve, tied)
                 if _pin_fluxes and any(score < 0 for _, score in indicators.values())
                 else None)
         if held is not None:
-            fluxes = _read_solution()[1]
-            abs_expr, total, free_sign = held
-            if _min_backward_flux(opt, prob, flux_terms, abs_expr, total, free_sign,
-                                  rank_key, time_limit):
-                fluxes = _read_solution()[1]
+            abs_expr, total, free_sign, flux_res = held
+            fluxes = _read_solution(flux_res.values)[1]
+            direction_res = _min_backward_flux(opt, prob, flux_terms, abs_expr, total, free_sign,
+                                               rank_key, time_limit, solve, flux_res)
+            if direction_res is not None:
+                fluxes = _read_solution(direction_res.values)[1]
 
     kept = free_or_essential | on
     deleted = [r.id for r in model.reactions if r.id not in kept]
@@ -603,25 +621,18 @@ def run_ftinit(
                         achieved_gap=_achieved, status=_status)
 
 
-def _is_gurobi(interface) -> bool:
-    """Whether ``interface`` (an optlang interface module) is the Gurobi backend."""
-    return interface.__name__ == "optlang.gurobi_interface"
+def _usable(res: MilpResult) -> bool:
+    """Whether ``res`` holds a solution to read.
 
-
-def _has_solution(opt) -> bool:
-    """Whether the solver currently holds a readable primal solution.
-
-    A MILP can finish with an accepted status (notably ``time_limit``) yet no incumbent,
-    so reading ``.primal`` would raise. On Gurobi this is the solution count; on other
-    backends the status is taken as authoritative.
+    A MILP can finish at the time limit without an incumbent, so a ``time_limit`` status is
+    accepted only together with an objective value. The objective value, not the variable
+    values, marks a solution: a problem without variables has an empty set of values.
     """
-    try:
-        return opt.problem.SolCount > 0
-    except Exception:  # noqa: BLE001 - non-Gurobi backend
-        return True
+    return res.status in ("optimal", "feasible", "time_limit") and res.objective is not None
 
 
-def _resolve_ties(opt, prob, obj_expr, indicators, primary, time_limit, rank_key) -> bool:
+def _resolve_ties(opt, prob, obj_expr, indicators, primary, time_limit, rank_key, solve,
+                  primary_res) -> MilpResult | None:
     """Pin ftINIT's degenerate optimum to a single, reproducible solution (on ``opt``).
 
     Many reaction subsets reach the same score optimum of the ftINIT MILP, and the solver
@@ -650,54 +661,56 @@ def _resolve_ties(opt, prob, obj_expr, indicators, primary, time_limit, rank_key
     <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/ftinit-determinism.md>`_
     on raven-docs measures the spread between seeds with and without the tie-break.
 
-    Returns ``True`` if phase 2 produced a usable solution (the caller then reads the
-    resolved "on" set and fluxes), ``False`` if it did not converge to an incumbent (the
-    caller keeps the phase-1 optimum). It never fails the extraction.
+    ``solve(**settings)`` solves ``opt`` with the settings of the primary solve and the given
+    changes, and ``primary_res`` is the result of the primary solve.
+
+    Returns the result of the last phase if phase 2 produced a usable solution (the caller then
+    reads the resolved "on" set and fluxes from it), ``None`` if it did not converge to an
+    incumbent (the caller keeps the phase-1 optimum). It never fails the extraction.
     """
     binaries = {rid: ind for rid, (ind, score) in indicators.items() if score < 0}
     if not binaries:  # only positive / free reactions: no removable tie to resolve
-        return _has_solution(opt)
+        return primary_res
     tol = max(abs(primary) * 1e-7, 1e-7)
     opt.add(prob.Constraint(obj_expr, lb=primary - tol, name="_canon_obj_floor"))
     count = add([mul([Real(1.0), ind]) for ind in binaries.values()])
     unproven: list[str] = []
 
-    def _phase(objective, label: str) -> bool:
+    def _phase(objective, label: str) -> MilpResult | None:
         opt.objective = objective
-        if _is_gurobi(prob):  # integer objective: an absolute gap < 1 proves it cheaply
-            opt.problem.Params.MIPGap = 0.0
-            opt.problem.Params.MIPGapAbs = 0.4
-        if time_limit is not None:
-            # A fraction of the primary solve's own budget, not the full amount again —
-            # see _TIE_BREAK_TIME_FRACTION.
-            opt.configuration.timeout = max(1, int(time_limit * _TIE_BREAK_TIME_FRACTION))
-        opt.optimize()
-        _dbg(f"[ftinit] tie-break {label}: status={opt.status} obj={opt.objective.value}")
+        # The objective is an integer: an absolute gap below 1 proves it cheaply. The time limit
+        # is a fraction of the primary solve's own budget, not the full amount again; see
+        # _TIE_BREAK_TIME_FRACTION.
+        phase_limit = (max(1, int(time_limit * _TIE_BREAK_TIME_FRACTION))
+                       if time_limit is not None else None)
+        r = solve(mip_gap=0.0, mip_gap_abs=0.4, time_limit=phase_limit)
+        _dbg(f"[ftinit] tie-break {label}: status={r.status} obj={r.objective}")
         # A phase that ends at the time limit still holds an incumbent, and adopting it
         # means the tie-break is itself an arbitrary within-gap pick — the very thing this
         # function exists to remove. It is still adopted (it measurably reduces the spread)
         # but it is *recorded*, so "resolve_ties=True" cannot silently mean "tried, failed".
-        if opt.status == "time_limit":
+        if r.status == "time_limit":
             unproven.append(label)
-        return (opt.status in ("optimal", "feasible", "suboptimal", "time_limit")
-                and _has_solution(opt))
+        return r if _usable(r) else None
 
     # Phase 2a — parsimony: the fewest kept removable reactions.
-    if not _phase(prob.Objective(count, direction="min"), "phase2a-parsimony"):
-        return False
+    parsimony = _phase(prob.Objective(count, direction="min"), "phase2a-parsimony")
+    if parsimony is None:
+        return None
     # A timed-out phase can report a non-finite objective. ``inf + 0.5`` is still ``inf``,
     # which would make the cap below vacuous and silently switch the parsimony pin off, so
     # cap on the incumbent's actual count instead.
-    kmin = opt.objective.value
+    kmin = parsimony.objective
     if kmin is None or not math.isfinite(kmin):
-        kmin = float(sum(1 for ind in binaries.values() if (ind.primal or 0.0) >= 0.5))
+        kmin = float(sum(1 for ind in binaries.values()
+                         if parsimony.values.get(ind.name, 0.0) >= 0.5))
         unproven.append("phase2a-objective-not-finite")
     # Phase 2b — among the sparsest, prefer lower reaction ids (deterministic tie-break).
     opt.add(prob.Constraint(count, ub=kmin + 0.5, name="_canon_count_cap"))
     ranks = {rid: i for i, rid in enumerate(sorted(binaries, key=rank_key))}
     idsum = add([mul([Real(float(1 + ranks[rid])), ind]) for rid, ind in binaries.items()])
-    ok = _phase(prob.Objective(idsum, direction="min"), "phase2b-idrank")
-    if ok and unproven:
+    idrank = _phase(prob.Objective(idsum, direction="min"), "phase2b-idrank")
+    if idrank is not None and unproven:
         warnings.warn(
             f"ftINIT tie resolution did not converge ({', '.join(unproven)}): the "
             "selection among equally score-optimal solutions is itself an unproven "
@@ -707,10 +720,10 @@ def _resolve_ties(opt, prob, obj_expr, indicators, primary, time_limit, rank_key
             "(docs/parameter-tuning/studies/ftinit-determinism.md).",
             stacklevel=3,
         )
-    return ok
+    return idrank
 
 
-def _min_abs_flux(opt, prob, indicators, flux_terms, time_limit):
+def _min_abs_flux(opt, prob, indicators, flux_terms, time_limit, solve, previous):
     """Phase 2c of ``resolve_ties``: the least total absolute flux for the tie-broken on set.
 
     Phases 2a and 2b fix which reactions are on and leave the flux distribution free, and the
@@ -723,14 +736,16 @@ def _min_abs_flux(opt, prob, indicators, flux_terms, time_limit):
     reactions stay free, so the phase is a MILP; it stops at a relative or absolute gap of
     1e-6, with the full ``time_limit`` as its budget (as RAVEN's phase 2c).
 
-    Returns ``(abs_expr, total, free_sign)`` if it produced a usable solution (the caller
-    then reads its fluxes): the ``Σ|v|`` expression, its value and the ids of the
-    reactions whose flux can take either sign. Returns ``None`` otherwise, with a
+    ``previous`` is the result of the preceding solve, which holds the indicator values to
+    keep, and ``solve(**settings)`` solves ``opt``, as in :func:`_resolve_ties`.
+
+    Returns ``(abs_expr, total, free_sign, result)`` if it produced a usable solution (the
+    caller then reads its fluxes from ``result``): the ``Σ|v|`` expression, its value, the ids
+    of the reactions whose flux can take either sign and the solve result. Returns ``None`` otherwise, with a
     ``phase2c-minflux`` warning (the caller keeps the phase-2b fluxes). It never fails the
     extraction; a phase ending at the time limit is adopted with a warning.
     """
-    # Read every value before changing a bound: a bound change discards the solution.
-    values = [(ind, ind.primal or 0.0) for ind, _ in indicators.values()]
+    values = [(ind, previous.values.get(ind.name, 0.0)) for ind, _ in indicators.values()]
     for ind, val in values:
         if ind.type == "binary":
             ind.set_bounds(round(val), round(val))
@@ -754,22 +769,18 @@ def _min_abs_flux(opt, prob, indicators, flux_terms, time_limit):
     opt.add(extra)
     abs_expr = add(abs_terms)
     opt.objective = prob.Objective(abs_expr, direction="min")
-    if _is_gurobi(prob):
-        opt.problem.Params.MIPGap = 1e-6
-        opt.problem.Params.MIPGapAbs = 1e-6
-    if time_limit is not None:
-        opt.configuration.timeout = max(1, int(time_limit))
-    opt.optimize()
-    _dbg(f"[ftinit] tie-break phase2c-minflux: status={opt.status} obj={opt.objective.value}")
-    if opt.status == "time_limit":
+    res = solve(mip_gap=1e-6, mip_gap_abs=1e-6,
+                time_limit=max(1, int(time_limit)) if time_limit is not None else None)
+    _dbg(f"[ftinit] tie-break phase2c-minflux: status={res.status} obj={res.objective}")
+    if res.status == "time_limit":
         warnings.warn(
             "ftINIT minimal-flux phase (resolve_ties) stopped at the time limit: the flux "
             "distribution, and hence the next step's forced directions, is an unproven "
             "incumbent. Raise time_limit for a proven minimal-flux solution.",
             stacklevel=3,
         )
-    if opt.status in ("optimal", "feasible", "suboptimal", "time_limit") and _has_solution(opt):
-        return abs_expr, float(opt.objective.value), free_sign
+    if _usable(res):
+        return abs_expr, float(res.objective), free_sign, res
     warnings.warn(
         "ftINIT minimal-flux phase (resolve_ties) found no solution (phase2c-minflux): "
         "the fluxes, and hence the next step's forced directions, stay those of the "
@@ -780,7 +791,7 @@ def _min_abs_flux(opt, prob, indicators, flux_terms, time_limit):
 
 
 def _min_backward_flux(opt, prob, flux_terms, abs_expr, total, free_sign, rank_key,
-                       time_limit) -> bool:
+                       time_limit, solve, previous) -> MilpResult | None:
     """Phase 2d of ``resolve_ties``: fix the directions left open by the minimal total flux.
 
     Phase 2c can leave the direction of a flux free when two directions carry the same total
@@ -794,15 +805,17 @@ def _min_backward_flux(opt, prob, flux_terms, abs_expr, total, free_sign, rank_k
     solver's heuristics can find. The phase stops at a relative or absolute gap of 1e-6, with
     the full ``time_limit`` as its budget.
 
-    Returns ``True`` if it produced a usable solution (the caller then reads its fluxes),
-    ``False`` otherwise (the caller keeps the phase-2c fluxes), with a
+    ``previous`` is the result of phase 2c and ``solve(**settings)`` solves ``opt``, as in
+    :func:`_resolve_ties`.
+
+    Returns the result if it produced a usable solution (the caller then reads its fluxes),
+    ``None`` otherwise (the caller keeps the phase-2c fluxes), with a
     ``phase2d-direction`` warning when the solve found nothing. It never fails the
     extraction; a phase ending at the time limit is adopted with a warning.
     """
     if not free_sign:
-        return False
-    # Read the phase-2c solution before the model changes: a change discards it.
-    start = {var.name: var.primal or 0.0 for var in opt.variables} if _is_gurobi(prob) else {}
+        return None
+    start = previous.values if previous.backend == "gurobi" else {}
     tol = max(abs(total) * 1e-7, 1e-6)
     n = len(free_sign)
     weight = {rid: float(n - i) for i, rid in enumerate(sorted(free_sign, key=rank_key))}
@@ -814,9 +827,7 @@ def _min_backward_flux(opt, prob, flux_terms, abs_expr, total, free_sign, rank_k
         bwd_terms.append(mul([Real(weight[rid]), b]))
     opt.add(extra)
     opt.objective = prob.Objective(add(bwd_terms), direction="min")
-    if _is_gurobi(prob):
-        opt.problem.Params.MIPGap = 1e-6
-        opt.problem.Params.MIPGapAbs = 1e-6
+    if start:
         opt.update()
         grb = opt.problem
         grb.update()
@@ -825,11 +836,10 @@ def _min_backward_flux(opt, prob, flux_terms, abs_expr, total, free_sign, rank_k
         for rid in free_sign:
             net = sum(sign * start[var.name] for var, sign in flux_terms[rid])
             grb.getVarByName(f"_bwd_{rid}").Start = max(0.0, -net)
-    if time_limit is not None:
-        opt.configuration.timeout = max(1, int(time_limit))
-    opt.optimize()
-    _dbg(f"[ftinit] tie-break phase2d-direction: status={opt.status} obj={opt.objective.value}")
-    if opt.status == "time_limit":
+    res = solve(mip_gap=1e-6, mip_gap_abs=1e-6,
+                time_limit=max(1, int(time_limit)) if time_limit is not None else None)
+    _dbg(f"[ftinit] tie-break phase2d-direction: status={res.status} obj={res.objective}")
+    if res.status == "time_limit":
         warnings.warn(
             "ftINIT direction phase (resolve_ties) stopped at the time limit: the "
             "directions of fluxes that carry the same total flux either way, and hence the "
@@ -837,15 +847,14 @@ def _min_backward_flux(opt, prob, flux_terms, abs_expr, total, free_sign, rank_k
             "for a proven solution.",
             stacklevel=3,
         )
-    found = (opt.status in ("optimal", "feasible", "suboptimal", "time_limit")
-             and _has_solution(opt))
-    if not found:
+    if not _usable(res):
         warnings.warn(
             "ftINIT direction phase (resolve_ties) found no solution (phase2d-direction): "
             "the fluxes stay those of the minimal-flux phase.",
             stacklevel=3,
         )
-    return found
+        return None
+    return res
 
 
 def _nudge_scores(rxn_scores: Mapping[str, float]) -> dict[str, float]:
@@ -872,8 +881,8 @@ def _metabolomics_producers(prep, metabolomics: Iterable[str]) -> dict[str, set[
 
     A producer is any ``prep.ref_model`` reaction with a positive stoichiometric
     coefficient for a metabolite of that name, or any reversible reaction with a
-    negative one (a producer when run in reverse), which is RAVEN's rule
-    (``ftINIT.m:129-152``). Matching is by metabolite name (case-insensitive), not id,
+    negative one (a producer when run in reverse). The bounds of the reaction have to allow the
+    direction, as in RAVEN's ``ftINIT``. Matching is by metabolite name (case-insensitive), not id,
     and unions across every metabolite that shares the name (for example the same compound in
     several compartments), which is also RAVEN's rule. A merged reaction counts as a producer
     if any of its original members is one.
@@ -906,8 +915,7 @@ def _metabolomics_producers(prep, metabolomics: Iterable[str]) -> dict[str, set[
         for met in mets:
             for rxn in met.reactions:
                 coeff = rxn.get_coefficient(met.id)
-                reversible = rxn.lower_bound < 0 < rxn.upper_bound
-                if coeff > 0 or (coeff < 0 and reversible):
+                if (coeff > 0 and rxn.upper_bound > 0) or (coeff < 0 and rxn.lower_bound < 0):
                     producer_orig_ids.add(rxn.id)
         matched: set[str] = set()
         for r in prep.min_model.reactions:
@@ -922,10 +930,10 @@ def _metabolomics_producers(prep, metabolomics: Iterable[str]) -> dict[str, set[
 def _solve_step(
     min_model, scores, step, *, essential, directions, ess_force, force_on, big_m,
     mip_gap, mip_gap_abs, time_limit, prove_abs_gap=None, resolve_ties=False,
-    rank_keys=None, pin_fluxes=True, metabolomics=None, prod_weight=0.5,
+    rank_keys=None, pin_fluxes=True, metabolomics=None, prod_weight=5.0,
     seed=_EXTRACT_SEED, threads=_EXTRACT_THREADS,
     feas_tol=_EXTRACT_TOL, opt_tol=_EXTRACT_TOL, int_feas_tol=_EXTRACT_TOL,
-    presolve=_EXTRACT_PRESOLVE,
+    presolve=_EXTRACT_PRESOLVE, backend=None,
 ) -> FtInitResult:
     """Solve one ftINIT step, following RAVEN's multi-run gap-escalation schedule.
 
@@ -937,6 +945,11 @@ def _solve_step(
     schedule (``step.milp_runs`` empty, as in an ad-hoc step) the step is a single solve at the
     caller's gap. With ``prove_abs_gap`` the step is a single solve proven to that absolute
     gap.
+
+    A run without a usable solution (the first run of the last step has 5 s) is followed by the
+    next run; the error of the last run is raised when no run has a solution. ``gap_met`` of the
+    result says whether the schedule accepts the gap that was reached. RAVEN raises an error
+    otherwise; here the solution is returned and :func:`ftinit` warns.
     """
     def _run(mg, mga, tl, prove=None):
         return run_ftinit(
@@ -949,7 +962,7 @@ def _solve_step(
             _pin_fluxes=pin_fluxes,
             metabolomics=metabolomics, prod_weight=prod_weight,
             seed=seed, threads=threads, feas_tol=feas_tol, opt_tol=opt_tol,
-            int_feas_tol=int_feas_tol, presolve=presolve,
+            int_feas_tol=int_feas_tol, presolve=presolve, backend=backend,
         )
 
     if prove_abs_gap is not None:
@@ -963,21 +976,33 @@ def _solve_step(
         return _run(mip_gap, mip_gap_abs, time_limit)
 
     res: FtInitResult | None = None
-    last_obj: float | None = None
-    achieved: float | None = None
+    error: OptimizationError | None = None
     for i, run in enumerate(step.milp_runs):
         target = run["mip_gap"]
         tl = run["time_limit"] if time_limit is None else min(run["time_limit"], time_limit)
-        if i > 0:
+        if res is not None:
             # RAVEN: near-zero objective → abs_gap/|obj| blows up → accept any incumbent.
-            target = (min(max(run["mip_gap"], run["abs_gap"] / abs(last_obj)), 1.0)
-                      if last_obj else 1.0)
-            if achieved is not None and achieved <= target:
-                break
-        res = _run(target, None, tl)
-        last_obj, achieved = res.objective, res.achieved_gap
-    assert res is not None  # milp_runs is non-empty here
-    return res
+            target = (min(max(run["mip_gap"], run["abs_gap"] / abs(res.objective)), 1.0)
+                      if res.objective else 1.0)
+            if _gap_within(res, target):
+                return replace(res, gap_met=True)
+        try:
+            res = _run(target, None, tl)
+        except OptimizationError as err:
+            error = err
+            _dbg(f"[ftinit] run {i + 1} of the step has no solution: {err}")
+    if res is None:
+        assert error is not None  # milp_runs is non-empty here
+        raise error
+    return replace(res, gap_met=_gap_within(res, target))
+
+
+def _gap_within(res: FtInitResult, target: float) -> bool:
+    """Whether ``res`` is within the relative gap ``target``; a backend that reports no gap
+    (GLPK) meets it with an optimal status."""
+    if res.achieved_gap is None:
+        return res.status == "optimal"
+    return res.achieved_gap <= target
 
 
 def ftinit(
@@ -1001,7 +1026,7 @@ def ftinit(
     steps=None,
     fill_gaps: bool = True,
     metabolomics: Iterable[str] | None = None,
-    prod_weight: float = 0.5,
+    prod_weight: float = 5.0,
     force_on: float = _FORCE_ON,
     big_m: float = _BIG_M,
     mip_gap: float | None = None,
@@ -1015,6 +1040,7 @@ def ftinit(
     opt_tol: float = _EXTRACT_TOL,
     int_feas_tol: float = _EXTRACT_TOL,
     presolve: int = _EXTRACT_PRESOLVE,
+    backend: str | None = None,
     verbose: bool = False,
 ) -> cobra.Model:
     """Run the full ftINIT pipeline on ``prep`` and return the context-specific model.
@@ -1026,7 +1052,9 @@ def ftinit(
     steps as essential (in their flux direction) when the step uses ``'essential'``, and
     solves :func:`run_ftinit` on the merged model. Reactions never turned on (and not essential
     or left-in) are removed from the reference model; exchange reactions are always kept (RAVEN
-    re-adds them).
+    re-adds them). Merged reactions that cancel out, such as an isolated loop, are not in the MILP:
+    they are kept when the sum of their scores is not negative, a reaction that the last step
+    ignores counting as 0, as in RAVEN.
 
     If ``fill_gaps`` and ``prep`` carries tasks, reactions are added back to make the tasks
     feasible (:func:`raven_toolbox.init.fill_tasks`); tasks with ``should_fail`` are skipped and
@@ -1112,9 +1140,8 @@ def ftinit(
         matches no metabolite in ``prep.ref_model`` gives a warning. Ported from RAVEN 3's
         ``ftINITInternalAlg``. The default None adds no metabolomics terms.
     prod_weight : float
-        Reward per detected metabolite in the objective of every step. The default is 0.5 here,
-        while RAVEN's ``ftINIT.m`` passes 5 to ``ftINITInternalAlg``. It is unused when
-        ``metabolomics`` is not given.
+        Reward per detected metabolite in the objective of every step. The default is 5.0, the
+        value that RAVEN's ``ftINIT`` uses. It is unused when ``metabolomics`` is not given.
     force_on : float
         The flux that a reaction needs to count as "on", and the initial carried flux of every
         reaction. The default is 0.1.
@@ -1127,12 +1154,8 @@ def ftinit(
         and 10000 s). The default None leaves the solver default.
     mip_gap_abs : float or None
         Absolute gap, made relative to the objective, for a step without a run schedule; the
-        default is 10.0. A step with a schedule uses the gaps of its own runs. On genome-scale
-        models, the gaps and the time limit determine whether the MILP is tractable; the `INIT
-        parameter calibration study
-        <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/init-param-calibration.md>`_
-        on raven-docs gives the calibration table. Neither gap applies when ``prove_abs_gap``
-        is set.
+        default is 10.0. A step with a schedule uses the gaps of its own runs. Neither gap
+        applies when ``prove_abs_gap`` is set.
     time_limit : float or None
         Caps the time limit of each run of every step, scheduled or not, in seconds. The
         default None applies the time limit of each scheduled run, or no limit for a step
@@ -1149,7 +1172,7 @@ def ftinit(
         can reach ``time_limit`` and are then adopted as unproven incumbents. The `ftINIT
         reproducibility study
         <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/ftinit-determinism.md>`_
-        on raven-docs sweeps this setting and reports the run times.
+        on raven-docs compares the difference between seeds with and without this setting.
     resolve_ties : bool
         Opt-in; the default False gives RAVEN's behaviour. It reduces the arbitrariness of the
         tie-break in the degenerate MILP and gives a more parsimonious and more reproducible
@@ -1164,12 +1187,13 @@ def ftinit(
         skips these flux phases. A step whose primary solve stops at ``time_limit`` keeps its
         primary solution without any of these phases.
     seed : int
-        Gurobi's ``Seed`` (default 1234, RAVEN's value), forwarded to every step.
+        Seed of the solver (default 1234), forwarded to every step. RAVEN's ``ftINIT`` uses 1 in
+        the first run of a step and 1234 in the later ones.
     threads : int
         Gurobi's ``Threads`` (default 1, RAVEN's value), forwarded to every step. More than one
         thread makes the result depend on thread timing.
     feas_tol : float
-        Gurobi's ``FeasibilityTol`` (default 1e-9, RAVEN's value), forwarded to every step.
+        Gurobi's ``FeasibilityTol`` (default 1e-9; RAVEN uses 1e-8), forwarded to every step.
     opt_tol : float
         Gurobi's ``OptimalityTol`` (default 1e-9, RAVEN's value), forwarded to every step.
     int_feas_tol : float
@@ -1177,6 +1201,9 @@ def ftinit(
     presolve : int
         Gurobi's ``Presolve`` (default 2, RAVEN's value), forwarded to every step. Other values
         of the tolerances and of ``presolve`` change the optimum returned and the run time.
+    backend : {"gurobi", "glpk", "highs"} or None
+        The solver that solves the MILP of every step, forwarded to :func:`run_ftinit`. The
+        default None follows the optlang interface of the model.
     verbose : bool
         When True, prints one line per staged step and is forwarded to :func:`fill_tasks` for
         per-task gap-fill progress (as RAVEN ``ftINIT``'s console report). The default is False.
@@ -1186,8 +1213,8 @@ def ftinit(
     The stability of the extraction under small input changes is a separate property that
     neither ``seed`` nor ``threads`` determines. The `ftINIT reproducibility study
     <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/ftinit-determinism.md>`_
-    on raven-docs measures the spread between seeds and the run time for the default
-    escalation, for ``resolve_ties`` and for ``resolve_ties`` with ``prove_abs_gap``. The
+    on raven-docs measures the spread between seeds for the default escalation, for
+    ``resolve_ties`` and for ``resolve_ties`` with ``prove_abs_gap``. The
     tie-break phases of ``resolve_ties`` can exhaust ``time_limit``; the result is then an
     unproven tie-break, not a unique optimum, and a warning is issued.
 
@@ -1213,9 +1240,11 @@ def ftinit(
     met_producers = (_metabolomics_producers(prep, metabolomics)
                      if metabolomics is not None else None)
 
+    _check_scores(rxn_scores)
     # RAVEN nudges tiny reaction scores off zero once, before per-step grouping.
     rxn_scores = _nudge_scores(rxn_scores)
 
+    to_zero: set[str] = set()          # reactions without a score in the last step
     turned_on: dict[str, float] = {}   # merged reaction id -> flux (accumulated)
     left_in: set[str] = set()          # merged reactions with score 0 in the last step
     # RAVEN seeds every reaction's "carried flux" at force_on (0.1) and updates it after
@@ -1256,15 +1285,13 @@ def ftinit(
             pin_fluxes=i < n_steps - 1,
             metabolomics=met_producers, prod_weight=prod_weight,
             seed=seed, threads=threads, feas_tol=feas_tol, opt_tol=opt_tol,
-            int_feas_tol=int_feas_tol, presolve=presolve,
+            int_feas_tol=int_feas_tol, presolve=presolve, backend=backend,
         )
-        if res.status == "time_limit":
-            # The step ran out of wall clock before proving its gap, so the kept set is
-            # whichever incumbent the search happened to hold — not a proven optimum. It
-            # is accepted (RAVEN does the same), but silently accepting it is what makes
-            # a rebuild look like a model change, so say so.
+        if res.status == "time_limit" and not res.gap_met:
+            # The step reached its time limit before its gap, so the kept set is the incumbent
+            # that the search held and not a proven optimum. RAVEN raises an error here.
             warnings.warn(
-                f"ftINIT step {i} hit the {time_limit}s time limit with an unproven "
+                f"ftINIT step {i + 1} hit its time limit with an unproven "
                 f"MIP gap ({res.achieved_gap}); its kept reactions are an arbitrary "
                 "incumbent among the near-optimal solutions and may differ across "
                 "solver builds. Raise time_limit, or use resolve_ties=True to pin the "
@@ -1285,13 +1312,22 @@ def ftinit(
     removed_groups = {group_of[rid] for rid in deleted_min if group_of[rid] != 0}
     to_remove = {o for o in prep.orig_rxn_ids if group_of[o] and group_of[o] in removed_groups}
     to_remove |= {rid for rid in deleted_min if group_of[rid] == 0}  # unmerged
+    # A group that forms an isolated loop cancels out in the merge, so the MILP does not decide on
+    # it. It is removed when the sum of its scores in the last step is negative.
+    in_min_model = {group_of[r.id] for r in min_model.reactions}
+    loops: dict[int, list[str]] = {}
+    for rid, gid in zip(prep.orig_rxn_ids, prep.group_ids, strict=True):
+        if gid and gid not in in_min_model:
+            loops.setdefault(gid, []).append(rid)
+    for loop in loops.values():
+        if sum(rxn_scores.get(rid, 0.0) for rid in loop if rid not in to_zero) < 0:
+            to_remove.update(loop)
     # Keep the surviving originals plus all exchange reactions (always re-added).
     final_kept = (set(prep.orig_rxn_ids) - to_remove) | prep.masks.exchange
 
     # ref_model carries the template's bounds and directions, so the output does too.
     out = prep.ref_model.copy()
-    out.remove_reactions([r.id for r in out.reactions if r.id not in final_kept],
-                         remove_orphans=True)
+    out.remove_reactions([r.id for r in out.reactions if r.id not in final_kept])
 
     if fill_gaps and prep.tasks:  # add reactions back so every task is feasible
         if verbose:
@@ -1304,10 +1340,10 @@ def ftinit(
         out = fill_tasks(out, prep.ref_model, prep.tasks, rxn_scores=rxn_scores if use_scores_for_tasks else None,
                          resolve_ties=resolve_ties, mutate_in_place=True,
                          verbose=verbose).model
-    # RAVEN removes the reactions with removeReactions(refModel, ..., true, true), which drops
-    # every metabolite that has no reaction left, also one that had none in the reference model
-    # (a metabolite a task names but the first simplification left without a reaction).
-    out.remove_metabolites([m for m in out.metabolites if not m.reactions])
+    # The metabolites that the tasks use stay in the model without a reaction, as in RAVEN, so that
+    # check_tasks finds them.
+    out.remove_metabolites([m for m in out.metabolites
+                            if not m.reactions and m.id not in prep.essential_mets_for_tasks])
     # removeReactions(..., true, true) also drops every gene that has no reaction left, also
     # one that had none in the reference model (prep_init_model with simplify=False keeps those).
     for gene in [g for g in out.genes if not g.reactions]:

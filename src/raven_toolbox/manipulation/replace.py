@@ -10,6 +10,7 @@ from __future__ import annotations
 import cobra
 
 from raven_toolbox.manipulation.simplify import contract_model
+from raven_toolbox.utils.parse import name_compartment
 
 __all__ = ["replace_metabolite"]
 
@@ -126,15 +127,15 @@ def replace_metabolite(
 
     # Re-scan the whole model: any metabolites now sharing a (name, compartment)
     # -- not just the ones just renamed -- are duplicates and get merged.
-    groups: dict[tuple[str, str], list[cobra.Metabolite]] = {}
+    groups: dict[tuple[str, str | None], list[cobra.Metabolite]] = {}
     for m in model.metabolites:
-        groups.setdefault((m.name, m.compartment), []).append(m)
+        groups.setdefault(name_compartment(m), []).append(m)
 
     to_delete: list[cobra.Metabolite] = []
     survivors: list[cobra.Metabolite] = []
-    seen_reps: set[tuple[str, str]] = set()
+    seen_reps: set[tuple[str, str | None]] = set()
     for r in reps:
-        key = (r.name, r.compartment)
+        key = name_compartment(r)
         if key in seen_reps:
             continue
         seen_reps.add(key)

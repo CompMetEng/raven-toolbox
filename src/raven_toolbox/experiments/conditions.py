@@ -15,6 +15,10 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from raven_toolbox.utils.solver import optimize_model
+
+from .flux_data import active_conditions, measured_fluxes
+
 if TYPE_CHECKING:
     import cobra
 
@@ -85,7 +89,8 @@ def simulate_conditions(
     2. The lower bound of this condition's carbon source is set to the measured flux
        (``constrain=True``) or to ``-1000`` (``constrain=False``).
     3. If the measured oxygen flux is exactly 0 and ``make_anaerobic`` is given, the model is made
-       anaerobic. If ``p_tot`` is given and not 0 and ``change_protein_biomass`` is given, the protein
+       anaerobic. The oxygen column is the one of the metabolite ``oxygen``, ``dioxygen`` or ``O2`` in
+       upper or lower case, and a warning is issued if there is none. If ``p_tot`` is given and not 0 and ``change_protein_biomass`` is given, the protein
        content is changed.
     4. The model is solved. With ``constrain=True``, the fluxes of the measured exchanges and of
        ``zero_flux_rxns`` (except this carbon source) are recorded.
@@ -115,7 +120,7 @@ def simulate_conditions(
     optimize : callable, optional
         ``f(model)`` that solves the model and returns a solution with ``status``, ``objective_value``
         and ``fluxes``, for example :func:`~raven_toolbox.utils.solver.optimize_model`. Default
-        ``model.optimize()``.
+        :func:`~raven_toolbox.utils.solver.optimize_model`.
 
     Returns
     -------
@@ -125,9 +130,10 @@ def simulate_conditions(
     Raises
     ------
     ValueError
-        If a condition with weight other than 0 matches no exchange metabolite, or if an exchange
-        reaction of ``flux_data``, a reaction of ``zero_flux_rxns`` or the biomass reaction is not in
-        the model. Nothing is solved then.
+        If a condition with weight other than 0 matches no exchange metabolite or, with
+        ``constrain=True``, has no measured uptake of its carbon source, if a weight is NaN, or if an
+        exchange reaction of ``flux_data``, a reaction of ``zero_flux_rxns`` or the biomass reaction is
+        not in the model. Nothing is solved then.
 
     See Also
     --------
@@ -153,18 +159,28 @@ def simulate_conditions(
     (True, 1.0, -10.0)
     """
     if optimize is None:
-        optimize = _default_optimize
-    active = _active_conditions(flux_data)
+        optimize = optimize_model
+    active = active_conditions(flux_data)
     cond_to_exch_idx = _match_conditions_to_exch(flux_data, active)
     _check_reactions(model, flux_data, zero_flux_rxns, bio_rxn_id)
     _warn_unless_growth_is_the_objective(model, bio_rxn_id)
     all_condition_rxn_ids = sorted(
         {flux_data.exch_rxn_ids[j] for j in set(cond_to_exch_idx.values())}
     )
-    o2_col = _find_col(flux_data.exch_mets, "oxygen")
-    measured_cols = [
-        j for j in range(len(flux_data.exch_rxn_ids))
-    ] if constrain else []
+    measured = [measured_fluxes(flux_data, i) for i in range(len(flux_data.conds))]
+    if constrain:
+        unknown = [flux_data.conds[i] for i, j in cond_to_exch_idx.items()
+                   if not measured[i].get(flux_data.exch_rxn_ids[j], np.nan) <= 0.0]
+        if unknown:
+            raise ValueError(
+                f"The conditions {', '.join(unknown)} have no measured uptake (a flux of 0 or less) "
+                "of their carbon source.")
+    o2_rxns = {rxn_id for met, rxn_id in zip(flux_data.exch_mets, flux_data.exch_rxn_ids, strict=True)
+               if met.lower() in ("oxygen", "dioxygen", "o2")}
+    if make_anaerobic is not None and not o2_rxns:
+        warnings.warn(
+            "make_anaerobic is not used, because flux_data has no column for oxygen, dioxygen or O2.",
+            UserWarning, stacklevel=2)
 
     results: list[ConditionSimResult] = []
     for i in range(len(flux_data.conds)):
@@ -175,17 +191,17 @@ def simulate_conditions(
         carbon_rxn_id = flux_data.exch_rxn_ids[exch_idx]
         with model:
             for rxn_id in all_condition_rxn_ids:
-                model.reactions.get_by_id(rxn_id).lower_bound = 0.0
+                exchange = model.reactions.get_by_id(rxn_id)
+                exchange.bounds = (0.0, max(exchange.upper_bound, 0.0))
 
             carbon_rxn = model.reactions.get_by_id(carbon_rxn_id)
             if constrain:
-                carbon_rxn.lower_bound = float(flux_data.exch_fluxes[i, exch_idx])
+                carbon_rxn.lower_bound = measured[i][carbon_rxn_id]
             else:
                 carbon_rxn.lower_bound = -1000.0
 
-            if o2_col is not None and flux_data.exch_fluxes[i, o2_col] == 0.0:
-                if make_anaerobic is not None:
-                    make_anaerobic(model)
+            if make_anaerobic is not None and any(measured[i].get(r) == 0.0 for r in o2_rxns):
+                make_anaerobic(model)
 
             ptot = float(flux_data.p_tot[i])
             if not (np.isnan(ptot) or ptot == 0.0):
@@ -205,10 +221,7 @@ def simulate_conditions(
             exch_fluxes: dict[str, float] = {}
             block_fluxes: dict[str, float] = {}
             if constrain:
-                for j in measured_cols:
-                    if np.isnan(flux_data.exch_fluxes[i, j]):
-                        continue
-                    rxn_id = flux_data.exch_rxn_ids[j]
+                for rxn_id in measured[i]:
                     exch_fluxes[rxn_id] = float(sol.fluxes.get(rxn_id, 0.0))
                 for rxn_id in zero_flux_rxns:
                     if rxn_id == carbon_rxn_id:
@@ -223,10 +236,6 @@ def simulate_conditions(
                 )
             )
     return results
-
-
-def _default_optimize(model: cobra.Model) -> cobra.Solution:
-    return model.optimize()
 
 
 def _check_reactions(
@@ -259,13 +268,6 @@ def _warn_unless_growth_is_the_objective(model: cobra.Model, bio_rxn_id: str) ->
     )
 
 
-def _active_conditions(flux_data: FluxData) -> list[int]:
-    """Indices of the conditions with a weight other than 0."""
-    if flux_data.weight is None:
-        return list(range(len(flux_data.conds)))
-    return [i for i in range(len(flux_data.conds)) if flux_data.weight[i] != 0]
-
-
 def _match_conditions_to_exch(
     flux_data: FluxData, active: list[int],
 ) -> dict[int, int]:
@@ -285,10 +287,3 @@ def _match_conditions_to_exch(
             "by name with an exchange reaction."
         )
     return {i: met_to_idx[flux_data.conds[i]] for i in active}
-
-
-def _find_col(exch_mets: list[str], name: str) -> int | None:
-    try:
-        return exch_mets.index(name)
-    except ValueError:
-        return None

@@ -1,0 +1,107 @@
+{
+  "rxns": [
+    "r_0001",
+    "r_0002",
+    "r_0003"
+  ],
+  "mets": [
+    "s_0001",
+    "s_0002",
+    "s_0003",
+    "s_0004",
+    "s_0005",
+    "s_0006",
+    "s_0007",
+    "s_0008",
+    "s_0009"
+  ],
+  "lb": [
+    -1000,
+    0,
+    0
+  ],
+  "ub": [
+    1000,
+    1000,
+    1000
+  ],
+  "metNames": [
+    "lyso A",
+    "lyso B",
+    "diacyl",
+    "acyl-CoA",
+    "coenzyme A",
+    "acyl-CoA 16:0",
+    "acyl-CoA 18:1",
+    "lipid",
+    "H+"
+  ],
+  "metFormulas": [
+    "C3R",
+    "C3R",
+    "C4R2",
+    "C2R",
+    "",
+    "C2R",
+    "C2R",
+    "",
+    "H"
+  ],
+  "rxnNames": [
+    "acyl-CoA pool",
+    "acylation",
+    "lipid pseudoreaction"
+  ],
+  "stoichiometry": [
+    {
+      "rxn": "r_0001",
+      "met": "s_0004",
+      "coefficient": 1
+    },
+    {
+      "rxn": "r_0001",
+      "met": "s_0006",
+      "coefficient": -0.26856722310334208
+    },
+    {
+      "rxn": "r_0001",
+      "met": "s_0007",
+      "coefficient": -0.731432776896658
+    },
+    {
+      "rxn": "r_0002",
+      "met": "s_0001",
+      "coefficient": -1
+    },
+    {
+      "rxn": "r_0002",
+      "met": "s_0003",
+      "coefficient": 1
+    },
+    {
+      "rxn": "r_0002",
+      "met": "s_0004",
+      "coefficient": -1
+    },
+    {
+      "rxn": "r_0002",
+      "met": "s_0005",
+      "coefficient": 1
+    },
+    {
+      "rxn": "r_0003",
+      "met": "s_0001",
+      "coefficient": -0.0015010981446011153
+    },
+    {
+      "rxn": "r_0003",
+      "met": "s_0003",
+      "coefficient": -0.0039298662892367853
+    },
+    {
+      "rxn": "r_0003",
+      "met": "s_0008",
+      "coefficient": 1
+    }
+  ]
+}

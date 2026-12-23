@@ -85,11 +85,9 @@ def test_merge_compartments_preserves_gpr_and_subsystem():
     m.reactions.r_c.subsystem = "carbo"
     merged, _, _ = merge_compartments(m)
     survivor = next(r for r in merged.reactions if r.id in {"r_c", "r_m"})
-    # The survivor keeps its gene rule + subsystem (cobra may sometimes lose them
-    # through copy; we set them explicitly).
-    assert survivor.gene_reaction_rule in {"g1", "g2"}
-    if survivor.id == "r_c":
-        assert survivor.subsystem == "carbo"
+    assert survivor.id == "r_c"
+    assert survivor.gene_reaction_rule == "g1 or g2"  # the isozymes of both duplicates
+    assert survivor.subsystem == "carbo"
 
 
 def test_merge_compartments_keeps_single_met_reactions_when_asked():
@@ -158,14 +156,22 @@ def test_merge_compartments_deduplicate_off_keeps_both():
     assert {"r_c", "r_m"} <= {r.id for r in merged.reactions}
 
 
-def test_merge_compartments_default_key_cannot_unify_name_keyed_model():
-    """On yeast-GEM-style ids (different id per compartment, shared only by name), the default
-    suffix-stripping key leaves every metabolite distinct — nothing collapses. This is the failure
-    the base_metabolite override exists to fix."""
-    merged, deleted, _ = merge_compartments(_name_keyed_model())
-    # nothing unifies (4 distinct species); each metabolite keeps its own id.
-    assert {x.id for x in merged.metabolites} == {"s_1", "s_2", "s_3", "s_4"}
-    assert deleted == []  # tr_A (s_1 -> s_2) still spans two distinct mets, not collapsed
+def test_merge_compartments_default_key_is_the_name():
+    """yeast-GEM-style ids differ per compartment and share only the name; the default key merges
+    them, as RAVEN's mergeCompartments does."""
+    merged, deleted, dupes = merge_compartments(_name_keyed_model())
+    assert {x.id for x in merged.metabolites} == {"s_1", "s_3"}
+    assert deleted == ["tr_A"]
+    assert dupes == ["r_m"]
+
+
+def test_merge_compartments_default_key_without_names_is_the_base_id():
+    m = _two_compartment_model()
+    for met in m.metabolites:
+        met.name = ""
+    merged, deleted, dupes = merge_compartments(m)
+    assert {x.id for x in merged.metabolites} == {"A_c", "B_c"}
+    assert (deleted, dupes) == (["tr_A"], ["r_m"])
 
 
 def test_merge_compartments_base_metabolite_unifies_by_name():
@@ -182,7 +188,7 @@ def test_merge_compartments_base_metabolite_unifies_by_name():
     assert (set(dupes) | (surviving & {"r_c", "r_m"})) == {"r_c", "r_m"}
     # The survivor keeps a real gene rule.
     survivor = next(r for r in merged.reactions if r.id in {"r_c", "r_m"})
-    assert survivor.gene_reaction_rule in {"g1", "g2"}
+    assert survivor.gene_reaction_rule == "g1 or g2"
 
 
 def test_merge_by_name_inherits_legal_ids_despite_punctuated_names():
@@ -283,6 +289,9 @@ def test_merge_compartments_stores_the_own_id_when_two_base_ids_coincide():
     m.add_metabolites([cobra.Metabolite("X_c", name="X", compartment="c"),
                        cobra.Metabolite("X_m", name="X mito", compartment="m"),
                        cobra.Metabolite("Y_c", name="Y", compartment="c")])
+    r = cobra.Reaction("R")
+    m.add_reactions([r])
+    r.add_metabolites({"X_c": -1, "X_m": -1, "Y_c": 1})
     merged, _, _ = merge_compartments(m, base_metabolite=lambda x: x.name)
     assert {x.id: x.notes[MERGED_BASE_ID_NOTE] for x in merged.metabolites} == {
         "X_c": "X_c", "X_m": "X_m", "Y_c": "Y"}
@@ -358,3 +367,60 @@ def test_copy_to_compartment_custom_suffix():
     out, new_rxns, _ = copy_to_compartment(m, ["r_c"], "p", id_suffix="copy1")
     assert new_rxns == ["r_c_copy1"]
     assert "A_copy1" in [x.id for x in out.metabolites]
+
+
+def test_merge_and_copy_keep_annotations_and_gene_names():
+    m = _two_compartment_model()
+    m.reactions.r_c.annotation = {"ec-code": ["1.1.1.1"]}
+    m.genes.g1.name = "GENE1"
+    merged, _, _ = merge_compartments(m)
+    assert merged.reactions.r_c.annotation == {"ec-code": ["1.1.1.1"]}
+    assert merged.genes.g1.name == "GENE1"
+    copied, new, _ = copy_to_compartment(m, ["r_c"], "p")
+    assert copied.reactions.get_by_id(new[0]).annotation == {"ec-code": ["1.1.1.1"]}
+
+
+def test_merge_compartments_leaves_out_unused_metabolites():
+    m = _two_compartment_model()
+    m.add_metabolites([cobra.Metabolite("U_c", name="U", compartment="c")])
+    merged, _, _ = merge_compartments(m)
+    assert "U_c" not in merged.metabolites
+
+
+def test_merge_compartments_gives_duplicates_the_widest_bounds():
+    m = _two_compartment_model()
+    m.reactions.r_c.bounds = (0, 5)
+    with pytest.warns(UserWarning, match="different upper bounds"):
+        merged, _, dupes = merge_compartments(m)
+    assert dupes == ["r_m"]
+    assert merged.reactions.r_c.bounds == (0, 1000)
+
+
+def test_copy_to_compartment_uses_the_metabolite_with_the_same_name():
+    """yeast-GEM ids carry no compartment, so the copy of A in p is found by its name."""
+    m = _name_keyed_model()
+    m.add_metabolites([cobra.Metabolite("s_9", name="A", compartment="p")])
+    out, new_rxns, new_mets = copy_to_compartment(m, ["r_c"], "p")
+    assert [x.id for x in out.metabolites if (x.name, x.compartment) == ("A", "p")] == ["s_9"]
+    assert out.metabolites.s_9 in out.reactions.get_by_id(new_rxns[0]).metabolites
+    assert len(new_mets) == 1  # only B is new in p
+
+
+def test_copy_to_compartment_keeps_the_name_of_an_empty_compartment():
+    m = _two_compartment_model()
+    m.compartments = {"p": "peroxisome"}
+    out, _, _ = copy_to_compartment(m, ["r_c"], "p")
+    assert out.compartments["p"] == "peroxisome"
+
+
+@pytest.mark.parametrize("delete_original", [False, True])
+def test_copy_to_compartment_leaves_out_a_transport_into_that_compartment(delete_original):
+    """The copy of A_c <=> A_m in m would be a reaction without metabolites."""
+    m = _two_compartment_model()
+    with pytest.warns(UserWarning, match="tr_A"):
+        out, new_rxns, new_mets = copy_to_compartment(
+            m, ["r_c", "tr_A"], "m", delete_original=delete_original)
+    assert new_rxns == ["r_c_m"]
+    assert new_mets == []
+    assert "tr_A" in out.reactions
+    assert ("r_c" in out.reactions) is not delete_original

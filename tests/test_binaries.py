@@ -313,3 +313,181 @@ def test_a_cached_bundle_is_repaired_rather_than_trusted(tmp_path, monkeypatch):
 
     assert again == fetched, "expected the cached copy, not a fresh download"
     assert again.stat().st_mode & stat.S_IXUSR
+
+
+# --------------------------------------------------------------------------- #
+# Bundles of shared libraries (ensure_bundle)
+# --------------------------------------------------------------------------- #
+def _registry(url, sha):
+    key = binaries.platform_key()
+    return {
+        "polytopesolver": {
+            "version": "t1",
+            "provides": ["libpolytopesolver4"],
+            "platforms": {key: {"url": url, "sha256": sha}},
+        }
+    }
+
+
+def test_ensure_bundle_downloads_verifies_and_caches(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    archive = tmp_path / "b.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("libpolytopesolver4.so", b"x")
+        zf.writestr("libpolytopesolver4SSE.so", b"x")
+    reg = _registry(archive.as_uri(), binaries._sha256(archive))
+    folder = binaries.ensure_bundle("polytopesolver", registry=reg)
+    assert (folder / "libpolytopesolver4.so").is_file()
+    archive.unlink()  # the second call needs no download
+    assert binaries.ensure_bundle("polytopesolver", registry=reg) == folder
+
+
+def test_ensure_bundle_rejects_a_wrong_checksum(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    archive = tmp_path / "b.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("libpolytopesolver4.so", b"x")
+    with pytest.raises(ValueError, match="SHA256 mismatch"):
+        binaries.ensure_bundle("polytopesolver", registry=_registry(archive.as_uri(), "0" * 64))
+
+
+def test_ensure_bundle_unknown_bundle_or_platform(monkeypatch):
+    with pytest.raises(FileNotFoundError, match="No bundle"):
+        binaries.ensure_bundle("polytopesolver", registry={})
+    reg = {"polytopesolver": {"version": "t1", "provides": [], "platforms": {"plan9-mips": {"url": "u", "sha256": "s"}}}}
+    with pytest.raises(FileNotFoundError, match="platform"):
+        binaries.ensure_bundle("polytopesolver", registry=reg)
+
+
+def test_ensure_bundle_leaves_no_partial_folder_after_a_failure(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    archive = tmp_path / "b.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("libpolytopesolver4.so", b"x")
+    with pytest.raises(ValueError, match="SHA256 mismatch"):
+        binaries.ensure_bundle("polytopesolver", registry=_registry(archive.as_uri(), "0" * 64))
+    # neither the final folder nor a temporary one is left, so a later run downloads again
+    assert list((tmp_path / "cache" / "raven_toolbox" / "binaries").iterdir()) == []
+
+
+def test_ensure_bundle_replaces_an_incomplete_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    archive = tmp_path / "b.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("libpolytopesolver4.so", b"x")
+    reg = _registry(archive.as_uri(), binaries._sha256(archive))
+    key = binaries.platform_key()
+    stale = tmp_path / "cache" / "raven_toolbox" / "binaries" / f"polytopesolver-t1-{key}"
+    stale.mkdir(parents=True)
+    (stale / "other.txt").write_text("left over")  # no solver file: not complete
+    folder = binaries.ensure_bundle("polytopesolver", registry=reg)
+    assert folder == stale and (folder / "libpolytopesolver4.so").is_file()
+    # the folder that was there is moved aside, not deleted in place
+    aside = list(stale.parent.glob(f"{stale.name}.old*"))
+    assert len(aside) == 1 and (aside[0] / "other.txt").is_file()
+
+
+def test_stale_temporary_and_aside_folders_are_removed_by_pid_and_age(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    import sys
+    import time
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    archive = tmp_path / "b.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("libpolytopesolver4.so", b"x")
+    reg = _registry(archive.as_uri(), binaries._sha256(archive))
+    cache = tmp_path / "cache" / "raven_toolbox" / "binaries"
+    name = f"polytopesolver-t1-{binaries.platform_key()}"
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    day_ago = time.time() - 2 * 86400
+    made = {}
+    for label, pid, age in (
+        ("dead_old_tmp", proc.pid, day_ago),
+        ("dead_old_aside", proc.pid, day_ago),
+        ("dead_young", proc.pid, time.time()),
+        ("alive_old", os.getpid(), day_ago),
+    ):
+        kind = "old" if label.endswith("aside") else "tmp"
+        folder = cache / f"{name}.{kind}{pid}-{label.encode().hex()}"
+        folder.mkdir(parents=True)
+        os.utime(folder, (age, age))
+        made[label] = folder
+    binaries.ensure_bundle("polytopesolver", registry=reg)
+    assert not made["dead_old_tmp"].exists() and not made["dead_old_aside"].exists()
+    assert made["dead_young"].exists() and made["alive_old"].exists()
+
+
+def test_ensure_bundle_uses_the_provides_list_of_the_platform(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    archive = tmp_path / "b.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("libpolytopesolver4.so", b"x")
+    reg = _registry(archive.as_uri(), binaries._sha256(archive))
+    key = binaries.platform_key()
+    reg["polytopesolver"]["provides"] = ["libpolytopesolver4", "cpuInfo"]
+    with pytest.raises(FileNotFoundError, match="lacks files"):
+        binaries.ensure_bundle("polytopesolver", registry=reg)
+    reg["polytopesolver"]["platforms"][key]["provides"] = ["libpolytopesolver4"]
+    folder = binaries.ensure_bundle("polytopesolver", registry=reg)
+    assert (folder / "libpolytopesolver4.so").is_file()
+
+
+def test_process_alive_tells_a_running_process_from_an_ended_one():
+    import subprocess
+    import sys
+
+    assert binaries.process_alive(os.getpid())
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    assert not binaries.process_alive(proc.pid)
+
+
+class _FakeKernel32:
+    """The three functions of the Windows API that the process test uses."""
+
+    def __init__(self, handle, exit_code=0, exit_code_ok=True):
+        self.handle, self.exit_code, self.exit_code_ok = handle, exit_code, exit_code_ok
+        self.closed = []
+        self.opened_with = None
+
+    def OpenProcess(self, access, inherit, pid):  # noqa: N802
+        self.opened_with = (access, inherit, pid)
+        return self.handle
+
+    def GetExitCodeProcess(self, handle, ref):  # noqa: N802
+        ref._obj.value = self.exit_code
+        return self.exit_code_ok
+
+    def CloseHandle(self, handle):  # noqa: N802
+        self.closed.append(handle)
+
+
+def test_windows_process_test_reads_the_exit_code_and_does_not_signal(monkeypatch):
+    import ctypes
+
+    alive = _FakeKernel32(handle=1234, exit_code=259)
+    assert binaries._windows_process_alive(42, alive)
+    assert alive.opened_with == (0x1000, False, 42)  # query rights only, no right to end the process
+    assert len(alive.closed) == 1
+    ended = _FakeKernel32(handle=1234, exit_code=0)
+    assert not binaries._windows_process_alive(42, ended)
+    assert len(ended.closed) == 1
+    unreadable = _FakeKernel32(handle=1234, exit_code_ok=False)
+    assert binaries._windows_process_alive(42, unreadable)
+    # no handle: access denied means that the process exists, an invalid id (87) that it does not
+    gone = _FakeKernel32(handle=None)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 87, raising=False)
+    assert not binaries._windows_process_alive(42, gone)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
+    assert binaries._windows_process_alive(42, gone)
+
+
+def test_process_alive_does_not_use_os_kill_on_windows(monkeypatch):
+    calls = []
+    monkeypatch.setattr(binaries, "_is_windows", lambda: True)
+    monkeypatch.setattr(binaries, "_windows_process_alive", lambda pid: calls.append(pid) or True)
+    monkeypatch.setattr(binaries.os, "kill", lambda *a: pytest.fail("os.kill ends a process on Windows"))
+    assert binaries.process_alive(7) and calls == [7]

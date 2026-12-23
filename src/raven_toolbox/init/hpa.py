@@ -23,7 +23,7 @@ and for RNA-seq data:
 .. code-block:: python
 
     rna = parse_hpa_rna("rna_tissue_consensus.tsv")
-    gene_scores = rna_gene_scores(rna, tissue="liver")   # ref = per-gene cross-tissue mean
+    gene_scores = rna_gene_scores(rna, tissue="liver")   # relative to 1 TPM
     rxn_scores  = score_reactions_from_genes(model, gene_scores)
 """
 from __future__ import annotations
@@ -46,7 +46,11 @@ HPA_LEVEL_SCORES: dict[str, float] = {
     "Strong": 20.0, "Moderate": 15.0, "Weak": 10.0, "Negative": -8.0,
 }
 
+#: Level (TPM) that a gene is compared with when no threshold is given, as in RAVEN's ``scoreModel``.
+DEFAULT_THRESHOLD = 1.0
+
 _HPA_HEADERS = ("Gene", "Gene name", "Tissue", "Cell type", "Level", "Reliability")
+_HPA_LEVEL_ORDER = ("High", "Medium", "Low", "Not detected")
 _HPA_RNA_HEADERS = ("Gene", "Gene name", "Tissue")  # extra TPM columns follow
 
 
@@ -94,7 +98,9 @@ def parse_hpa(path: str | Path) -> HPAData:
     The delimiter is detected automatically (HPA ships tab-separated files). The expected
     columns are ``Gene``, ``Gene name``, ``Tissue``, ``Cell type``, ``Level`` and
     ``Reliability``; a missing column raises :class:`ValueError`. Returns an
-    :class:`HPAData` with one row per (gene, tissue, cell type).
+    :class:`HPAData` with one row per (gene, tissue, cell type). When the file has several,
+    the row with the highest level is kept (High, Medium, Low, Not detected, then any other
+    level), as in RAVEN's ``parseHPA``.
 
     Parameters
     ----------
@@ -107,7 +113,10 @@ def parse_hpa(path: str | Path) -> HPAData:
         "Gene": "gene_id", "Gene name": "gene_name", "Tissue": "tissue",
         "Cell type": "celltype", "Level": "level", "Reliability": "reliability",
     })[["gene_id", "gene_name", "tissue", "celltype", "level", "reliability"]]
-    return HPAData(df.reset_index(drop=True))
+    rank = df["level"].map({level: i for i, level in enumerate(_HPA_LEVEL_ORDER)})
+    by_level = rank.fillna(len(_HPA_LEVEL_ORDER)).sort_values(kind="stable").index
+    kept = df.loc[by_level].drop_duplicates(["gene_id", "tissue", "celltype"]).sort_index()
+    return HPAData(kept.reset_index(drop=True))
 
 
 def parse_hpa_rna(path: str | Path) -> HPARnaData:
@@ -160,26 +169,13 @@ def level_score_table(level_scores: Mapping[str, float]) -> dict[str, float]:
     return table
 
 
-def check_levels(df: pd.DataFrame, table: Mapping[str, float]) -> None:
-    """Raise :class:`ValueError` for a level in ``df`` that the upper-cased ``table`` lacks.
-
-    All rows count, whichever tissue is scored, as RAVEN's ``scoreModel`` checks every level of
-    ``hpaData.levels``.
-    """
-    unknown = sorted({str(level) or "<blank>" for level in df["level"]
-                      if str(level).upper() not in table})
-    if unknown:
-        raise ValueError("There are expression level categories that do not match the level scores: "
-                         + ", ".join(unknown))
-
-
 def hpa_gene_scores(
     hpa: HPAData,
     tissue: str,
     celltype: str | None = None,
     *,
     level_scores: Mapping[str, float] | None = None,
-    multiple_celltype: str = "best",
+    multiple_celltype: str = "max",
 ) -> dict[str, float]:
     """Numeric gene scores from HPA levels for one ``tissue`` (optionally one ``celltype``).
 
@@ -188,8 +184,9 @@ def hpa_gene_scores(
     are compared case-insensitively, and when the table has several names that differ only in
     case, the first one is used. Genes absent from the tissue are omitted from the output;
     :func:`score_reactions_from_genes` then assigns ``no_gene_score`` to a reaction whose genes
-    are all absent. A level that occurs anywhere in ``hpa`` and is not in the score table raises
-    :class:`ValueError`, whichever tissue is scored. A tissue or cell type that ``hpa`` does not
+    are all absent. Rows with a level that is not in the score table (HPA files contain, for
+    example, ``N/A`` and ``Not representative``) are left out with a warning; when no level of
+    ``hpa`` is in the table, :class:`ValueError` is raised. A tissue or cell type that ``hpa`` does not
     contain gives an empty result. RAVEN raises only when neither the HPA nor the RNA data
     contain it; that check needs both data sets and is not made here.
 
@@ -206,23 +203,31 @@ def hpa_gene_scores(
         Keyword-only; default ``None``, which uses :data:`HPA_LEVEL_SCORES`; an empty mapping
         does too, as RAVEN's ``hpaLevelScores``. Score of each HPA level name.
     multiple_celltype : str
-        Keyword-only; default ``"best"``. Selects how the scores of several cell types of a
-        tissue that carry the gene are combined: ``"best"`` is the maximum score (RAVEN
-        default) and ``"average"`` is the mean over the cell types. Any other value raises
-        :class:`ValueError`.
+        Keyword-only; default ``"max"``. Selects how the scores of several cell types of a
+        tissue that carry the gene are combined: ``"max"`` (or ``"best"``) is the maximum score,
+        the default of RAVEN, and ``"average"`` is the mean over the cell types. Any other value
+        raises :class:`ValueError`.
     """
-    if multiple_celltype not in ("best", "average"):
-        raise ValueError(f"multiple_celltype must be 'best' or 'average'; got {multiple_celltype!r}")
+    agg = {"max": "max", "best": "max", "average": "mean"}.get(multiple_celltype)
+    if agg is None:
+        raise ValueError(f"multiple_celltype must be 'max' or 'average'; got {multiple_celltype!r}")
     scores_table = level_score_table(level_scores or HPA_LEVEL_SCORES)
-    check_levels(hpa.df, scores_table)
+    scores = hpa.df["level"].astype(str).str.upper().map(scores_table).astype(float)
+    if len(scores) and scores.isna().all():
+        raise ValueError("None of the expression levels has a score: "
+                         + ", ".join(sorted(set(hpa.df["level"].astype(str)))))
 
-    sub = hpa.df.loc[hpa.df["tissue"].astype(str).str.upper() == tissue.upper()].copy()
+    selected = hpa.df["tissue"].astype(str).str.upper() == tissue.upper()
     if celltype:
-        sub = sub.loc[sub["celltype"].astype(str).str.upper() == celltype.upper()]
-    sub["score"] = sub["level"].map(lambda level: scores_table[str(level).upper()]).astype(float)
+        selected &= hpa.df["celltype"].astype(str).str.upper() == celltype.upper()
+    sub = hpa.df.loc[selected].assign(score=scores[selected])
+    left_out = sub.loc[sub["score"].isna(), "level"].astype(str)
+    if len(left_out):
+        warnings.warn(f"{len(left_out)} rows of tissue {tissue!r} have an expression level without a "
+                      f"score and are left out: {', '.join(sorted(set(left_out)))}", stacklevel=2)
+        sub = sub.dropna(subset=["score"])
     if sub.empty:
         return {}
-    agg = {"best": "max", "average": "mean"}[multiple_celltype]
     return sub.groupby("gene_id")["score"].agg(agg).to_dict()
 
 
@@ -230,7 +235,7 @@ def rna_gene_scores(
     rna: HPARnaData,
     tissue: str,
     *,
-    reference: Mapping[str, float] | float | None = None,
+    reference: Mapping[str, float] | float | None = DEFAULT_THRESHOLD,
     factor: float = 5.0,
     max_score: float = 10.0,
     min_score: float = -5.0,
@@ -239,11 +244,10 @@ def rna_gene_scores(
 
     Wrapper around :func:`raven_toolbox.init.score.gene_scores_from_expression` (the same
     ``5·ln(TPM/reference)`` scoring with clamping that is used elsewhere). The function selects
-    the tissue, derives a reference if none is given (the per-gene mean TPM over all tissues,
-    RAVEN's default for ``arrayData.threshold``), and returns ``{gene_id: score}``. As in RAVEN's
+    the tissue and returns ``{gene_id: score}``. As in RAVEN's
     ``scoreModel``, the tissue is compared case-insensitively; when ``rna`` has several names
     that differ only in case, the highest TPM of a gene over those names is used (RAVEN's
-    default ``multipleCellScoring='best'``). A tissue that is not in ``rna`` raises
+    default ``multipleCellScoring='max'``). A tissue that is not in ``rna`` raises
     :class:`ValueError`.
 
     Parameters
@@ -253,8 +257,10 @@ def rna_gene_scores(
     tissue : str
         Tissue to score, compared case-insensitively with the ``tissue`` column of ``rna``.
     reference : Mapping[str, float] or float or None
-        Keyword-only. Per-gene reference TPM, or one threshold for all genes. The default
-        ``None`` uses the mean TPM of each gene over all tissues.
+        Keyword-only. Per-gene reference TPM, or one threshold for all genes. The default is
+        1.0, which ``None`` gives too. It has changed from the mean TPM of each gene over all
+        tissues, to follow the standard for ftINIT (see
+        :class:`~raven_toolbox.init.model_scores.TranscrData`).
     factor : float
         Keyword-only; default 5.0. Multiplies ``ln(TPM/reference)``.
     max_score : float
@@ -266,7 +272,7 @@ def rna_gene_scores(
     if not matches:
         raise ValueError(f"tissue {tissue!r} not in dataset (tissues: {rna.tissues()})")
     if reference is None:
-        reference = rna.df.groupby("gene_id")["tpm"].mean().to_dict()
+        reference = DEFAULT_THRESHOLD
     sub = rna.df.loc[rna.df["tissue"].isin(matches), ["gene_id", "tpm"]]
     expression = sub.groupby("gene_id")["tpm"].max().to_dict()
     return gene_scores_from_expression(expression, reference,

@@ -11,12 +11,13 @@ isozyme group pruned.
 from __future__ import annotations
 
 import ast
+import math
 from collections.abc import Mapping
 
 import cobra
 from cobra.manipulation import remove_genes
 
-from raven_toolbox.utils.gpr import resolve_aggregators, set_gene_rule
+from raven_toolbox.utils.gpr import resolve_aggregators, set_gene_rule, unique_operands
 
 
 def _prune(node, scores, iso, cplx, ties: list) -> tuple[str | None, float | None]:
@@ -26,11 +27,12 @@ def _prune(node, scores, iso, cplx, ties: list) -> tuple[str | None, float | Non
     one of several alternatives that share the best score.
     """
     if isinstance(node, ast.Name):
-        return node.id, scores.get(node.id)  # None = unscored (NaN: never removed)
+        score = scores.get(node.id)
+        return node.id, None if score is None or math.isnan(score) else score  # None = unscored
     if not isinstance(node, ast.BoolOp):
         return None, None
 
-    pruned = [_prune(v, scores, iso, cplx, ties) for v in node.values]
+    pruned = [_prune(v, scores, iso, cplx, ties) for v in unique_operands(node)]
     children: list[tuple[str, float | None]] = [(s, sc) for s, sc in pruned if s is not None]
 
     if isinstance(node.op, ast.And):  # complex: keep every subunit, prune nested ORs
@@ -70,10 +72,10 @@ def remove_low_score_genes(
     model : cobra.Model
         The model to prune. It is not changed.
     gene_scores : Mapping[str, float]
-        Gene id to score. Genes absent from it are unscored and never removed.
+        Gene id to score. Genes absent from it or scored NaN are unscored and never removed.
     isozyme_scoring, complex_scoring : str
         How the scores of OR alternatives and of complex subunits are aggregated
-        (``"max"`` and ``"min"`` by default).
+        (``"max"`` and ``"min"`` by default). A gene that is named twice counts once.
     tied_reactions : list of str, optional
         When a list is given, the ids of the reactions in which an OR rule with only
         negative alternatives was cut to one of several alternatives with the same

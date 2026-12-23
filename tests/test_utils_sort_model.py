@@ -153,16 +153,41 @@ def test_reaction_order_search_reverses_reversible_reactions_when_it_helps():
     assert max(scores) == 3
 
 
-def test_reaction_order_search_keeps_a_single_reversible_reaction_as_it_is():
-    # As in sortModel.m, the search reverses a reaction only when the subsystem has more than one reversible reaction.
+def test_reaction_order_search_reverses_the_only_reversible_reaction_when_it_helps():
     m = _reversible_chain()
-    m.reactions.R3.bounds = (0, 1000)
-    for seed in range(5):
-        c = sort_model(m.copy(), sort_reaction_order=True, seed=seed)
-        assert _coefficients(c, "R2") == {"A_c": 1, "B_c": -1}
+    r3 = m.reactions.R3
+    r3.add_metabolites({met: -2 * c for met, c in r3.metabolites.items()})  # B --> C
+    r3.bounds = (0, 1000)
+    assert subsystem_order_scores(m)["S"] == 2
+    c = sort_model(m, sort_reaction_order=True, seed=1)
+    assert _coefficients(c, "R2") == {"A_c": -1, "B_c": 1}
+    assert subsystem_order_scores(c)["S"] == 3
 
 
 @pytest.mark.parametrize("flag", ["sort_reversible", "sort_met_name"])
 def test_returns_the_same_model(flag):
     m = _toy()
     assert sort_model(m, **{flag: True}) is m
+
+
+def test_reversing_a_reaction_mirrors_its_bounds_and_objective():
+    m = cobra.Model("m")
+    a, b = (cobra.Metabolite(f"{x}_c", name=x, compartment="c") for x in "ab")
+    r = cobra.Reaction("R")
+    m.add_reactions([r])
+    r.add_metabolites({b: -1, a: 1})
+    r.bounds = (-10, 1000)
+    r.objective_coefficient = 1
+    sort_model(m, sort_reversible=True)
+    assert {x.id: c for x, c in r.metabolites.items()} == {"a_c": -1, "b_c": 1}
+    assert r.bounds == (-1000, 10)
+    assert r.objective_coefficient == -1
+
+
+def test_reversing_a_reaction_negates_its_delta_g():
+    m = _reversible_chain()
+    m.reactions.R2.notes["deltaG"] = "-7.5"  # A is a product, so the reaction is reversed
+    m.reactions.R1.notes["deltaG"] = "2.0"  # irreversible
+    sort_model(m, sort_reversible=True)
+    assert m.reactions.R2.notes["deltaG"] == "7.5"
+    assert m.reactions.R1.notes["deltaG"] == "2.0"

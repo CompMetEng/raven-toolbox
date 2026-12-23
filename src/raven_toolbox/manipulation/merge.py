@@ -16,9 +16,10 @@ import warnings
 from collections.abc import Iterable
 
 import cobra
-from cobra import Gene, Metabolite, Model, Reaction
+from cobra import Metabolite, Model, Reaction
 
-from raven_toolbox.utils.gpr import set_gene_rule
+from raven_toolbox.utils.gpr import copy_gene, set_gene_rule
+from raven_toolbox.utils.parse import name_compartment
 
 
 def _unique_id(existing, base: str, suffix: str) -> str:
@@ -46,9 +47,11 @@ def merge_models(
     models
         The models to merge (two or more). A single model is returned as a copy.
     match_by
-        How metabolites are unified across models: ``"name"`` (default) treats
+        How the metabolites of each model are matched with those of the models before it:
+        ``"name"`` (default) treats
         metabolites with the same name and compartment as identical (IDs
-        are ignored); ``"id"`` matches by metabolite ID. When matched metabolites have
+        are ignored); ``"id"`` matches by metabolite ID. Metabolites of one model are not matched
+        with each other, as in RAVEN. When matched metabolites have
         different formulas or charges, a warning is issued and the first metabolite is kept.
     track_origin
         If True (default), record the ``id`` of the source model in the ``notes['origin']`` of
@@ -59,7 +62,8 @@ def merge_models(
     cobra.Model
         A new merged model (``id="MERGED"``). Reactions are not de-duplicated:
         as in RAVEN, every reaction from every model is kept, and a colliding ID is
-        renamed ``id_<sourceid>``. The objective direction is that of the first model.
+        renamed ``id_<sourceid>``. The objective direction and the solver are those of the first
+        model.
     """
     models = list(models)
     if not models:
@@ -70,13 +74,14 @@ def merge_models(
         return models[0].copy()
 
     merged = Model("MERGED")
+    merged.solver = models[0].problem
     merged.objective_direction = models[0].objective_direction
     comp_names: dict[str, str] = {}
     objective: dict[Reaction, float] = {}
-    met_lookup: dict = {}  # name/comp or id key -> merged Metabolite
+    met_lookup: dict = {}  # name/comp or id key -> Metabolite merged from an earlier model
 
     def met_key(met: Metabolite):
-        return (met.name, met.compartment) if match_by == "name" else met.id
+        return name_compartment(met) if match_by == "name" else met.id
 
     def ensure_metabolite(src: Metabolite, origin: str) -> Metabolite:
         key = met_key(src)
@@ -116,7 +121,6 @@ def merge_models(
         if track_origin:
             new_met.notes.setdefault("origin", origin)
         merged.add_metabolites([new_met])
-        met_lookup[key] = new_met
         return new_met
 
     for model in models:
@@ -128,15 +132,12 @@ def merge_models(
 
         # Every metabolite and gene of the model, in the model's order, before the reactions
         # that use them: unused ones are kept, and the order does not depend on the reactions.
-        for met in model.metabolites:
-            ensure_metabolite(met, origin)
+        target = {met: ensure_metabolite(met, origin) for met in model.metabolites}
+        for met, merged_met in target.items():
+            met_lookup.setdefault(met_key(met), merged_met)
         for gene in model.genes:
             if gene.id not in merged.genes:
-                new_gene = Gene(gene.id, name=gene.name)
-                new_gene.annotation = copy.deepcopy(gene.annotation)
-                new_gene.notes = copy.deepcopy(gene.notes)
-                merged.genes.append(new_gene)
-                new_gene._model = merged
+                copy_gene(gene, merged)
 
         new_rxns: list[Reaction] = []
         for rxn in model.reactions:
@@ -148,9 +149,10 @@ def merge_models(
         merged.add_reactions(new_rxns)  # one batch — per-reaction adds are super-linear at scale
 
         for rxn, new_rxn in zip(model.reactions, new_rxns, strict=True):
-            new_rxn.add_metabolites(
-                {ensure_metabolite(m, origin): coef for m, coef in rxn.metabolites.items()}
-            )
+            coeffs: dict[Metabolite, float] = {}
+            for met, coef in rxn.metabolites.items():  # two can match one earlier metabolite
+                coeffs[target[met]] = coeffs.get(target[met], 0.0) + coef
+            new_rxn.add_metabolites(coeffs)
             if rxn.gene_reaction_rule:
                 set_gene_rule(new_rxn, rxn.gpr)
             new_rxn.annotation = copy.deepcopy(rxn.annotation)

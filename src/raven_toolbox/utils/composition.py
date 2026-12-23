@@ -14,6 +14,8 @@ from dataclasses import dataclass
 
 import cobra
 
+from raven_toolbox.utils.parse import species_name
+
 __all__ = ["GuessCompositionResult", "guess_composition"]
 
 _ZERO_TOL = 1e-12
@@ -68,7 +70,9 @@ def guess_composition(
     Modifies ``model`` in place: resolved metabolites get their ``formula``
     (and ``elements``) set. Metabolites sharing a name (for example the same
     compound in different compartments) are resolved and assigned together,
-    since composition does not depend on compartment.
+    since composition does not depend on compartment. A metabolite without a formula takes the
+    one of the first metabolite with the same name that has one; a formula that is in the model
+    is not changed.
 
     Parameters
     ----------
@@ -85,7 +89,7 @@ def guess_composition(
     -----
     The result is correct only if the existing formulas and reactions are
     correct. A warning is issued if a metabolite would need inconsistent
-    compositions from different reactions, so the function can also check a
+    compositions from different reactions, or a negative number of atoms, so the function can also check a
     model for such errors. Wrong pre-existing formulas are not detected by a
     successful completion.
 
@@ -96,26 +100,34 @@ def guess_composition(
 
     A metabolite instance that does not participate in any reaction
     contributes nothing either way: it does not resolve the name and does not
-    block a resolution reached through a different compartment instance.
+    block a resolution reached through a different compartment instance. The same applies to
+    a reaction without other elements, such as an exchange reaction.
     """
     rxn_index = {rxn.id: i for i, rxn in enumerate(model.reactions)}
-    met_index = {met.id: i for i, met in enumerate(model.metabolites)}
+    by_name: dict[str, list[cobra.Metabolite]] = defaultdict(list)
+    for met in model.metabolites:
+        by_name[species_name(met)].append(met)
 
-    original_missing = {met.name for met in model.metabolites if not met.formula}
+    original_missing = {species_name(met) for met in model.metabolites if not met.formula}
     guessed: list[str] = []
+    for name in sorted(original_missing):
+        known = next((met.formula for met in by_name[name] if met.formula), None)
+        if known is None:
+            continue
+        for met in by_name[name]:
+            met.formula = met.formula or known
+        if print_results:
+            print(f'Predicted composition for "{name}" to be {known}')
+        guessed.append(name)
 
     predicted = True
     while predicted:
         predicted = False
         known_elements = {met.id: _known_elements(met) for met in model.metabolites}
-        missing_names = sorted({met.name for met in model.metabolites if not met.formula})
+        missing_names = sorted({species_name(met) for met in model.metabolites if not met.formula})
 
         for name in missing_names:
-            instances = sorted(
-                (met for met in model.metabolites if met.name == name),
-                key=lambda m: met_index[m.id],
-            )
-
+            instances = by_name[name]
             current_comp: dict[str, float] | None = None
             status = "missing"
 
@@ -137,13 +149,14 @@ def guess_composition(
                     if not all_known:
                         continue
 
-                    comp = {el: v for el, v in net.items() if abs(v) > _ZERO_TOL}
-                    signs = {v > 0 for v in comp.values()}
-                    if len(signs) > 1:
+                    # the number of each atom that balances the reaction
+                    atoms = {el: -v / coeff for el, v in net.items() if abs(v) > _ZERO_TOL}
+                    if not atoms:  # an exchange reaction, or the other metabolites cancel out
+                        continue
+                    if min(atoms.values()) < 0:
                         status = "contradiction"
                         break
 
-                    atoms = {el: abs(v) / abs(coeff) for el, v in comp.items()}
                     if current_comp is None:
                         current_comp = atoms
                     keys = set(current_comp) | set(atoms)

@@ -40,6 +40,7 @@ def _template():
             {"id": "R_iso", "equation": "b --> d", "gene_reaction_rule": "tg2 or tg3"},
             {"id": "R_cplx", "equation": "a --> d", "gene_reaction_rule": "tg4 and tg5"},
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     return m
 
@@ -105,7 +106,8 @@ def test_complex_policy_drop_removes_reaction():
 def _one_rule_template(model_id, rxn_id, rule):
     m = cobra.Model(model_id)
     m.add_metabolites([cobra.Metabolite(x, name=x, compartment="c") for x in ("a_c", "b_c")])
-    add_reactions_from_equations(m, [{"id": rxn_id, "equation": "a_c --> b_c", "gene_reaction_rule": rule}])
+    add_reactions_from_equations(m, [{"id": rxn_id, "equation": "a_c --> b_c", "gene_reaction_rule": rule}],
+        allow_new_mets=True, allow_new_genes=True)
     return m
 
 
@@ -254,6 +256,14 @@ def _two_templates(pairs1, pairs2, rxn1="R_T1", rxn2="R_T2"):
     return [t1, t2], hits
 
 
+def test_templates_are_used_in_the_given_order_by_default():
+    """Both templates map N1; a gene gives reactions from one template unless all are combined."""
+    templates, hits = _two_templates([("Y", "N1")], [("X", "N1")])
+    assert _rules(get_model_from_homology(templates, hits, "N")) == {"R_T1": "N1"}
+    assert _rules(get_model_from_homology(templates[::-1], hits, "N")) == {"R_T2": "N1"}
+    assert _rules(get_model_from_homology(templates, hits, "N", preferred_order="all")) == {"R_T1": "N1", "R_T2": "N1"}
+
+
 def test_preferred_order_removes_a_gene_that_maps_to_a_taken_gene():
     templates, hits = _two_templates([("Y", "N1")], [("X", "N1"), ("X", "N2")])
     first = get_model_from_homology(templates, hits, "N", preferred_order=["T1", "T2"])
@@ -261,7 +271,7 @@ def test_preferred_order_removes_a_gene_that_maps_to_a_taken_gene():
     assert "X" not in first.gene_map.get("T2", {})
     second = get_model_from_homology(templates, hits, "N", preferred_order=["T2", "T1"])
     assert _rules(second) == {"R_T2": "N1 or N2"}
-    assert _rules(get_model_from_homology(templates, hits, "N")) == {"R_T1": "N1", "R_T2": "N1 or N2"}
+    assert _rules(get_model_from_homology(templates, hits, "N", preferred_order="all")) == {"R_T1": "N1", "R_T2": "N1 or N2"}
 
 
 def test_preferred_order_without_shared_genes_merges_in_given_order():
@@ -275,7 +285,8 @@ def test_preferred_order_without_shared_genes_merges_in_given_order():
 def test_preferred_order_retains_the_orphan_subunit_of_a_complex():
     t1 = _one_rule_template("T1", "R_T1", "Y")
     t2 = _one_rule_template("T2", "R_T2", "X or Z")
-    add_reactions_from_equations(t2, [{"id": "R_T3", "equation": "b_c --> a_c", "gene_reaction_rule": "X and Z"}])
+    add_reactions_from_equations(t2, [{"id": "R_T3", "equation": "b_c --> a_c", "gene_reaction_rule": "X and Z"}],
+        allow_new_mets=True, allow_new_genes=True)
     hits = pd.concat(
         [make_ortholog_hits([("Y", "N1")], "T1", "N"),
          make_ortholog_hits([("X", "N1"), ("Z", "N3")], "T2", "N")],
@@ -339,6 +350,7 @@ def _template_with_extras():
     m.add_metabolites(cobra.Metabolite("e", name="E", compartment="c"))
     add_reactions_from_equations(
         m, [{"id": "R_free", "equation": "d --> e"}], allow_new_mets=False,
+        allow_new_genes=True,
     )
     m.reactions.R_single.notes = {"references": "PMID:1", "confidence_score": 4}
     m.notes = {"metaData": {"id": "templateGEM", "version": "9.9.9"}, "version": "9.9.9", "keep": "me"}
@@ -385,3 +397,72 @@ def test_draft_does_not_inherit_template_version_and_date():
     hits = make_ortholog_hits([("tg1", "ng1")], "templateGEM", "bug")
     res = get_model_from_homology([_template_with_extras()], hits, "bug")
     assert res.model.notes == {"keep": "me"}
+
+
+def _one_gene_template(model_id, genes):
+    """A template with the reaction ``R_<gene>`` for each gene."""
+    model = cobra.Model(model_id)
+    model.add_metabolites([cobra.Metabolite(x, name=x, compartment="c") for x in ("a", *genes)])
+    add_reactions_from_equations(
+        model, [{"id": f"R_{g}", "equation": f"a --> {g}", "gene_reaction_rule": g} for g in genes],
+        allow_new_mets=True, allow_new_genes=True)
+    return model
+
+
+def test_preferred_order_leaves_a_gene_to_the_third_template_when_the_second_loses_it():
+    """b1 of B maps to N1, taken by A, and to N2. B loses b1, so N2 is free for C."""
+    templates = [_one_gene_template("A", ["a1"]), _one_gene_template("B", ["b1"]),
+                 _one_gene_template("C", ["c1"])]
+    hits = pd.concat([make_ortholog_hits([("a1", "N1")], "A", "N"),
+                      make_ortholog_hits([("b1", "N1"), ("b1", "N2")], "B", "N"),
+                      make_ortholog_hits([("c1", "N2")], "C", "N")], ignore_index=True)
+    result = get_model_from_homology(templates, hits, "N", preferred_order=["A", "B", "C"])
+    assert _rules(result) == {"R_a1": "N1", "R_c1": "N2"}
+
+
+def test_preferred_order_without_a_template_raises():
+    templates = [_one_gene_template("A", ["a1"]), _one_gene_template("B", ["b1"])]
+    hits = pd.concat([make_ortholog_hits([("a1", "N1")], "A", "N"),
+                      make_ortholog_hits([("b1", "N2")], "B", "N")], ignore_index=True)
+    with pytest.raises(ValueError, match=r"does not contain the templates \['B'\]"):
+        get_model_from_homology(templates, hits, "N", preferred_order=["A"])
+
+
+def test_templates_with_the_same_id_raise():
+    with pytest.raises(ValueError, match="different model ids"):
+        get_model_from_homology([_one_gene_template("A", ["a1"]), _one_gene_template("A", ["b1"])],
+                                make_ortholog_hits([("a1", "N1")], "A", "N"), "N")
+
+
+def test_only_genes_in_models_compares_with_the_template_of_the_hit():
+    """Two versions of one species: x is in the hits of both and only in the model of B."""
+    templates = [_one_gene_template("A", ["a1"]), _one_gene_template("B", ["x"])]
+    rows = [("A", "a1", 90), ("A", "x", 200), ("B", "x", 200)]
+    hits = pd.concat([make_ortholog_hits([(gene, "N1")], mid, "N").assign(bitscore=score)
+                      for mid, gene, score in rows], ignore_index=True)
+    result = get_model_from_homology(templates, hits, "N", strictness=3, only_genes_in_models=True,
+                                     preferred_order="all")
+    assert _rules(result) == {"R_a1": "N1", "R_x": "N1"}
+
+
+def test_template_with_other_gene_ids_raises():
+    with pytest.raises(ValueError, match="less than 5 %"):
+        get_model_from_homology(_one_gene_template("A", ["a1"]),
+                                make_ortholog_hits([("sp|a1", "N1")], "A", "N"), "N")
+
+
+def test_references_are_kept_and_other_notes_replaced():
+    template = _one_gene_template("A", ["a1"])
+    template.reactions.R_a1.notes = {"references": "PMID:1", "note": "of A", "confidence_score": 4}
+    hits = make_ortholog_hits([("a1", "N1")], "A", "N")
+    assert get_model_from_homology(template, hits, "N").model.reactions.R_a1.notes == {
+        "references": "PMID:1", "note": "Included by get_model_from_homology",
+        "confidence_score": 2, "homology_source": "A"}
+
+
+def test_placeholder_gene_of_a_model_id_with_spaces():
+    template = _template()
+    template.id = "yeast GEM (v9)"
+    hits = make_ortholog_hits([("tg4", "N4")], template.id, "N")
+    rxn = get_model_from_homology(template, hits, "N").model.reactions.R_cplx
+    assert {g.id for g in rxn.genes} == {"N4", "OLD_yeast_GEM__v9__tg5"}

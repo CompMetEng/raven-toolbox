@@ -27,6 +27,7 @@ def model():
             {"id": "R2", "equation": "atp_c --> x_c", "gene_reaction_rule": "G3 or G4"},
             {"id": "R3", "equation": "atp_m --> adp_c"},  # no GPR (spontaneous)
         ],
+        allow_new_mets=True, allow_new_genes=True,
     )
     return m
 

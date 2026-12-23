@@ -30,21 +30,32 @@ from __future__ import annotations
 import math
 import warnings
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cobra
+from cobra.exceptions import OptimizationError
 from cobra.util import linear_reaction_coefficients
 from optlang.symbolics import Real, add, mul
 
 from raven_toolbox.localization.assign import (
     AssignmentProposal,
     GrowthCondition,
+    _add_universal_reactions,
     _base_met,
     _check_unique_keys,
     _rxn_compartment,
+    _Species,
+    _transport_id,
     apply_assignment,
 )
 from raven_toolbox.localization.scores import LocalizationScores
+from raven_toolbox.utils.milp import (
+    RAVEN_MILP_SETTINGS,
+    backend_interface,
+    default_backend,
+    solve_milp,
+)
+from raven_toolbox.utils.solver import loopless_variability, maximize, replace_infinite_bounds
 
 __all__ = ["assign_compartments"]
 
@@ -84,7 +95,7 @@ def _prepare_scope(model, scores, reactions_to_relocate, *, transportable, base_
         biomass_reaction = max(obj, key=lambda r: obj[r]).id
     if min_growth is None:
         with model:
-            model.objective = biomass_reaction
+            maximize(model, biomass_reaction)
             base_opt = model.slim_optimize(error_value=0.0)
         if not base_opt or base_opt <= 0:
             raise ValueError(
@@ -129,27 +140,6 @@ def _prepare_scope(model, scores, reactions_to_relocate, *, transportable, base_
 
 
 # --------------------------------------------------------------------------- master
-def _pin_deterministic(prob, opt) -> None:
-    """Pin solver parameters so a degenerate placement objective gives the same solution on every
-    run and on every machine. The objective is degenerate, so thread count, seed and presolve level
-    can change which co-optimal placement Gurobi returns. The function sets one thread, a fixed
-    seed, presolve level 2 (the optimizeProb default of the MATLAB port), a MIP gap of 0 (exact
-    optimum) and an integrality tolerance of 1e-9. Only the Gurobi backend is configured; other
-    backends keep their defaults."""
-    if "gurobi" not in getattr(prob, "__name__", ""):
-        return
-    try:
-        gp_model = opt.problem
-        gp_model.update()
-        gp_model.setParam("Threads", 1)
-        gp_model.setParam("Seed", 0)
-        gp_model.setParam("Presolve", 2)
-        gp_model.setParam("MIPGap", 0.0)
-        gp_model.setParam("IntFeasTol", 1e-9)
-    except Exception:  # noqa: BLE001 — reproducibility hint, never fatal
-        pass
-
-
 def _score(score_df, g: str, c: str) -> float:
     if c not in score_df.columns or g not in score_df.index:
         return 0.0
@@ -180,9 +170,9 @@ def _solve_placement_master(
     reaction's genes for the compartment chosen in ``x``, plus a prior of 1e-3 for
     ``default_compartment``. The reaction placement is then deterministic.
     """
-    model.solver  # noqa: B018 — initialise the solver so model.problem is usable
-    prob = model.problem
+    prob = backend_interface(default_backend(model.solver))
     opt = prob.Model()
+    settings = replace(RAVEN_MILP_SETTINGS, time_limit=time_limit)
     # Build the MILP in a canonical order so the solver is handed the same
     # problem every run and across the MATLAB port: movable is already sorted by
     # id, but genes_in_scope is a set whose iteration order is randomised per
@@ -236,12 +226,9 @@ def _solve_placement_master(
         for v in y.values():
             primary.append(mul([Real(-multi_compartment_penalty), v]))
     opt.objective = prob.Objective(add(primary) if primary else Real(0.0), direction="max")
-    if time_limit is not None:
-        opt.configuration.timeout = int(time_limit)
-    _pin_deterministic(prob, opt)
-    opt.optimize()
-    if opt.status not in ("optimal", "feasible", "suboptimal", "time_limit"):
-        return opt.status, {}, {}
+    layout = solve_milp(opt, settings)
+    if not layout.has_solution:
+        return layout.status, {}, {}
 
     # Lexicographic second pass. Fix the gene layout to the primary optimum -- fixing the *solution* (each
     # y binary), not the objective value, so there is no near-optimal tolerance to tune -- then place each
@@ -250,12 +237,8 @@ def _solve_placement_master(
     # score-tied reactions fall there deterministically rather than to an arbitrary co-optimal vertex.
     # The gene layout (agreement, multi-compartment consolidation) is untouched; only reaction placement,
     # which was free, is now meaningful.
-    try:  # read every primal before touching any bound -- the first bound change discards the solution
-        y_star = {k: 1.0 if (v.primal or 0.0) >= 0.5 else 0.0 for k, v in y.items()}
-    except (AttributeError, ValueError):
-        return "no_incumbent", {}, {}
-    for k, v in y.items():
-        v.lb = v.ub = y_star[k]
+    for v in y.values():
+        v.lb = v.ub = round(layout.values[v.name])
     secondary = []
     for r in movable:
         r_genes = sorted({gg.id for gg in r.genes} & genes_in_scope)
@@ -266,18 +249,15 @@ def _solve_placement_master(
             if w:
                 secondary.append(mul([Real(w), x[r.id, c]]))
     opt.objective = prob.Objective(add(secondary) if secondary else Real(0.0), direction="max")
-    _pin_deterministic(prob, opt)
-    opt.optimize()
-    if opt.status not in ("optimal", "feasible", "suboptimal", "time_limit"):
-        return opt.status, {}, {}
-    try:
-        placements = {r.id: [c for c in compartments if (x[r.id, c].primal or 0.0) >= 0.5]
-                      for r in movable}
-        gene_comps = {g: [c for c in compartments if (y[g, c].primal or 0.0) >= 0.5]
-                      for g in genes_in_scope}
-    except (AttributeError, ValueError):
-        return "no_incumbent", {}, {}
-    return opt.status, placements, gene_comps
+    result = solve_milp(opt, settings)
+    if not result.has_solution:
+        return result.status, {}, {}
+
+    def chosen(variables, key) -> list[str]:
+        return [c for c in compartments if result.values[variables[key, c].name] >= 0.5]
+
+    return (result.status, {r.id: chosen(x, r.id) for r in movable},
+            {g: chosen(y, g) for g in genes_sorted})
 
 
 # --------------------------------------------------------------------------- repair
@@ -296,7 +276,7 @@ def _touch_map(reactions, base):
 
 
 def _diagnose_confinement(
-    movable, pinned_comp, placements, touches, transp, compartments, protected=frozenset(),
+    movable, pinned_comp, placements, touches, transp, protected=frozenset(),
 ):
     """Find non-transportable metabolites that a placement splits across compartments.
 
@@ -390,7 +370,7 @@ def _apply_medium(applied: cobra.Model, medium: Mapping[str, float] | None) -> N
 def _grow_on(applied: cobra.Model, biomass_id: str, medium: Mapping[str, float] | None) -> float:
     with applied:
         _apply_medium(applied, medium)
-        applied.objective = biomass_id
+        maximize(applied, biomass_id)
         return applied.slim_optimize(error_value=0.0) or 0.0
 
 
@@ -405,20 +385,19 @@ def _certify(applied, biomass_id, min_growth, conditions) -> tuple[bool, dict[st
     return ok, growths
 
 
-def _usable_transports(applied, proposal, biomass_id, min_growth, conditions, default_compartment):
+def _usable_transports(applied, proposal, biomass_id, conditions):
     """Drop transports that can carry no flux in any certification medium. Removing a blocked
     reaction does not change the FBA of that medium. Returns the pruned transport list."""
     from cobra.flux_analysis import find_blocked_reactions
 
-    tr_of = {}  # transport reaction id -> (base, compartment)
-    for n, (b, c) in enumerate(proposal.added_transports):
-        tr_of[f"tr_{n}_{c}"] = (b, c)
+    tr_of = {_transport_id(b, c): (b, c) for b, c in proposal.added_transports}
     keep: set[tuple[str, str]] = set()
     media = [None] + [gc.medium for gc in conditions]
     for medium in media:
         with applied:
             _apply_medium(applied, medium)
-            applied.objective = biomass_id
+            maximize(applied, biomass_id)
+            replace_infinite_bounds(applied)
             blocked_now = set(find_blocked_reactions(applied, processes=1))
             unblocked = set(applied.reactions.list_attr("id")) - blocked_now
         for trid, bc in tr_of.items():
@@ -442,12 +421,11 @@ def _minimize_transports(model, proposal, sc, conditions, default_compartment, u
 
     applied = apply_assignment(model, proposal, default_compartment=default_compartment,
                                base_metabolite=sc.base, universal=universal)
-    applied.objective = sc.biomass_reaction
-    tr_ids = {f"tr_{n}_{c}": (b, c)  # transport reaction id -> (base, compartment)
-              for n, (b, c) in enumerate(proposal.added_transports)}
+    maximize(applied, sc.biomass_reaction)
+    tr_ids = {_transport_id(b, c): (b, c) for b, c in proposal.added_transports}
     try:
         sol = pfba(applied)
-    except Exception:  # noqa: BLE001 — pFBA infeasible / backend issue: keep the input set
+    except OptimizationError:
         return proposal
     minimized = AssignmentProposal(
         placements=proposal.placements, gene_compartments=proposal.gene_compartments,
@@ -511,14 +489,14 @@ def _enrich_multilocalization(model, proposal, scores, sc, conditions, default_c
 
     # FVA over just the candidate duplicates, in solutions that still meet the growth floor.
     applied.reactions.get_by_id(sc.biomass_reaction).lower_bound = float(proposal.min_growth)
+    replace_infinite_bounds(applied)
     try:
         # processes=1: run FVA in-process. Its default multiprocessing spawns workers that re-import
         # the caller's module, which crashes on Windows unless the caller guards with
         # ``if __name__ == "__main__"`` — a library must not impose that on its callers.
-        fva = flux_variability_analysis(applied, reaction_list=present,
-                                        loopless="cycleFreeFlux" if loopless else None,
-                                        fraction_of_optimum=0.0, processes=1)
-    except Exception:  # noqa: BLE001 — FVA backend issue: keep the mono proposal
+        variability = loopless_variability if loopless else flux_variability_analysis
+        fva = variability(applied, reaction_list=present, fraction_of_optimum=0.0, processes=1)
+    except OptimizationError:
         return proposal
     accepted: dict[str, list[str]] = {}
     for did in present:
@@ -639,8 +617,7 @@ def assign_compartments(
         ``8``). When every metabolite is transportable, the confinement repair adds no rounds and
         the common genome-scale case certifies in one round.
     time_limit : float or None
-        Solver time limit in seconds for each placement MILP pass, truncated to an integer
-        (default ``None``, no limit). A solution found at the limit is used.
+        Solver time limit in seconds for each placement MILP pass (default ``None``, no limit). A solution found at the limit is used.
     prune_transports : bool
         If True (default), drop transports that are blocked in every certification medium.
     minimize_transports : bool
@@ -729,7 +706,7 @@ def assign_compartments(
         # structural confinement fixpoint: re-solve until no confined metabolite is split. Growth-gap
         # pins are protected so confinement relaxes (transports) rather than overwriting them.
         new_forced, new_groups, relaxed = _diagnose_confinement(
-            movable, pinned_comp, placements, touches, transp, compartments, protected=gap_pinned)
+            movable, pinned_comp, placements, touches, transp, protected=gap_pinned)
         added_forced = {k: v for k, v in new_forced.items()
                         if forced.get(k) != v and k not in gap_pinned}
         group_keys = {tuple(g) for g in groups}
@@ -753,7 +730,7 @@ def assign_compartments(
 
         # feedback: gap-fill from the universal model if the primary medium fell short
         if not ok and universal is not None and growths[_PRIMARY] < min_growth - 1e-9:
-            added = _gapfill(applied, universal, biomass_reaction, min_growth)
+            added = _gapfill(applied, universal, biomass_reaction, min_growth, base)
             if added:
                 proposal.added_reactions = added
                 applied = apply_assignment(model, proposal,
@@ -765,8 +742,7 @@ def assign_compartments(
         if ok:
             if prune_transports and transports:
                 proposal.added_transports = _usable_transports(
-                    applied, proposal, biomass_reaction, min_growth, conditions,
-                    default_compartment)
+                    applied, proposal, biomass_reaction, conditions)
             proposal.certified = True
             proposal.status = "certified"
             if multi_localize:
@@ -784,7 +760,7 @@ def assign_compartments(
 
         # placement-gap feedback: pin the sole producer of a stranded biomass precursor
         fb = _diagnose_growth_gap(applied, proposal, biomass_reaction, movable_ids,
-                                  pinned_comp, touches, base, compartments)
+                                  touches, base)
         if fb and forced.get(fb[0]) != fb[1]:
             forced[fb[0]] = fb[1]
             gap_pinned.add(fb[0])  # protect from confinement so the two diagnosers cannot oscillate
@@ -794,7 +770,7 @@ def assign_compartments(
     return best
 
 
-def _gapfill(applied, universal, biomass_reaction, min_growth) -> list[str]:
+def _gapfill(applied, universal, biomass_reaction, min_growth, base=_base_met) -> list[str]:
     """The ``universal`` reactions whose addition restores the primary growth floor, from a
     flux-based fill.
 
@@ -809,10 +785,10 @@ def _gapfill(applied, universal, biomass_reaction, min_growth) -> list[str]:
     restoring reaction was present in the universal model, and on single-reaction knockout recovery
     the LP restores every case where that MILP restores under half.
 
-    **Namespace.** Candidates are matched to the model by metabolite id, so the universal model must
-    share the draft's metabolite namespace. A candidate whose metabolites do not resolve becomes a
+    **Namespace.** Candidates are matched to the model by the metabolite key ``base`` and the
+    compartment, as in :func:`apply_assignment`. A candidate whose metabolites do not resolve becomes a
     dead end that cannot carry flux and is left out. A warning is issued when more than half of the
-    candidates share no metabolite id with the model.
+    candidates share no metabolite with the model.
     """
     if biomass_reaction not in applied.reactions:
         return []
@@ -825,39 +801,29 @@ def _gapfill(applied, universal, biomass_reaction, min_growth) -> list[str]:
         candidates = [u for u in universal.reactions if u.id not in work.reactions]
         if not candidates:
             return []
-        fresh = [cobra.Reaction(u.id, name=u.name, lower_bound=u.lower_bound, upper_bound=u.upper_bound)
-                 for u in candidates]
-        work.add_reactions(fresh)  # one batch — per-reaction adds are super-linear at scale
-        fully_unresolved = 0
-        for nr, urxn in zip(fresh, candidates, strict=True):
-            stoich, n_unres = {}, 0
-            for met, coeff in urxn.metabolites.items():
-                if met.id in work.metabolites:
-                    stoich[work.metabolites.get_by_id(met.id)] = coeff
-                else:
-                    n_unres += 1
-                    stoich[cobra.Metabolite(met.id, name=met.name, formula=met.formula,
-                                            charge=met.charge, compartment=met.compartment)] = coeff
-            nr.add_metabolites(stoich)
-            fully_unresolved += n_unres == len(urxn.metabolites) and len(urxn.metabolites) > 0
+        species = _Species(work, base)
+        fully_unresolved = sum(
+            1 for u in candidates
+            if u.metabolites and not any(species.find(base(m), m.compartment) for m in u.metabolites))
+        fresh = _add_universal_reactions(candidates, species)
         if fully_unresolved > 0.5 * len(candidates):
             warnings.warn(
                 f"gap-fill: {fully_unresolved}/{len(candidates)} universal candidates share no metabolite "
-                "id with the model — a likely namespace mismatch; gap-fill will find little or nothing.",
+                "with the model — a likely namespace mismatch; gap-fill will find little or nothing.",
                 stacklevel=2)
 
-        work.objective = biomass_reaction
+        maximize(work, biomass_reaction)
         if (work.slim_optimize(error_value=0.0) or 0.0) < floor - 1e-9:
             return []  # unfixable even with every candidate present
         work.reactions.get_by_id(biomass_reaction).lower_bound = floor
         fluxes = pfba(work).fluxes
         return sorted(nr.id for nr in fresh if abs(fluxes.get(nr.id, 0.0)) > 1e-9)
-    except Exception:  # noqa: BLE001 — infeasible / backend quirk: report none added
+    except OptimizationError:
         return []
 
 
-def _diagnose_growth_gap(applied, proposal, biomass_reaction, movable_ids, pinned_comp,
-                         touches, base, compartments) -> tuple[str, str] | None:
+def _diagnose_growth_gap(applied, proposal, biomass_reaction, movable_ids, touches,
+                         base) -> tuple[str, str] | None:
     """Select a blocked movable reaction that touches a biomass precursor and return its pin.
 
     Returns ``(reaction_id, compartment)``, where ``compartment`` is the compartment of the biomass
@@ -873,7 +839,9 @@ def _diagnose_growth_gap(applied, proposal, biomass_reaction, movable_ids, pinne
         return None
     bio = applied.reactions.get_by_id(biomass_reaction)
     bio_comp = _rxn_compartment(applied.reactions.get_by_id(biomass_reaction))
-    blocked = set(find_blocked_reactions(applied, processes=1))
+    with applied:
+        replace_infinite_bounds(applied)
+        blocked = set(find_blocked_reactions(applied, processes=1))
     precursors = {base(m) for m, coeff in bio.metabolites.items() if coeff < 0}
     for rid in proposal.placements:
         if rid not in movable_ids or rid in proposal.added_reactions:

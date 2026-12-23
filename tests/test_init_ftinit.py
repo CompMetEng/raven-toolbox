@@ -18,9 +18,18 @@ import cobra
 import pytest
 from tinit_oracles import TEST_MODEL_SCORES, expr_for_rxn_score, make_test_model
 
-from raven_toolbox.init import FtInitResult, run_ftinit
+from raven_toolbox.init import FtInitResult
+from raven_toolbox.init import run_ftinit as _run_ftinit
 from raven_toolbox.init.ftinit import _EXTRACT_SEED
 from raven_toolbox.init.score import gene_scores_from_expression, score_reactions_from_genes
+
+
+def run_ftinit(model, scores, **kwargs):
+    """The tests of the GLPK path and of the tie phases solve with GLPK; the default backend (HiGHS)
+    and the highs backend have their own tests at the end of the file."""
+    kwargs.setdefault("backend", "glpk")
+    return _run_ftinit(model, scores, **kwargs)
+
 
 _LOOP = {"R4", "R6", "R9", "R10"}  # the score-optimal subnetwork (8.0)
 
@@ -97,10 +106,10 @@ def test_solver_tolerances_reach_gurobi_and_default_to_raven(monkeypatch):
     model.solver = "gurobi"
     scores = _scores(model)
 
-    run_ftinit(model, scores)
+    run_ftinit(model, scores, backend="gurobi")
     assert seen[-1] == (1e-9, 1e-9, 1e-9, 2)
 
-    res = run_ftinit(model, scores, feas_tol=1e-6, opt_tol=1e-7, int_feas_tol=1e-5, presolve=1)
+    res = run_ftinit(model, scores, backend="gurobi", feas_tol=1e-6, opt_tol=1e-7, int_feas_tol=1e-5, presolve=1)
     assert seen[-1] == (1e-6, 1e-7, 1e-5, 1)
     assert res.objective == pytest.approx(8.0, abs=1e-6)  # relaxed tolerances, same optimum
 
@@ -312,19 +321,21 @@ def test_resolve_ties_without_pin_fluxes_skips_the_flux_phases(monkeypatch):
 
 
 def _no_solution_in(monkeypatch, constraint_prefix):
-    """Make ``_has_solution`` report no solution while ``opt`` holds a constraint whose name
-    starts with ``constraint_prefix``, so the phase that adds it finds nothing."""
+    """Make a solve return no solution while the model holds a constraint whose name starts
+    with ``constraint_prefix``, so the phase that adds it finds nothing."""
+    import dataclasses
     import importlib
 
     ftinit_mod = importlib.import_module("raven_toolbox.init.ftinit")
-    real = ftinit_mod._has_solution
+    real = ftinit_mod.solve_milp
 
-    def has_solution(opt):
+    def solve(opt, settings, **kwargs):
+        res = real(opt, settings, **kwargs)
         if any(c.name.startswith(constraint_prefix) for c in opt.constraints):
-            return False
-        return real(opt)
+            return dataclasses.replace(res, values={}, objective=None)
+        return res
 
-    monkeypatch.setattr(ftinit_mod, "_has_solution", has_solution)
+    monkeypatch.setattr(ftinit_mod, "solve_milp", solve)
 
 
 def test_resolve_ties_warns_when_the_minimal_flux_phase_finds_nothing(monkeypatch):
@@ -378,8 +389,7 @@ def test_result_reports_solver_status():
 def test_time_limit_fallback_warns(monkeypatch):
     """A step that ends at the time limit warns that its kept set is arbitrary.
 
-    RAVEN accepts such an incumbent and so do we, but accepting it *silently* is what
-    makes an unchanged rebuild look like a model change.
+    RAVEN raises an error for a gap that its schedule does not accept.
     """
     import importlib
 
@@ -435,17 +445,18 @@ def test_unproven_tie_break_warns():
         def optimize(self):
             return self.status
 
+    from raven_toolbox.utils.milp import MilpResult
+
+    def solve(**settings):
+        return MilpResult("time_limit", 0.0, {"ind_R1": 0.0}, None, "gurobi")
+
     ind = interface.Variable("ind_R1", lb=0, ub=1)
     stub = _Stub()
-    monkey = ftinit_mod._has_solution
-    ftinit_mod._has_solution = lambda opt: True
-    try:
-        with pytest.warns(UserWarning, match="tie resolution did not converge"):
-            ok = ftinit_mod._resolve_ties(stub, interface, interface.Variable("objx"),
-                                          {"R1": (ind, -1.0)}, -1.0, 1.0, str)
-    finally:
-        ftinit_mod._has_solution = monkey
-    assert ok  # the incumbent is still adopted, just no longer silently
+    with pytest.warns(UserWarning, match="tie resolution did not converge"):
+        res = ftinit_mod._resolve_ties(stub, interface, interface.Variable("objx"),
+                                       {"R1": (ind, -1.0)}, -1.0, 1.0, str, solve,
+                                       solve())
+    assert res is not None  # the incumbent is still adopted, just no longer silently
 
 
 # --------------------------------------------------------------------------- #
@@ -624,6 +635,7 @@ def _big_m_model():
 def test_each_scored_reaction_class_uses_its_own_big_m(monkeypatch, cap, metabolomics, expected):
     """Direction and off constraints use RAVEN's per-reaction big-M, capped by big_m."""
     model = _big_m_model()
+    model.solver = "glpk"
     seen = {}
     cls = model.problem.Model
     orig = cls.optimize
@@ -642,3 +654,145 @@ def test_each_scored_reaction_class_uses_its_own_big_m(monkeypatch, cap, metabol
     run_ftinit(model, {"PR": 1.0, "NI": -1.0, "NIs": -1.0, "NR": -1.0, "NRo": -1.0},
                metabolomics=metabolomics, **kw)
     assert seen == pytest.approx(expected)
+
+
+# --------------------------------------------------------------------------- #
+# backend="highs": the MILP is built on the model's own interface and solved by HiGHS.
+
+def test_highs_backend_solves_the_score_optimum_on_any_interface():
+    """The backend gives the Gurobi-or-GLPK on-set and objective of the default backend."""
+    m = _degenerate_model()
+    m.solver = "glpk"
+    with pytest.warns(UserWarning, match="with GLPK"):
+        default = run_ftinit(m, {"R1": -1.0, "R2": -1.0}, essential_rxns=["E"])
+    res = run_ftinit(m, {"R1": -1.0, "R2": -1.0}, essential_rxns=["E"], backend="highs")
+    assert res.status == "optimal"
+    assert res.objective == pytest.approx(default.objective, abs=1e-6)
+    assert len({"R1", "R2"} & set(res.kept_reactions)) == 1
+
+
+def test_highs_backend_resolves_ties_and_pins_fluxes():
+    """The tie-break phases 2a to 2d run on HiGHS and give the result of the other backends."""
+    res = run_ftinit(_degenerate_model(), {"R1": -1.0, "R2": -1.0}, essential_rxns=["E"],
+                     resolve_ties=True, backend="highs")
+    assert "R1" in res.kept_reactions and "R2" not in res.kept_reactions
+    assert res.objective == pytest.approx(-1.0, abs=1e-6)
+    res = run_ftinit(_direction_model(), {"R2": -1.0, "R3": 1.0}, essential_rxns=["E"],
+                     resolve_ties=True, backend="highs")
+    assert "R3" in res.on_reactions and "R2" not in res.kept_reactions
+    assert res.fluxes["R3"] == pytest.approx(-0.1, abs=1e-6)
+    res = run_ftinit(_two_route_model(), {"N": -1.0}, essential_rxns=["E"],
+                     resolve_ties=True, backend="highs")
+    assert (res.fluxes["R1"], res.fluxes["R2"]) == pytest.approx((0.0, -0.1), abs=1e-6)
+
+
+def test_highs_backend_applies_the_estimate_gap():
+    """With mip_gap_abs, the estimate solve and the final solve both run on HiGHS."""
+    res = run_ftinit(_degenerate_model(), {"R1": -1.0, "R2": -1.0}, essential_rxns=["E"],
+                     mip_gap_abs=0.5, time_limit=60, backend="highs")
+    assert res.status == "optimal"
+    assert res.achieved_gap is not None
+
+
+def test_unknown_backend_raises():
+    with pytest.raises(ValueError, match="unknown MILP backend"):
+        run_ftinit(_degenerate_model(), {"R1": -1.0}, essential_rxns=["E"], backend="cplex")
+
+
+def test_default_backend_is_highs_without_gurobi():
+    """A model on the glpk interface is solved with HiGHS when no backend is given."""
+    m = _degenerate_model()
+    m.solver = "glpk"
+    res = _run_ftinit(m, {"R1": -1.0, "R2": -1.0}, essential_rxns=["E"])
+    assert res.status == "optimal"
+    assert res.objective == pytest.approx(-1.0, abs=1e-6)
+    assert len({"R1", "R2"} & set(res.kept_reactions)) == 1
+
+
+def _chain(bounds=(0.0, 10.0)):
+    """EX makes a, R1 converts it to b, SINK takes b."""
+    m = cobra.Model("chain")
+    a, b = (cobra.Metabolite(x, name=x, compartment="c") for x in "ab")
+    for rid, mets, lb, ub in (("EX", {a: 1}, 0.0, 10.0), ("R1", {a: -1, b: 1}, *bounds),
+                              ("SINK", {b: -1}, 0.0, 10.0)):
+        r = cobra.Reaction(rid, lower_bound=lb, upper_bound=ub)
+        r.add_metabolites(mets)
+        m.add_reactions([r])
+    return m
+
+
+@pytest.mark.parametrize("backend", ["glpk", "highs"])
+def test_unscored_producer_is_kept_but_not_turned_on(backend):
+    """on_reactions holds scored reactions; the next step forces them to carry flux."""
+    res = _run_ftinit(_chain(), {"SINK": 1.0}, metabolomics={"b": ["R1"]}, backend=backend)
+    assert res.on_reactions == {"SINK"}
+    assert "R1" in res.kept_reactions
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_score_that_is_no_number_raises(value):
+    with pytest.raises(ValueError, match="R1"):
+        run_ftinit(_chain(), {"R1": value, "SINK": 1.0})
+
+
+def test_essential_direction_against_the_bounds_raises():
+    """The flux of the reaction was pinned at 0 instead of forced."""
+    with pytest.raises(ValueError, match="R1 allow no reverse flux"):
+        run_ftinit(_chain(), {}, essential_rxns=["R1"], essential_directions={"R1": -1})
+    with pytest.raises(ValueError, match="R1 allow no forward flux"):
+        run_ftinit(_chain((-10.0, 0.0)), {}, essential_rxns=["R1"])
+
+
+class _Runs:
+    """Stands for run_ftinit in _solve_step: gives the listed outcomes in turn."""
+
+    def __init__(self, *outcomes):
+        self.outcomes, self.gaps = list(outcomes), []
+
+    def __call__(self, model, scores, *, mip_gap, **kwargs):
+        self.gaps.append(mip_gap)
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        status, objective, gap = outcome
+        return FtInitResult(model, [], [], {}, objective, achieved_gap=gap, status=status)
+
+
+def _step(monkeypatch, *outcomes):
+    import importlib
+
+    from raven_toolbox.init.steps import get_init_steps
+
+    module = importlib.import_module("raven_toolbox.init.ftinit")
+    runs = _Runs(*outcomes)
+    monkeypatch.setattr(module, "run_ftinit", runs)
+    final_step = get_init_steps("1+1")[-1]  # three runs: gaps 0.0004, 0.0004 and 0.003
+    result = module._solve_step(cobra.Model("m"), {}, final_step, essential=set(), directions={},
+                                ess_force={}, force_on=0.1, big_m=1000.0, mip_gap=None,
+                                mip_gap_abs=None, time_limit=None)
+    return result, runs
+
+
+def test_run_without_a_solution_is_followed_by_the_next_run(monkeypatch):
+    """The first run of the last step has 5 s, which a genome-scale MILP can need to find any
+    solution."""
+    from cobra.exceptions import OptimizationError
+
+    result, runs = _step(monkeypatch, OptimizationError("time"), ("optimal", 100.0, 0.0001))
+    assert result.objective == 100.0 and result.gap_met
+    assert runs.gaps == [0.0004, 0.0004]
+    result, _ = _step(monkeypatch, ("time_limit", 1000.0, 0.5), OptimizationError("time"),
+                      OptimizationError("time"))
+    assert result.status == "time_limit" and not result.gap_met
+    with pytest.raises(OptimizationError, match="third"):
+        _step(monkeypatch, *(OptimizationError(x) for x in ("first", "second", "third")))
+
+
+def test_schedule_ends_at_an_accepted_gap(monkeypatch):
+    result, runs = _step(monkeypatch, ("time_limit", 1000.0, 0.009))  # 10/1000 is accepted
+    assert result.gap_met and len(runs.gaps) == 1
+    # GLPK reports no gap; its optimal solution is proven and is not solved for again.
+    result, runs = _step(monkeypatch, ("optimal", 1000.0, None))
+    assert result.gap_met and len(runs.gaps) == 1
+    result, runs = _step(monkeypatch, *[("time_limit", 1000.0, 0.5)] * 3)
+    assert not result.gap_met and len(runs.gaps) == 3

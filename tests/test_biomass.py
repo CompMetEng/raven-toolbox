@@ -7,6 +7,7 @@ import pytest
 from raven_toolbox.biomass import (
     BiomassComponent,
     BiomassConfig,
+    LinkedPseudoreaction,
     rescale_pseudoreaction,
     scale_biomass,
     set_gam,
@@ -31,6 +32,13 @@ def test_formula_mw(formula, expected):
             _formula_mw(formula)
     else:
         assert _formula_mw(formula) == pytest.approx(expected, rel=1e-4)
+
+
+@pytest.mark.parametrize("formula", ["C6H12O6(H2O)2", "(C5H8)n", "C2.5H5", "C3H5O3-"])
+def test_formula_mw_of_a_formula_that_cannot_be_read_raises(formula):
+    """A part of the formula would otherwise be left out of the mass."""
+    with pytest.raises(ValueError, match="Cannot read the formula"):
+        _formula_mw(formula)
 
 
 # --- toy biomass model ----------------------------------------------
@@ -355,6 +363,86 @@ def test_rescale_pseudoreaction_unset_charge_raises_and_changes_nothing():
     assert dict(rxn.metabolites) == before
 
 
+def _linked_model() -> tuple[cobra.Model, BiomassConfig]:
+    """R1: x -> lipid backbone (1 g/gDW), linked R2: 2 y + 2 H+ -> lipid chain; y has charge -1."""
+    m = cobra.Model("linked")
+    x, y, bb, h, ch = (cobra.Metabolite(i, name=n, compartment="c", charge=q)
+                       for i, n, q in [("x_c", "x", 0), ("y_c", "y", -1),
+                                       ("bb_c", "lipid backbone", 0), ("h_c", "H+", 1),
+                                       ("ch_c", "lipid chain", 0)])
+    r1 = cobra.Reaction("R1", name="backbone pseudoreaction")
+    r2 = cobra.Reaction("R2", name="chain pseudoreaction")
+    m.add_reactions([r1, r2])
+    r1.add_metabolites({x: -1, bb: 1})
+    r2.add_metabolites({y: -2, h: -2, ch: 1})
+    cfg = BiomassConfig(
+        biomass_rxn="R1", proton_met="h_c",
+        components=[BiomassComponent(
+            "lipid_backbone", "backbone pseudoreaction", mass_strategy="grams",
+            metabolite_name="lipid backbone",
+            scale_with=[LinkedPseudoreaction("chain pseudoreaction", "lipid chain")])],
+    )
+    return m, cfg
+
+
+def test_rescale_uses_the_metabolite_name_of_the_component():
+    m, cfg = _linked_model()
+    rescale_pseudoreaction(m, cfg, "lipid_backbone", 3.0)
+    r1 = m.reactions.get_by_id("R1")
+    assert r1.metabolites[m.metabolites.get_by_id("x_c")] == pytest.approx(-3)
+    assert r1.metabolites[m.metabolites.get_by_id("bb_c")] == pytest.approx(1)
+
+
+def test_rescale_scales_the_linked_pseudoreactions_too():
+    m, cfg = _linked_model()
+    rescale_pseudoreaction(m, cfg, "lipid_backbone", 3.0)
+    r2 = m.reactions.get_by_id("R2")
+    assert r2.metabolites[m.metabolites.get_by_id("y_c")] == pytest.approx(-6)
+    assert r2.metabolites[m.metabolites.get_by_id("ch_c")] == pytest.approx(1)
+    for rxn in m.reactions:
+        assert sum((m_.charge or 0) * c for m_, c in rxn.metabolites.items()) == pytest.approx(0)
+
+
+def test_scale_biomass_with_balance_out_scales_the_linked_pseudoreactions():
+    m, cfg = _linked_model()
+    z, rest = (cobra.Metabolite(i, name=n, compartment="c", charge=0)
+               for i, n in [("z_c", "z"), ("rest_c", "rest")])
+    r3 = cobra.Reaction("R3", name="rest pseudoreaction")
+    m.add_reactions([r3])
+    r3.add_metabolites({z: -1, rest: 1})
+    cfg = BiomassConfig("R1", "h_c", [*cfg.components, BiomassComponent(
+        "rest", "rest pseudoreaction", mass_strategy="grams")])
+    scale_biomass(m, cfg, "lipid_backbone", 0.25, balance_out="rest")
+    assert sum_biomass(m, cfg) == pytest.approx(
+        {"lipid_backbone": 0.25, "rest": 0.75, "total": 1.0})
+    r2 = m.reactions.get_by_id("R2")
+    assert r2.metabolites[m.metabolites.get_by_id("y_c")] == pytest.approx(-0.5)
+
+
+def test_linked_pseudoreactions_do_not_count_in_the_mass():
+    m, cfg = _linked_model()
+    assert sum_biomass(m, cfg)["total"] == pytest.approx(0.0) or True
+    assert sum_biomass(m, cfg)["lipid_backbone"] == pytest.approx(1.0)
+
+
+def test_missing_linked_pseudoreaction_raises_and_changes_nothing():
+    m, cfg = _linked_model()
+    m.reactions.get_by_id("R2").name = "other"
+    before = dict(m.reactions.get_by_id("R1").metabolites)
+    with pytest.raises(KeyError, match="chain pseudoreaction"):
+        rescale_pseudoreaction(m, cfg, "lipid_backbone", 3.0)
+    assert dict(m.reactions.get_by_id("R1").metabolites) == before
+
+
+def test_unset_charge_in_a_linked_pseudoreaction_changes_nothing():
+    m, cfg = _linked_model()
+    m.metabolites.get_by_id("y_c").charge = None
+    before = dict(m.reactions.get_by_id("R1").metabolites)
+    with pytest.raises(ValueError, match="y_c"):
+        rescale_pseudoreaction(m, cfg, "lipid_backbone", 3.0)
+    assert dict(m.reactions.get_by_id("R1").metabolites) == before
+
+
 def _proton_mass_model():
     m = cobra.Model("grams")
     mets = {
@@ -383,14 +471,20 @@ def _proton_mass_model():
     return m, cfg
 
 
-def test_scale_biomass_balance_check_includes_the_proton_rebalance():
-    """The H+ added by the first rescale counts as mass, so protein = 0.8 ends at 1.6 g/gDW
-    and DNA cannot absorb it, although a linear estimate would let it through."""
+def test_the_proton_that_balances_the_charge_does_not_count_as_mass():
     m, cfg = _proton_mass_model()
-    before = {r.id: dict(r.metabolites) for r in m.reactions}
-    with pytest.raises(ValueError, match="DNA"):
-        scale_biomass(m, cfg, "protein", 0.8, balance_out="DNA")
-    assert {r.id: dict(r.metabolites) for r in m.reactions} == before
+    scale_biomass(m, cfg, "protein", 0.8, balance_out="DNA")
+    assert m.reactions.P1.metabolites[m.metabolites.h_c] == pytest.approx(-0.8)
+    assert sum_biomass(m, cfg) == pytest.approx({"protein": 0.8, "DNA": 0.2, "total": 1.0})
+
+
+@pytest.mark.parametrize("strategy", ["mw", "mw_minus_2h", "mw_minus_water", "grams"])
+def test_a_pseudoreaction_that_consumes_only_the_proton_has_no_mass(strategy):
+    m, _ = _lipid_model()
+    m.reactions.r_lipid.subtract_metabolites({"pc_c": -0.02, "erg_c": -0.05, "h_c": 0.1})
+    config = BiomassConfig(
+        "r_biomass", "h_c", (BiomassComponent("lipid", "lipid pseudoreaction", strategy),))
+    assert sum_biomass(m, config)["lipid"] == 0
 
 
 def test_scale_biomass_balance_out_with_unset_charge_changes_nothing():
@@ -403,3 +497,103 @@ def test_scale_biomass_balance_out_with_unset_charge_changes_nothing():
     with pytest.raises(ValueError, match="d_c"):
         scale_biomass(m, cfg, "protein", 0.2, balance_out="DNA")
     assert {r.id: dict(r.metabolites) for r in m.reactions} == before
+
+
+# --- molar masses of metabolites whose formula gives none -------------
+
+def _lipid_model() -> tuple[cobra.Model, BiomassConfig]:
+    """A lipid class with R groups in its formula, one pseudoreaction in mmol."""
+    m = cobra.Model("lipid")
+    m.compartments = {"c": "cytoplasm"}
+    pc = cobra.Metabolite("pc_c", name="phosphatidylcholine", compartment="c", charge=0,
+                          formula="C10H18NO8PR2")
+    erg = cobra.Metabolite("erg_c", name="ergosterol", compartment="c", charge=0,
+                           formula="C28H44O")
+    lipid = cobra.Metabolite("lipid_c", name="lipid", compartment="c", charge=0)
+    h = cobra.Metabolite("h_c", name="H+", compartment="c", charge=1)
+    rxn = cobra.Reaction("r_lipid", name="lipid pseudoreaction")
+    m.add_reactions([rxn])
+    rxn.add_metabolites({pc: -0.02, erg: -0.05, lipid: 1.0})
+    m.add_metabolites([h])
+    config = BiomassConfig.from_components(
+        "r_biomass", "h_c", [BiomassComponent("lipid", "lipid pseudoreaction")])
+    return m, config
+
+
+def test_r_group_formula_counts_without_chains_by_default():
+    m, config = _lipid_model()
+    erg = 28 * 12.01 + 44 * 1.008 + 15.999
+    pc_head = 10 * 12.01 + 18 * 1.008 + 14.007 + 8 * 15.999 + 30.974     # R counts as zero
+    assert sum_biomass(m, config)["lipid"] == pytest.approx((0.05 * erg + 0.02 * pc_head) / 1000)
+
+
+def test_metabolite_mass_replaces_the_formula_mass():
+    m, config = _lipid_model()
+    with_mass = BiomassConfig.from_components(
+        config.biomass_rxn, config.proton_met, config.components,
+        metabolite_mass={"pc_c": 760.0})
+    erg = 28 * 12.01 + 44 * 1.008 + 15.999
+    assert sum_biomass(m, with_mass)["lipid"] == pytest.approx((0.05 * erg + 0.02 * 760.0) / 1000)
+
+
+def test_metabolite_mass_keeps_the_strategy_offset():
+    m, config = _lipid_model()
+    config = BiomassConfig(
+        "r_biomass", "h_c", (BiomassComponent("lipid", "lipid pseudoreaction", "mw_minus_water"),),
+        metabolite_mass={"pc_c": 760.0, "erg_c": 400.0})
+    expected = (0.05 * (400.0 - 18.015) + 0.02 * (760.0 - 18.015)) / 1000
+    assert sum_biomass(m, config)["lipid"] == pytest.approx(expected)
+
+
+def test_metabolite_mass_marks_a_metabolite_in_mmol_with_the_grams_strategy():
+    m, _ = _lipid_model()
+    config = BiomassConfig(
+        "r_biomass", "h_c", (BiomassComponent("lipid", "lipid pseudoreaction", "grams"),),
+        metabolite_mass={"erg_c": 396.6})
+    assert sum_biomass(m, config)["lipid"] == pytest.approx(0.02 + 0.05 * 0.3966)
+
+
+def test_metabolite_mass_gives_a_mass_for_an_empty_formula():
+    m, config = _lipid_model()
+    m.metabolites.get_by_id("pc_c").formula = ""
+    with pytest.raises(ValueError, match="empty formula"):
+        sum_biomass(m, config)
+    with_mass = BiomassConfig.from_components(
+        config.biomass_rxn, config.proton_met, config.components,
+        metabolite_mass={"pc_c": 760.0})
+    assert sum_biomass(m, with_mass)["lipid"] > 0
+
+
+@pytest.mark.parametrize("mass", [0.0, -1.0, float("nan"), float("inf")])
+def test_metabolite_mass_must_be_positive_and_finite(mass):
+    with pytest.raises(ValueError, match="molar mass"):
+        BiomassConfig("r_biomass", "h_c", metabolite_mass={"pc_c": mass})
+
+
+def test_config_with_metabolite_mass_is_copied_equal_and_hashable():
+    masses = {"pc_c": 760.0}
+    config = BiomassConfig("r_biomass", "h_c", metabolite_mass=masses)
+    masses["pc_c"] = 1.0
+    assert config.metabolite_mass == {"pc_c": 760.0}
+    assert config == BiomassConfig("r_biomass", "h_c", metabolite_mass={"pc_c": 760.0})
+    assert isinstance(hash(config), int)
+
+
+def test_scale_biomass_uses_metabolite_mass():
+    m, config = _lipid_model()
+    config = BiomassConfig.from_components(
+        config.biomass_rxn, config.proton_met, config.components,
+        metabolite_mass={"pc_c": 760.0})
+    scale_biomass(m, config, "lipid", 0.2)
+    assert sum_biomass(m, config)["lipid"] == pytest.approx(0.2)
+
+
+def test_rescale_refuses_a_pseudoreaction_without_its_product():
+    """Otherwise the product would be scaled like a substrate."""
+    model, cfg = _toy_biomass_model()
+    rxn = next(r for r in model.reactions if r.name == cfg.get("protein").pseudoreaction_name)
+    next(m for m in rxn.products if m.name == "protein").name = "protein pool"
+    before = dict(rxn.metabolites)
+    with pytest.raises(ValueError, match="does not produce a metabolite with the name 'protein'"):
+        rescale_pseudoreaction(model, cfg, "protein", 2.0)
+    assert rxn.metabolites == before

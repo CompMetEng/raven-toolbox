@@ -9,9 +9,8 @@ Individual reduction modes (each acts in place):
   participates in a single reaction); RAVEN ``deleteInaccessible``. Repeats until no dead end
   remains and removes orphaned metabolites.
 * ``remove_no_flux_reactions``: removes reactions that cannot carry flux under the bounds of the
-  model (exchange reactions are opened by default), found by FVA (minimum and maximum flux both
-  zero); RAVEN ``deleteMinMax``. It also removes blocked reactions that are not topological
-  dead ends.
+  model, found by FVA (minimum and maximum flux both zero); RAVEN ``deleteMinMax``. It also
+  removes blocked reactions that are not topological dead ends.
 * ``contract_model``: removes all but one of each set of reactions with identical
   stoichiometry and reversibility (bounds merged to the widest); RAVEN ``contractModel`` and
   the ``deleteDuplicates`` mode of ``simplifyModel``
@@ -39,7 +38,8 @@ import cobra
 from cobra.flux_analysis import find_blocked_reactions, flux_variability_analysis
 
 from raven_toolbox.manipulation.irreversible import convert_to_irreversible
-from raven_toolbox.utils.sort import reversible_orientation
+from raven_toolbox.utils.solver import replace_infinite_bounds, set_raven_tolerance
+from raven_toolbox.utils.sort import reverse_reaction, reversible_orientation
 
 _EXP_SUFFIX = re.compile(r"_EXP_\d+$")
 
@@ -54,24 +54,24 @@ def _prune_orphan_metabolites(model: cobra.Model) -> list[str]:
 def _can_produce_and_consume(met) -> tuple[bool, bool]:
     """Whether the network can both produce and consume ``met``, by direction alone.
 
-    The check is topological, as RAVEN ``deleteInaccessible``: the forward direction of a
-    reaction always counts (whatever its bounds), and its reverse direction
-    counts when the reaction is reversible (``lower_bound < 0``). The check ignores
-    ``upper_bound`` and does not test whether a reaction can carry flux; the bounds-aware
-    test is ``remove_no_flux_reactions`` (RAVEN ``deleteMinMax``, by FVA). A reaction locked at
-    zero flux (``lb == ub == 0``) therefore still counts as a producer or consumer here, as in
-    RAVEN.
+    The check is topological, as RAVEN ``deleteInaccessible``: the reverse direction of a
+    reaction counts when ``lower_bound < 0``, and its forward direction counts unless the
+    reaction only runs backwards (``lower_bound < 0`` and ``upper_bound <= 0``). The check does
+    not test whether a reaction can carry flux; that test is ``remove_no_flux_reactions``
+    (RAVEN ``deleteMinMax``, by FVA). A reaction locked at zero flux (``lb == ub == 0``) counts
+    as if it were open forwards, as in RAVEN.
     """
     produce = consume = False
     for rxn in met.reactions:
         coef = rxn.get_coefficient(met)
-        reversible = rxn.lower_bound < 0
+        backward = rxn.lower_bound < 0
+        forward = not (backward and rxn.upper_bound <= 0)
         if coef > 0:
-            produce = True
-            consume |= reversible
+            produce |= forward
+            consume |= backward
         elif coef < 0:
-            consume = True
-            produce |= reversible
+            consume |= forward
+            produce |= backward
     return produce, consume
 
 
@@ -155,7 +155,7 @@ def remove_zero_interval_reactions(
 def remove_no_flux_reactions(
     model: cobra.Model,
     *,
-    open_exchanges: bool = True,
+    open_exchanges: bool = False,
     reserved: Iterable[str] | None = None,
 ) -> list[str]:
     """Remove reactions that cannot carry flux under the tested bounds (RAVEN ``deleteMinMax``).
@@ -167,28 +167,48 @@ def remove_no_flux_reactions(
     reaction is removed; genes are kept, as in RAVEN ``removeReactions`` with its
     defaults. The model is modified in place; the function returns the removed reaction ids.
 
+    For the test, the bounds in the directions that a reaction can run are multiplied by 1000, up
+    to the largest finite bound of the model (at least 1000), as in RAVEN. A trace flux, such as
+    that of a vitamin in the medium, is then above the cutoff of 1e-6 (or the tolerance of the
+    model, when that is larger). The bound of a forced flux that is nearest to zero is not changed,
+    and the model keeps its bounds. A reaction that only a forced flux elsewhere prevents from
+    carrying flux can be kept, as in RAVEN.
+
     Parameters
     ----------
     model : cobra.Model
         Model modified in place.
     open_exchanges : bool
-        With ``True`` (the default) the reactions in ``model.exchanges`` are first
-        opened to at least ``(-1000, 1000)``; sink and demand reactions and all internal
-        bounds keep their current values, so a reaction blocked only by one of those is
-        still removed. With ``False`` the current bounds are used, as in RAVEN's
-        ``deleteMinMax``, which can remove more reactions.
+        With ``False`` (the default) an exchange reaction can run only in the directions that its
+        bounds allow, as in RAVEN's ``deleteMinMax``. With ``True`` the reactions in ``model.exchanges`` are first
+        opened to at least ``(-1000, 1000)``, so a reaction that is blocked only by the medium
+        is kept; sink and demand reactions and all internal bounds keep their current values.
     reserved : Iterable[str] or None
         Reaction ids that are never removed. The default ``None`` reserves none.
     """
     reserved = set(reserved or [])
-    blocked = [
-        rid for rid in find_blocked_reactions(model, open_exchanges=open_exchanges)
-        if rid not in reserved
-    ]
+    with model:
+        _widen_bounds(model)
+        blocked = [
+            rid for rid in find_blocked_reactions(model, open_exchanges=open_exchanges,
+                                                  zero_cutoff=max(1e-6, model.tolerance))
+            if rid not in reserved
+        ]
     if blocked:
         model.remove_reactions(blocked, remove_orphans=False)
     _prune_orphan_metabolites(model)
     return blocked
+
+
+def _widen_bounds(model: cobra.Model) -> None:
+    """Multiply the bounds away from zero by 1000, up to the largest finite bound."""
+    widest = max([1000.0, *(abs(b) for r in model.reactions for b in r.bounds if math.isfinite(b))])
+    for rxn in model.reactions:
+        lower, upper = rxn.bounds
+        bounds = (max(lower * 1000, -widest) if lower < 0 else lower,
+                  min(upper * 1000, widest) if upper > 0 else upper)
+        if bounds != (lower, upper):
+            rxn.bounds = bounds
 
 
 def _signature(rxn, met_index: dict[str, int], dist_reverse: bool = True):
@@ -261,14 +281,15 @@ def contract_model(
     direction ``sort_model(sort_reversible=True)`` gives them, so ``A <=> B`` and ``B <=> A``
     are duplicates. Bounds and objective coefficients may differ; the survivor takes the
     lowest lower bound, the highest upper bound and the highest objective coefficient of its
-    group, with a warning where they differ (the values are taken as stored, not mirrored for
-    a reaction written in the opposite direction). One reaction of each set is kept; there is no
+    group, with a warning where they differ. The values of a reaction written in the opposite
+    direction are mirrored first. One reaction of each set is kept; there is no
     reserved-reaction option, as in ``contractModel``. Returns the removed reaction IDs.
 
     The survivor is the first reaction of the set in ``model.reactions`` order
     (as in RAVEN's ``contractModel``). Its ``gene_reaction_rule`` becomes the
-    union of the top-level OR-clauses of every duplicate, without repeated clauses, as
-    in ``contractModel``; an isozyme recorded on another duplicate is therefore kept.
+    union of the top-level OR-clauses of every duplicate, sorted and without repeated clauses,
+    as in ``contractModel``; an isozyme recorded on another duplicate is therefore kept. The
+    EC codes (``annotation["ec-code"]``) are merged in the same way.
     If every reaction in the set has an ``_EXP_<digits>`` suffix
     (the naming of :func:`~raven_toolbox.manipulation.expand.expand_model`), the suffix is removed
     from the id of the survivor, so that ``expand_model`` followed by ``contract_model``
@@ -307,32 +328,45 @@ def contract_model(
         keep = rxns[0]
         to_remove = [r for r in rxns if r is not keep]
 
-        _merge_bounds_and_objective(keep, rxns)
+        _merge_bounds_and_objective(
+            keep, rxns, [reversible_orientation(r, met_index) for r in rxns])
         _merge_gene_reaction_rules(keep, rxns)
+        _merge_ec_codes(keep, rxns)
         if all(_EXP_SUFFIX.search(r.id) for r in rxns):
             keep.id = _EXP_SUFFIX.sub("", keep.id)
 
         removed += [r.id for r in to_remove]
-        model.remove_reactions(to_remove)
+    model.remove_reactions(removed)  # one batch: cobra renumbers the reactions at every removal
     return removed
 
 
-def _merge_bounds_and_objective(keep: cobra.Reaction, group: list[cobra.Reaction]) -> None:
-    """Give ``keep`` the widest bounds and the largest objective coefficient of ``group``."""
-    lower = min(r.lower_bound for r in group)
-    upper = max(r.upper_bound for r in group)
-    objective = max(r.objective_coefficient for r in group)
-    if len({r.lower_bound for r in group}) > 1:
+def _merge_bounds_and_objective(
+    keep: cobra.Reaction, group: list[cobra.Reaction], orientations: list[int]
+) -> None:
+    """Give ``keep`` the widest bounds and the largest objective coefficient of ``group``.
+
+    ``orientations`` has the :func:`reversible_orientation` of each reaction; ``keep`` is the
+    first one, and a reaction with another orientation is written in its opposite direction.
+    The largest coefficient is the one for maximisation, so the lowest of a minimised objective.
+    """
+    values = [
+        (r.lower_bound, r.upper_bound, r.objective_coefficient) if o == orientations[0]
+        else (-r.upper_bound, -r.lower_bound, -r.objective_coefficient)
+        for r, o in zip(group, orientations, strict=True)
+    ]
+    lowers, uppers, objectives = zip(*values, strict=True)
+    if len(set(lowers)) > 1:
         warnings.warn(f"Duplicates of reaction {keep.id} have different lower bounds. "
                       "Uses the lowest.", stacklevel=3)
-    if len({r.upper_bound for r in group}) > 1:
+    if len(set(uppers)) > 1:
         warnings.warn(f"Duplicates of reaction {keep.id} have different upper bounds. "
                       "Uses the highest.", stacklevel=3)
-    if len({r.objective_coefficient for r in group}) > 1:
+    if len(set(objectives)) > 1:
         warnings.warn(f"Duplicates of reaction {keep.id} have different objective coefficients. "
                       "Uses the largest.", stacklevel=3)
-    keep.bounds = (lower, upper)
-    keep.objective_coefficient = objective
+    keep.bounds = (min(lowers), max(uppers))
+    largest = max if keep.model.objective_direction == "max" else min
+    keep.objective_coefficient = largest(objectives)
 
 
 def _top_level_or_clauses(gpr: cobra.core.gene.GPR) -> list[str]:
@@ -357,36 +391,42 @@ def _top_level_or_clauses(gpr: cobra.core.gene.GPR) -> list[str]:
 
 
 def _merge_gene_reaction_rules(keep: cobra.Reaction, group: list[cobra.Reaction]) -> None:
-    """Set the GPR of ``keep`` to the union of the OR-clauses of every reaction in ``group``."""
-    clauses: list[str] = []
-    seen: set[str] = set()
-    for rxn in group:
-        for clause in _top_level_or_clauses(rxn.gpr):
-            if clause not in seen:
-                seen.add(clause)
-                clauses.append(clause)
+    """Set the GPR of ``keep`` to the sorted union of the OR-clauses of ``group``."""
+    clauses = {clause for rxn in group for clause in _top_level_or_clauses(rxn.gpr)}
     if clauses:
-        keep.gene_reaction_rule = clauses[0] if len(clauses) == 1 else " or ".join(clauses)
+        keep.gene_reaction_rule = " or ".join(sorted(clauses))
+
+
+def _merge_ec_codes(keep: cobra.Reaction, group: list[cobra.Reaction]) -> None:
+    """Set the EC codes of ``keep`` to the sorted union of the EC codes of ``group``."""
+    codes: set[str] = set()
+    for rxn in group:
+        value = rxn.annotation.get("ec-code") or []
+        codes.update([value] if isinstance(value, str) else value)
+    if codes:
+        keep.annotation["ec-code"] = sorted(codes)
 
 
 def constrain_reversible_reactions(
-    model: cobra.Model, *, eps: float = 1e-10
+    model: cobra.Model, *, eps: float = 1e-7
 ) -> list[str]:
     """Constrain reversible reactions that can only carry flux in one direction.
 
-    Runs FVA on each reversible reaction. If a reaction can only carry forward flux, its lower bound
-    is set to 0. If it can only carry reverse flux, it is turned into a forward reaction: the
-    stoichiometry and the objective coefficient are negated and the bounds become ``(0,
-    -lower_bound)``. Returns the IDs of the changed reactions. A bound counts as zero when ``|flux|
-    < eps`` (default 1e-10, the threshold of RAVEN ``simplifyModel`` ``constrainReversible``). A
-    reaction with an infinite FVA range is not changed. Raises ``RuntimeError`` if the FVA fails or
-    returns NaN ranges (an infeasible model).
+    Runs FVA on each reversible reaction. If the minimum is 0 and the maximum is not, the lower bound
+    is set to 0. If the maximum is 0 and the minimum is not, the reaction is turned into a forward
+    reaction: the stoichiometry and the objective coefficient are negated and the bounds become ``(0,
+    -lower_bound)``. A reaction whose flux is forced, so that neither end is 0, is not changed, as in
+    RAVEN. Returns the IDs of the changed reactions. An end counts as zero when ``|flux|
+    < eps``. The default is 1e-7: in the ranges of Human-GEM the rounding errors are at most
+    1.1e-8 with HiGHS and 3e-12 with Gurobi, and no other end is below 1e-3. RAVEN
+    ``simplifyModel`` uses 1e-10, which gives the same reactions with Gurobi. The FVA uses -10000
+    and 10000 for infinite bounds. Raises ``RuntimeError`` if the FVA fails or returns NaN ranges
+    (an infeasible model).
 
-    RAVEN runs its FVA (``getAllowedBounds`` → ``solveLP``) at ``FeasibilityTol = 1e-9``. The
-    function sets the same feasibility tolerance, and the same optimality tolerance, on the solver
-    when the solver exposes these Gurobi parameters. At the Gurobi default of 1e-6, a reaction with
-    a tiny one-way flux is misclassified, which changes its reversibility and how
-    ``group_linear_reactions`` merges it.
+    The FVA runs with the tolerance of RAVEN
+    (:data:`~raven_toolbox.utils.solver.RAVEN_TOLERANCE`), and the tolerance of the model is restored
+    after it. At the default tolerance of a solver, a reaction with a tiny one-way flux is
+    misclassified, which changes its reversibility and how ``group_linear_reactions`` merges it.
 
     Parameters
     ----------
@@ -394,25 +434,24 @@ def constrain_reversible_reactions(
         Model modified in place.
     eps : float
         A flux bound counts as zero when its absolute value is below ``eps``. The default is
-        1e-10.
+        1e-7.
     """
     revs = [r for r in model.reactions if r.lower_bound < 0 < r.upper_bound]
     if not revs:
         return []
-    try:  # Gurobi parameters, to match RAVEN solveLP's precision; other backends have no Params
-        model.solver.problem.Params.FeasibilityTol = 1e-9
-        model.solver.problem.Params.OptimalityTol = 1e-9
-    except AttributeError:
-        pass
+    tolerance = model.tolerance
+    set_raven_tolerance(model)
     # Infeasible models surface as either OptimizationError (Gurobi/HiGHS) or
     # NaN-filled ranges (some optlang backends silently). Catch both and raise
     # a single clear error — an unguarded ``abs(NaN) < eps`` comparison silently
     # evaluates to False, letting bogus "all reactions truly reversible"
     # decisions sneak through.
     try:
-        fva = flux_variability_analysis(
-            model, reaction_list=revs, fraction_of_optimum=0.0
-        )
+        with model:
+            replace_infinite_bounds(model)
+            fva = flux_variability_analysis(
+                model, reaction_list=revs, fraction_of_optimum=0.0
+            )
     except Exception as exc:  # noqa: BLE001 - solver-family agnostic
         raise RuntimeError(
             "constrain_reversible_reactions: FVA failed — the model is likely "
@@ -420,6 +459,8 @@ def constrain_reversible_reactions(
             "(often a missing exchange or an over-constrained essential). "
             f"({exc})"
         ) from exc
+    finally:
+        model.tolerance = tolerance
     if fva[["minimum", "maximum"]].isna().any().any():
         raise RuntimeError(
             "constrain_reversible_reactions: FVA returned NaN ranges — the "
@@ -431,20 +472,12 @@ def constrain_reversible_reactions(
     for rxn in revs:
         lo = fva.at[rxn.id, "minimum"]
         hi = fva.at[rxn.id, "maximum"]
-        # Guard against ±inf ranges (unbounded objective): treat them as truly
-        # reversible rather than "zero" by the abs(·) < eps check.
-        if math.isinf(lo) or math.isinf(hi):
-            continue
         min_zero, max_zero = abs(lo) < eps, abs(hi) < eps
-        if min_zero == max_zero:  # both ~0 (blocked) or both nonzero (truly reversible)
+        if min_zero == max_zero:  # blocked, or both ends differ from 0
             continue
         if max_zero:  # only reverse flux → flip to a forward reaction
-            old_lb = rxn.lower_bound
-            rxn.add_metabolites({m: -2 * c for m, c in rxn.metabolites.items()})
-            rxn.bounds = (0.0, -old_lb)
-            rxn.objective_coefficient = -rxn.objective_coefficient
-        else:  # only forward flux
-            rxn.lower_bound = 0.0
+            reverse_reaction(rxn)
+        rxn.lower_bound = 0.0
         changed.append(rxn.id)
     return changed
 
@@ -507,7 +540,12 @@ def group_linear_reactions(
         # Merge r2*ratio into r1; the shared metabolite cancels and is dropped.
         merged = {m: c * ratio for m, c in r2.metabolites.items()}
         merged[met] = -c1  # cancels exactly, without floating-point residue
+        before = r1.metabolites
         r1.add_metabolites(merged)
+        # A shared metabolite that cancels up to rounding would stay as a side product.
+        r1.subtract_metabolites({
+            m: c for m, c in r1.metabolites.items()
+            if m in before and m in merged and abs(c) <= 1e-12 * abs(before[m])})
         model.remove_reactions([r2])
         r1.bounds = (new_lb, new_ub)
         r1.objective_coefficient = new_obj
@@ -533,7 +571,7 @@ def simplify_model(
     group_linear: bool = False,
     constrain_reversible: bool = False,
     reserved: Iterable[str] | None = None,
-    open_exchanges: bool = True,
+    open_exchanges: bool = False,
 ) -> None:
     """Reduce a model by the selected simplification modes (RAVEN ``simplifyModel``).
 
@@ -572,7 +610,7 @@ def simplify_model(
         group-linear modes (the duplicates mode ignores them, as in RAVEN). The default
         ``None`` reserves none.
     open_exchanges : bool
-        Passed to the no-flux mode. The default is ``True``.
+        Passed to the no-flux mode. The default is ``False``.
     """
     if delete_duplicates:
         contract_model(model)

@@ -24,6 +24,7 @@ _ELEMENT_MASS_G_PER_MOL: dict[str, float] = {
 }
 
 _FORMULA_TOKEN_RE = re.compile(r"([A-Z][a-z]*)(\d*)")
+_FORMULA_RE = re.compile(r"(?:[A-Z][a-z]*\d*)*")
 
 
 def sum_biomass(model: cobra.Model, config: BiomassConfig) -> dict[str, float]:
@@ -38,19 +39,23 @@ def sum_biomass(model: cobra.Model, config: BiomassConfig) -> dict[str, float]:
     model : cobra.Model
         Model that holds the biomass pseudoreactions. It is not modified.
     config : BiomassConfig
-        Biomass components, their pseudoreaction names and their mass strategies.
+        Biomass components, their pseudoreaction names and their mass strategies. A molar mass
+        in ``config.metabolite_mass`` is used instead of the mass from the formula of that
+        metabolite. ``config.proton_met`` does not count in the fractions: it balances the charge
+        of the pseudoreactions.
 
     Raises
     ------
     ValueError
         If a substrate of a component whose mass strategy is not ``"grams"`` has an
-        empty formula or a formula with an element missing from the atomic-weight
-        table.
+        empty formula, a formula with an element missing from the atomic-weight table, or
+        one that is not a sequence of element symbols and whole numbers (for example with
+        parentheses), and no mass in ``config.metabolite_mass``.
     """
     fractions: dict[str, float] = {}
     total = 0.0
     for comp in config.components:
-        f = _component_fraction(model, comp)
+        f = _component_fraction(model, comp, config)
         fractions[comp.name] = f
         total += f
     fractions["total"] = total
@@ -67,9 +72,10 @@ def rescale_pseudoreaction(
     by ``factor`` and rebalance H+ to preserve charge neutrality.
 
     Ports ``rescalePseudoReaction.m``. A substrate is any
-    metabolite whose ``name`` differs from the component's product name; the
-    component's own metabolite (for example ``protein`` for the protein
-    pseudoreaction) keeps its coefficient. After the rescaling the
+    metabolite whose ``name`` differs from the component's product name (the component name, or
+    ``metabolite_name`` of the component); the component's own metabolite (for example
+    ``protein`` for the protein pseudoreaction) keeps its coefficient. The pseudoreactions in
+    ``scale_with`` of the component are rescaled by the same factor in the same way. After the rescaling the
     coefficient of ``config.proton_met`` is recomputed so that the
     total ionic charge of the reaction is zero.
 
@@ -90,34 +96,50 @@ def rescale_pseudoreaction(
     ------
     ValueError
         If a metabolite of the reaction other than the proton has no charge
-        (``charge is None``), because the charge balance is then unknown. Nothing is
-        changed in that case.
+        (``charge is None``), because the charge balance is then unknown, or if a
+        pseudoreaction does not produce a metabolite with the product name of its component.
+        Nothing is changed in either case.
     KeyError
         If the pseudoreaction or the proton metabolite is not in the model.
     """
     comp = config.get(component_name)
-    rxn = _find_pseudoreaction(model, comp)
     proton_met = model.metabolites.get_by_id(config.proton_met)
-    uncharged = [m.id for m in rxn.metabolites if m is not proton_met and m.charge is None]
-    if uncharged:
-        raise ValueError(
-            f"Cannot rebalance the charge of {rxn.id!r}: the following metabolites have no "
-            f"charge, so the charge balance is unknown rather than zero: {', '.join(uncharged)}."
-        )
+    targets = [(_find_pseudoreaction(model, comp), comp.product_name)]
+    for linked in comp.scale_with:
+        targets.append((_find_reaction_by_name(model, linked.pseudoreaction_name),
+                        linked.metabolite_name))
+    # Check all the charges first, so that nothing is changed if the balance is unknown.
+    for rxn, product_name in targets:
+        if not any(m.name == product_name and coef > 0 for m, coef in rxn.metabolites.items()):
+            raise ValueError(
+                f"{rxn.id!r} does not produce a metabolite with the name {product_name!r}. Give the "
+                "name of its product in metabolite_name of the component."
+            )
+        uncharged = [m.id for m in rxn.metabolites if m is not proton_met and m.charge is None]
+        if uncharged:
+            raise ValueError(
+                f"Cannot rebalance the charge of {rxn.id!r}: the following metabolites have no "
+                f"charge, so the charge balance is unknown rather than zero: "
+                f"{', '.join(uncharged)}."
+            )
+    for rxn, product_name in targets:
+        _rescale_reaction(rxn, product_name, factor, proton_met)
 
-    # Step 1: scale substrate coefficients (everything but the component
-    # product). Use a fresh dict to avoid mutating during iteration.
+
+def _rescale_reaction(
+    rxn: cobra.Reaction, product_name: str, factor: float, proton_met: cobra.Metabolite
+) -> None:
+    # Step 1: scale substrate coefficients (everything but the product). Use a fresh dict to
+    # avoid mutating during iteration.
     deltas: dict[cobra.Metabolite, float] = {}
     for met, coef in rxn.metabolites.items():
-        if met.name == comp.name:
-            continue  # the product — leave alone
+        if met.name == product_name:
+            continue  # the product: leave alone
         deltas[met] = (factor - 1.0) * coef  # combine=True adds (factor-1)*coef
     if deltas:
         rxn.add_metabolites(deltas, combine=True)
 
-    # Step 2: H+ rebalance. The legacy code first zeroes H+, then sets
-    # it to negate the rxn's current ionic charge. With combine=True we
-    # express the same with two `_set_coefficient` calls.
+    # Step 2: H+ rebalance: zero H+, then set it to negate the current ionic charge.
     _set_coefficient(rxn, proton_met, 0.0)
     total_charge = sum(
         m.charge * coef for m, coef in rxn.metabolites.items() if m is not proton_met
@@ -143,8 +165,7 @@ def scale_biomass(
     A ``ValueError`` is raised, before the model is changed, when the current fraction of the
     component or of ``balance_out`` is 0, or when the fraction of ``balance_out`` would become
     0 or negative. Both rescalings are first applied to a scratch copy of the
-    pseudoreactions, so an error leaves the model unchanged. The H+ rebalance adds to the
-    fractions, so they are not linear in the scaling factor.
+    pseudoreactions, so an error leaves the model unchanged.
 
     Parameters
     ----------
@@ -159,9 +180,7 @@ def scale_biomass(
         Target mass fraction of the component in g/gDW.
     balance_out : str or None
         Name of a second component that is rescaled so the components sum to ``target_total``
-        g/gDW, whatever the total was before. The sum equals ``target_total`` when the
-        rescaled pseudoreaction needs no change of its H+ coefficient; otherwise the H+
-        rebalance adds to its fraction and the total exceeds ``target_total`` by that amount.
+        g/gDW, whatever the total was before.
         Default ``None``, which rescales only ``component_name``.
     target_total : float
         Total mass fraction in g/gDW that ``balance_out`` aims for. Default 1.0. It has no
@@ -219,12 +238,15 @@ def _scratch_copy(model: cobra.Model, config: BiomassConfig) -> cobra.Model:
             )
         return mets[m.id]
 
-    for comp in config.components:
+    names = [
+        name for comp in config.components
+        for name in (comp.pseudoreaction_name,
+                     *(linked.pseudoreaction_name for linked in comp.scale_with))
+    ]
+    for name in dict.fromkeys(names):
         try:
-            rxn = _find_pseudoreaction(model, comp)
+            rxn = _find_reaction_by_name(model, name)
         except KeyError:
-            continue
-        if rxn.id in scratch.reactions:
             continue
         new = cobra.Reaction(rxn.id, name=rxn.name)
         scratch.add_reactions([new])
@@ -235,25 +257,27 @@ def _scratch_copy(model: cobra.Model, config: BiomassConfig) -> cobra.Model:
     return scratch
 
 
-def _component_fraction(model: cobra.Model, comp: BiomassComponent) -> float:
+def _component_fraction(
+    model: cobra.Model, comp: BiomassComponent, config: BiomassConfig
+) -> float:
     """Compute g/gDW of a single component from its pseudoreaction."""
     try:
         rxn = _find_pseudoreaction(model, comp)
     except KeyError:
         return 0.0  # missing pseudoreaction → contributes 0
-    substrates = [(m, c) for m, c in rxn.metabolites.items() if c < 0]
+    substrates = [(m, c) for m, c in rxn.metabolites.items() if c < 0 and m.id != config.proton_met]
     if not substrates:
         return 0.0
 
     if comp.mass_strategy == "grams":
-        # Stoichiometry already in g/gDW; just sum the (negative) coefs
-        # and flip sign.
-        return -sum(c for _m, c in substrates)
+        # in g/gDW, except the metabolites with a given molar mass, which are in mmol/gDW
+        mass = config.metabolite_mass
+        return -sum(c * mass[m.id] / 1000.0 if m.id in mass else c for m, c in substrates)
 
     offset = _mw_offset(comp.mass_strategy)
     mass_g = 0.0
     for met, coef in substrates:
-        mw = _formula_mw(met.formula or "")
+        mw = config.metabolite_mass.get(met.id) or _formula_mw(met.formula or "")
         if mw == 0:
             raise ValueError(
                 f"Metabolite {met.id} ({met.name!r}) has an empty "
@@ -281,10 +305,13 @@ def _formula_mw(formula: str) -> float:
     """Molecular weight in g/mol from a Hill-style chemical formula."""
     if not formula:
         return 0.0
+    if not _FORMULA_RE.fullmatch(formula):
+        raise ValueError(
+            f"Cannot read the formula {formula!r}: only element symbols and whole numbers are "
+            "supported. Give the molar mass in BiomassConfig.metabolite_mass."
+        )
     mw = 0.0
     for element, count_str in _FORMULA_TOKEN_RE.findall(formula):
-        if not element:
-            continue
         try:
             atomic = _ELEMENT_MASS_G_PER_MOL[element]
         except KeyError as exc:
@@ -299,13 +326,17 @@ def _formula_mw(formula: str) -> float:
 
 
 def _find_pseudoreaction(model: cobra.Model, comp: BiomassComponent) -> cobra.Reaction:
+    return _find_reaction_by_name(model, comp.pseudoreaction_name, comp.name)
+
+
+def _find_reaction_by_name(
+    model: cobra.Model, name: str, component_name: str | None = None
+) -> cobra.Reaction:
     for rxn in model.reactions:
-        if rxn.name == comp.pseudoreaction_name:
+        if rxn.name == name:
             return rxn
-    raise KeyError(
-        f"Component {comp.name!r}: no reaction named "
-        f"{comp.pseudoreaction_name!r} in model."
-    )
+    prefix = f"Component {component_name!r}: no" if component_name else "No"
+    raise KeyError(f"{prefix} reaction named {name!r} in model.")
 
 
 def _set_coefficient(rxn: cobra.Reaction, met: cobra.Metabolite, value: float) -> None:

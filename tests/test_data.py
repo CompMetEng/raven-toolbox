@@ -6,7 +6,7 @@ import tarfile
 
 import pytest
 
-from raven_toolbox import data
+from raven_toolbox import binaries, data
 from raven_toolbox.data import (
     ensure_data_file,
     ensure_kegg_data,
@@ -143,3 +143,40 @@ def test_shipped_registry_has_expected_assets():
     assert f"{ver}_core.tar.gz" in names
     assert {f"{ver}_{d}.hmm.gz" for d in ("prokaryotes", "eukaryotes")} <= names
     assert f"{ver}_taxonomy.gz" in names
+
+
+def test_two_processes_download_the_same_file(served, monkeypatch):
+    """A second download that starts and ends during the first does not disturb it."""
+    registry, _, _ = served
+    urlopen, calls = binaries.urlopen, []
+
+    def slow(url, **kwargs):
+        response = urlopen(url, **kwargs)
+        calls.append(url)
+        if len(calls) == 1:
+            read = response.read
+
+            def read_after_the_other(*args):
+                if len(calls) == 1:
+                    ensure_data_file("kegg", "v1_taxonomy.gz", registry=registry)
+                return read(*args)
+
+            response.read = read_after_the_other
+        return response
+
+    monkeypatch.setattr(binaries, "urlopen", slow)
+    monkeypatch.setattr(data, "urlopen", slow, raising=False)
+    path = ensure_data_file("kegg", "v1_taxonomy.gz", registry=registry)
+    assert len(calls) == 2
+    assert path.read_bytes() == b"# Prokaryotes\n"
+    assert [p.name for p in path.parent.iterdir()] == [path.name]
+
+
+def test_corrupted_cache_is_removed_when_the_download_fails(served):
+    registry, _, _ = served
+    path = ensure_data_file("kegg", "v1_taxonomy.gz", registry=registry)
+    path.write_bytes(b"corrupted")
+    registry["kegg"]["files"]["v1_taxonomy.gz"]["url"] = "file:///nonexistent"
+    with pytest.raises(OSError):
+        ensure_data_file("kegg", "v1_taxonomy.gz", registry=registry, verify=True)
+    assert not path.exists()

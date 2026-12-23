@@ -114,6 +114,8 @@ def _canon(rule: str) -> str:
         ("A or B", "B or A"),                   # OR isozyme order
         ("(A or B) and C", "C and (B or A)"),   # nested, reordered at both levels
         ("A and A", "A"),                       # duplicate gene collapses
+        ("A or (A and B)", "A"),                # B makes no difference
+        ("(A and B and C) or (C and A) or B", "B or (A and C)"),
     ],
 )
 def test_canonical_gpr_is_order_insensitive(ga, gb):
@@ -182,3 +184,11 @@ def test_report_str_lists_differences():
 def test_report_str_when_equal():
     m = _mini_model()
     assert str(diff_models(m, m)) == "Models are semantically equal."
+
+
+def test_a_small_difference_is_visible_in_the_report():
+    a, b = _mini_model("a"), _mini_model("b")
+    met = b.reactions.r1.reactants[0]
+    b.reactions.r1.add_metabolites({met: -1e-7})
+    (line,) = diff_models(a, b).differences
+    assert "A=-1 B=-1.0000001" in line

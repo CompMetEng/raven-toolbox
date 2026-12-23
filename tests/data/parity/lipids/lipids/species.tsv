@@ -1,0 +1,9 @@
+class	comp	chains	parent_met	met_id	name	formula	split_rxn_id
+lyso A	c	16:0	s_0001				
+lyso B	c	16:0	s_0002				
+lyso A	c	18:1	s_0001				
+lyso B	c	18:1	s_0002				
+diacyl	c	16:0;18:1	s_0003				
+diacyl	c	18:1;16:0	s_0003				
+diacyl	c	16:0;16:0	s_0003				
+diacyl	c	18:1;18:1	s_0003				

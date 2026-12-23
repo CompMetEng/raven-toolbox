@@ -1,0 +1,43 @@
+!!omap
+- metaData: !!omap
+  - id: biomass_toy
+  - name: blankName
+  - date: "2026-12-19"
+- metabolites:
+  - !!omap
+    - id: pc_c
+    - name: phosphatidylcholine
+    - compartment: c
+    - charge: 0.0
+    - formula: C10H18NO8PR2
+  - !!omap
+    - id: erg_c
+    - name: ergosterol
+    - compartment: c
+    - charge: 0.0
+    - formula: C28H44O
+  - !!omap
+    - id: lipid_c
+    - name: lipid
+    - compartment: c
+    - charge: 0.0
+  - !!omap
+    - id: h_c
+    - name: H+
+    - compartment: c
+    - charge: 1.0
+    - formula: H
+- reactions:
+  - !!omap
+    - id: r_lipid
+    - name: lipid pseudoreaction
+    - metabolites: !!omap
+      - erg_c: -0.05
+      - h_c: -0.01
+      - lipid_c: 1.0
+      - pc_c: -0.02
+    - lower_bound: 0.0
+    - upper_bound: 1000.0
+- genes: []
+- compartments: !!omap
+  - c: cytoplasm

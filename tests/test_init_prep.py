@@ -1,7 +1,7 @@
 import cobra
 import pytest
 
-from raven_toolbox.init.prep import prep_init_model, rescale_for_init
+from raven_toolbox.init.prep import _orient_forward, prep_init_model, rescale_for_init
 from raven_toolbox.tasks import Task
 
 
@@ -33,7 +33,7 @@ def test_prep_init_model_resets_bounds():
     ex.add_metabolites({m.metabolites.A_c: 1})
     r1.add_metabolites({m.metabolites.A_c: -1, m.metabolites.B_c: 1})
     r2.add_metabolites({m.metabolites.B_c: -1, m.metabolites.C_c: 1})
-    prep = prep_init_model(m, [], ext_comp="e", simplify=False, scale=True)
+    prep = prep_init_model(m, [], ext_comp="c", simplify=False, scale=True)
     for r in prep.min_model.reactions:
         assert r.upper_bound in (0.0, 1000.0)
 
@@ -54,7 +54,7 @@ def test_prep_init_model_resets_reversible_lower_bound():
         r = cobra.Reaction(rid, lower_bound=lb, upper_bound=ub)
         m.add_reactions([r])
         r.add_metabolites({m.metabolites.get_by_id(k): v for k, v in stoich.items()})
-    prep = prep_init_model(m, [], ext_comp="e", simplify=False, scale=True)
+    prep = prep_init_model(m, [], ext_comp="c", simplify=False, scale=True)
     assert any(r.lower_bound < 0 for r in prep.min_model.reactions)
     for r in prep.min_model.reactions:
         assert r.lower_bound in (0.0, -1000.0)
@@ -84,14 +84,14 @@ def _gene_model():
 
 def test_first_simplification_removes_every_gene_without_a_reaction():
     m = _gene_model()
-    prep = prep_init_model(m, [], ext_comp="e", simplify=True, scale=False)
+    prep = prep_init_model(m, [], ext_comp="c", simplify=True, scale=False)
     assert "RD" not in prep.ref_model.reactions
     assert sorted(g.id for g in prep.ref_model.genes) == ["g1"]
     assert sorted(g.id for g in m.genes) == ["g1", "gd", "gunused"]
 
 
 def test_prep_init_model_keeps_genes_without_simplification():
-    prep = prep_init_model(_gene_model(), [], ext_comp="e", simplify=False, scale=False)
+    prep = prep_init_model(_gene_model(), [], ext_comp="c", simplify=False, scale=False)
     assert sorted(g.id for g in prep.ref_model.genes) == ["g1", "gd", "gunused"]
 
 
@@ -113,7 +113,7 @@ def test_prep_init_model_accepts_repeated_task_ids_and_drops_failed_tasks_by_pos
 def test_prep_init_model_refuses_task_ids_that_are_not_text(ids):
     tasks = [Task(id=i) for i in ids]
     with pytest.raises(ValueError, match="Task ids must be text"):
-        prep_init_model(_gene_model(), tasks, ext_comp="e", simplify=False, scale=False)
+        prep_init_model(_gene_model(), tasks, ext_comp="c", simplify=False, scale=False)
 
 
 def _task_met_model():
@@ -170,3 +170,52 @@ def test_of_metabolites_sharing_a_name_and_compartment_only_the_first_is_kept():
     task = Task(id="MAKE_T", outputs=[("T[c]", 0.0, 1000.0)])
     prep = prep_init_model(model, [task], ext_comp="e", scale=False)
     assert [m.id for m in prep.ref_model.metabolites] == ["A_e", "B_c", "C_c", "T_c"]
+
+
+def test_a_task_can_use_a_metabolite_that_the_medium_lacks():
+    """The first simplification keeps reactions that are blocked only by the bounds of exchanges."""
+    m = cobra.Model("medium")
+    a, b, a_e, b_e = (cobra.Metabolite(i, name=i[0], compartment=i[-1])
+                      for i in ("a_c", "b_c", "a_e", "b_e"))
+    for rid, mets in {"EX_a": {a_e: -1}, "ta": {a_e: -1, a: 1}, "ta_out": {a: -1, a_e: 1}, "R": {a: -1, b: 1},
+                      "tb": {b: -1, b_e: 1}, "EX_b": {b_e: -1}}.items():
+        r = cobra.Reaction(rid, lower_bound=0, upper_bound=1000)
+        m.add_reactions([r])
+        r.add_metabolites(mets)
+    task = Task(id="t", inputs=[("a[e]", 1.0, 1.0)], outputs=[("b[e]", 1.0, 1.0)])
+    prep = prep_init_model(m, [task])
+    assert {"ta", "R", "tb"} <= {r.id for r in prep.ref_model.reactions}
+    assert prep.essential_rxns
+
+
+def test_an_unknown_external_compartment_is_an_error():
+    """Without it no reaction would be classified as import or extracellular."""
+    with pytest.raises(ValueError, match=r"'s' is not in the model.*\['c', 'e'\]"):
+        prep_init_model(_task_met_model(), None, ext_comp="s")
+
+
+def test_a_reaction_with_a_negative_forced_direction_is_reversed():
+    rxn = cobra.Reaction("R", lower_bound=-1000, upper_bound=500)
+    rxn.add_metabolites({cobra.Metabolite("a", compartment="c"): -1, cobra.Metabolite("b", compartment="c"): 2})
+    rxn.notes["deltaG"] = "-5.0"
+    cobra.Model("m").add_reactions([rxn])
+    _orient_forward(rxn, -1)
+    assert rxn.reaction == "2 b --> a"
+    assert rxn.bounds == (0, 1000)
+    assert rxn.notes["deltaG"] == "5.0"
+
+
+def test_prep_init_model_keeps_the_gibbs_energy_of_the_template():
+    """R6 can only run in reverse, so it is reversed for the merge and restored afterwards."""
+    m = cobra.Model("t")
+    rxns = {"EX_C": (-10, 0, {"C_c": -1}), "R6": (-1000, 1000, {"D_c": -1, "C_c": 1}),
+            "R7": (0, 1000, {"D_c": -1, "X_c": 1}), "EX_X": (0, 1000, {"X_c": -1})}
+    m.add_metabolites([cobra.Metabolite(i, compartment="c") for i in ("C_c", "D_c", "X_c")])
+    for rid, (lb, ub, stoich) in rxns.items():
+        r = cobra.Reaction(rid, lower_bound=lb, upper_bound=ub)
+        m.add_reactions([r])
+        r.add_metabolites({m.metabolites.get_by_id(k): v for k, v in stoich.items()})
+        r.notes["deltaG"] = 7.0
+    out = prep_init_model(m, ext_comp="c", scale=False).ref_model
+    assert out.reactions.R6.reaction == m.reactions.R6.reaction
+    assert {r.id: r.notes["deltaG"] for r in out.reactions} == dict.fromkeys(rxns, 7.0)

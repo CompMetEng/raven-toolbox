@@ -97,3 +97,22 @@ def test_original_model_is_not_modified(leak_model):
     find_leak_metabolite(leak_model, "produce")
     assert len(leak_model.reactions) == n_rxns
     assert len(leak_model.metabolites) == n_mets
+
+
+def test_a_model_without_a_feasible_flux_gives_the_status():
+    """F has to consume A, which no reaction supplies."""
+    m = cobra.Model("forced")
+    f = cobra.Reaction("F", lower_bound=1, upper_bound=10)
+    f.add_metabolites({cobra.Metabolite("A", compartment="c"): -1})
+    m.add_reactions([f])
+    result = find_leak_metabolite(m, "produce", allow_excretion=False)
+    assert result.status == "infeasible"
+
+
+def test_ignore_mets_accepts_one_id(leak_model):
+    """A string is one id, not a list of its characters."""
+    leak_model.metabolites.A.id = "A_c"
+    one = find_leak_metabolite(leak_model, "produce", ignore_mets="A_c")
+    many = find_leak_metabolite(leak_model, "produce", ignore_mets=["A_c"])
+    assert one.metabolites == many.metabolites
+    assert one.fluxes.equals(many.fluxes)

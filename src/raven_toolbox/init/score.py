@@ -19,7 +19,7 @@ from collections.abc import Mapping
 
 import cobra
 
-from raven_toolbox.utils.gpr import resolve_aggregators
+from raven_toolbox.utils.gpr import resolve_aggregators, unique_operands
 
 
 def gene_scores_from_expression(
@@ -77,7 +77,8 @@ def _score_node(node, gene_scores: Mapping[str, float], iso, cplx) -> float | No
         return None if score is None or math.isnan(score) else score  # None if the gene has no score
     if isinstance(node, ast.BoolOp):
         agg = iso if isinstance(node.op, ast.Or) else cplx
-        vals = [s for v in node.values if (s := _score_node(v, gene_scores, iso, cplx)) is not None]
+        vals = [s for v in unique_operands(node)
+                if (s := _score_node(v, gene_scores, iso, cplx)) is not None]
         return agg(vals) if vals else None
     return None
 
@@ -93,9 +94,10 @@ def score_reactions_from_genes(
     """Score each reaction from per-gene scores via its GPR (``{reaction_id: score}``).
 
     Isozymes (GPR OR) are combined with ``isozyme_scoring`` (default ``max``);
-    complex subunits (AND) with ``complex_scoring`` (default ``min``). A reaction
-    with no genes, or whose genes are all missing from ``gene_scores`` or scored NaN,
-    gets ``no_gene_score`` (default -2).
+    complex subunits (AND) with ``complex_scoring`` (default ``min``). A gene that
+    is named twice in one AND or OR counts once. A reaction with no genes, or whose
+    genes are all missing from ``gene_scores`` or scored NaN, gets ``no_gene_score``
+    (default -2).
 
     Parameters
     ----------

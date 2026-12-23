@@ -1,8 +1,11 @@
-"""Tests for FSEOF (analysis/fseof.py)."""
+"""Tests for FSEOF (analysis/flux_scanning.py)."""
 import cobra
+import numpy as np
+import pandas as pd
 import pytest
 
 from raven_toolbox.analysis import FSEOFResult, fseof
+from raven_toolbox.analysis.flux_scanning import _classify
 
 
 @pytest.fixture
@@ -108,7 +111,7 @@ def test_amplify_label_uses_abs_slope_not_endpoint_difference():
     import numpy as np
     import pandas as pd
 
-    from raven_toolbox.analysis.fseof import _classify
+    from raven_toolbox.analysis.flux_scanning import _classify
 
     # Endpoints equal (0), but the |flux| regression slope is clearly positive
     # over the scan, so this must classify as amplify -- comparing final vs
@@ -128,7 +131,7 @@ def test_slope_is_taken_on_absolute_flux():
     import numpy as np
     import pandas as pd
 
-    from raven_toolbox.analysis.fseof import _classify
+    from raven_toolbox.analysis.flux_scanning import _classify
 
     enforced = np.linspace(1.0, 5.0, 5)
     scan = pd.DataFrame([-enforced, enforced], index=["r_neg", "r_pos"], columns=enforced)
@@ -145,7 +148,7 @@ def test_low_flux_track_is_reported_as_in_fseof():
     import numpy as np
     import pandas as pd
 
-    from raven_toolbox.analysis.fseof import _classify
+    from raven_toolbox.analysis.flux_scanning import _classify
 
     enforced = np.linspace(1.0, 5.0, 5)
     scan = pd.DataFrame([1e-7 * enforced], index=["r_low"], columns=enforced)
@@ -160,7 +163,7 @@ def test_knockout_threshold_is_1e_minus_8():
     import numpy as np
     import pandas as pd
 
-    from raven_toolbox.analysis.fseof import _classify
+    from raven_toolbox.analysis.flux_scanning import _classify
 
     enforced = np.linspace(1.0, 5.0, 5)
     scan = pd.DataFrame(
@@ -178,7 +181,7 @@ def test_pfba_holds_objective_at_matlab_fraction(model, monkeypatch):
     # so a solver whose optimum overshoots by its tolerance still has a feasible second step.
     import importlib
 
-    module = importlib.import_module("raven_toolbox.analysis.fseof")
+    module = importlib.import_module("raven_toolbox.analysis.flux_scanning")
 
     fractions = []
     real = module.pfba
@@ -252,7 +255,7 @@ def test_equal_scores_keep_model_order():
     import numpy as np
     import pandas as pd
 
-    from raven_toolbox.analysis.fseof import _classify
+    from raven_toolbox.analysis.flux_scanning import _classify
 
     m = cobra.Model("m")
     ids = [f"r{i:03d}" for i in range(600)]
@@ -262,3 +265,13 @@ def test_equal_scores_keep_model_order():
     table = _classify(m, scan, enforced, 0.9)
     expected = [ids[i] for c in (2, 1, 0) for i in range(600) if i % 3 == c]
     assert list(table["reaction"]) == expected
+
+
+@pytest.mark.parametrize("change, is_target", [(1e-6, False), (1e-4, True)])
+def test_a_flux_with_only_the_trend_of_the_pfba_is_constant(change, is_target):
+    """The pFBA lowers the growth by up to 1e-6, so a constant flux gets a small linear trend."""
+    m = cobra.Model("m")
+    m.add_reactions([cobra.Reaction("uptake")])
+    enforced = np.linspace(1, 9, 9)
+    scan = pd.DataFrame([10 * (1 - change * enforced / 9)], index=["uptake"], columns=enforced)
+    assert bool(len(_classify(m, scan, enforced, 0.9))) == is_target

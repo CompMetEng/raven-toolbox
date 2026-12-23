@@ -200,6 +200,20 @@ def test_unknown_metabolite_reported(model):
     assert not res.passed and "unknown metabolite" in res.error
 
 
+def test_unknown_compartment_reported(model):
+    """A task that must fail would otherwise pass because its inputs were left out."""
+    task = Task("typo", should_fail=True, inputs=[("ALLMETSIN[zz]", 0, 1000)], outputs=[("B[c]", 1, 1000)])
+    (res,) = check_tasks(model, [task])
+    assert not res.passed and "ALLMETSIN[zz]" in res.error
+
+
+def test_a_compartment_without_metabolites_is_known(model):
+    model.compartments = {"x": "peroxisome"}
+    task = Task("empty", inputs=[("A[c]", 0, 1000), ("ALLMETSIN[x]", 0, 1000)], outputs=[("B[c]", 1, 1000)])
+    (res,) = check_tasks(model, [task])
+    assert res.passed and res.error is None
+
+
 def test_in_and_out_with_nonzero_lower_bounds_raises(model):
     task = Task("21", "protons", inputs=[("A[c]", 1, 1)], outputs=[("A[c]", 1, 1)])
     with pytest.raises(ValueError, match=r'The IN LB and OUT LB in "\[21\] protons" cannot be '
@@ -319,3 +333,38 @@ def test_duplicate_name_comp_warns_and_constrains_all():
     with pytest.warns(UserWarning, match=r"matches 2 model metabolites.*RAVEN constrains only the first"):
         (res,) = check_tasks(m, [task])
     assert res.passed
+
+
+def test_a_task_that_is_short_of_its_input_fails_with_glpk():
+    """1 a gives 0.99999 c, so the task that asks for 1 c cannot be performed."""
+    m = cobra.Model("chain")
+    a, b, c = (cobra.Metabolite(f"{x}_c", name=x, compartment="c") for x in "abc")
+    for rid, mets in {"R1": {a: -1, b: 1}, "R2": {b: -1, c: 0.99999}}.items():
+        r = cobra.Reaction(rid, lower_bound=0, upper_bound=1000)
+        m.add_reactions([r])
+        r.add_metabolites(mets)
+    m.solver = "glpk"
+    m.tolerance = 1e-9
+    m.solver.configuration.presolve = "auto"  # the default of optlang for GLPK
+    task = Task(id="T", inputs=[("a[c]", 0.0, 1.0)], outputs=[("c[c]", 1.0, 1.0)])
+    assert [r.passed for r in check_tasks(m, [task])] == [False]
+
+
+def test_changed_bounds_of_a_missing_reaction_are_ignored(model):
+    task = Task("t", inputs=[("A[c]", 0, 1000)], outputs=[("B[c]", 1, 1000)],
+                changed=[("no_such_reaction", 0.0, 1.0)])
+    with pytest.warns(UserWarning, match="are ignored.*no_such_reaction"):
+        (result,) = check_tasks(model, [task])
+    assert result.passed
+
+
+@pytest.mark.parametrize("lower, upper", [(2000.0, None), (None, -1.0), (5.0, 4.0)])
+def test_changed_bounds_that_exclude_each_other_fail_only_their_task(model, lower, upper):
+    """r1 is [0, 1000]."""
+    inputs, outputs = [("A[c]", 0, 5000)], [("B[c]", 0, 5000)]
+    tasks = [Task("bad", inputs=inputs, outputs=outputs, changed=[("r1", lower, upper)]),
+             Task("bad_as_expected", inputs=inputs, outputs=outputs, changed=[("r1", lower, upper)],
+                  should_fail=True),
+             Task("good", inputs=inputs, outputs=outputs)]
+    assert [r.passed for r in check_tasks(model, tasks)] == [False, True, True]
+    assert model.reactions.r1.bounds == (0, 1000)

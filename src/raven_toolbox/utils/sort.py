@@ -89,9 +89,27 @@ def subsystem_order_scores(model: cobra.Model) -> dict[str, int]:
     return scores
 
 
-def _flip(rxn: cobra.Reaction) -> None:
+def negate_delta_g(rxn: cobra.Reaction) -> None:
+    """Negate the Gibbs energy in ``rxn.notes["deltaG"]``, as text when it is text. A note that is
+    missing or not a number is left as it is."""
+    value = rxn.notes.get("deltaG")
+    try:
+        negated = 0.0 - float(value)
+    except (TypeError, ValueError):
+        return
+    rxn.notes["deltaG"] = str(negated) if isinstance(value, str) else negated
+
+
+def reverse_reaction(rxn: cobra.Reaction) -> None:
+    """Write ``rxn`` in the opposite direction, with its bounds, objective coefficient and Gibbs
+    energy, so that the model keeps its solutions."""
+    negate_delta_g(rxn)
+    coefficient = rxn.objective_coefficient
     for met, coef in list(rxn.metabolites.items()):
         rxn.add_metabolites({met: -coef}, combine=False)
+    rxn.bounds = (-rxn.upper_bound, -rxn.lower_bound)
+    if coefficient:
+        rxn.objective_coefficient = -coefficient
 
 
 def reversible_orientation(rxn: cobra.Reaction, met_index: dict[str, int]) -> int:
@@ -102,7 +120,7 @@ def reversible_orientation(rxn: cobra.Reaction, met_index: dict[str, int]) -> in
     mets = sorted((m for m, c in rxn.metabolites.items() if c != 0), key=lambda m: met_index[m.id])
     if not mets:
         return 1
-    first = sorted(mets, key=lambda m: f"{m.name}{m.compartment}")[0]
+    first = sorted(mets, key=lambda m: f"{m.name or m.id}{m.compartment}")[0]
     return -1 if rxn.metabolites[first] > 0 else 1
 
 
@@ -110,7 +128,7 @@ def _sort_reversible(model: cobra.Model) -> None:
     met_index = {m.id: i for i, m in enumerate(model.metabolites)}
     for rxn in model.reactions:
         if reversible_orientation(rxn, met_index) < 0:
-            _flip(rxn)
+            reverse_reaction(rxn)
 
 
 def _sort_subsystem_order(model: cobra.Model, rng: np.random.Generator) -> None:
@@ -139,7 +157,7 @@ def _sort_subsystem_order(model: cobra.Model, rng: np.random.Generator) -> None:
                 new_order[y[0]] = order[y[1]]
                 new_order[y[1]] = order[y[0]]
                 # With a 50% chance, one reversible reaction is also reversed.
-                if rng.random() > 0.5 and len(rev) > 1:
+                if rng.random() > 0.5 and len(rev) > 0:
                     k = rng.integers(len(rev))
                     rev[k] = -rev[k]
             first_iter = False
@@ -158,7 +176,7 @@ def _sort_subsystem_order(model: cobra.Model, rng: np.random.Generator) -> None:
 
         for k, j in enumerate(rev_local):
             if old_rev[k] == -1:
-                _flip(rxns[j])
+                reverse_reaction(rxns[j])
         slots = sorted(indices)
         placed = {rxns[order[k]].id: slots[k] for k in range(n)}
         position = {r.id: i for i, r in enumerate(model.reactions)}
@@ -185,7 +203,8 @@ def sort_model(
     sort_reversible
         Reverse the stoichiometry of each reversible reaction whose metabolite that is first
         in sorted order of ``name + compartment`` is a product; that metabolite then is a
-        reactant. Bounds are not changed. Ignored when ``sort_reaction_order`` is true.
+        reactant. The bounds and the objective coefficient are mirrored, so the model keeps its
+        solutions. Ignored when ``sort_reaction_order`` is true.
     sort_met_name
         Order the metabolites of the model by ``name[compartment]``.
     sort_reaction_order
@@ -206,7 +225,7 @@ def sort_model(
     reaction lists several subsystems.
     """
     if sort_met_name:
-        model.metabolites.sort(key=lambda m: f"{m.name}[{m.compartment}]")
+        model.metabolites.sort(key=lambda m: f"{m.name or m.id}[{m.compartment}]")
     if sort_reversible and not sort_reaction_order:
         _sort_reversible(model)
     if sort_reaction_order:

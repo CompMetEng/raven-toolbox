@@ -1,11 +1,13 @@
 """Solver settings and support for optlang's scipy (HiGHS) solver interface.
 
-:data:`RAVEN_TOLERANCE` and :func:`set_raven_tolerance` give a model the tolerance that RAVEN
-gives every LP it solves.
+:data:`RAVEN_TOLERANCE` and :func:`set_raven_tolerance` give a model the tolerance of
+raven-toolbox, 1e-9.
 
 Which function to call:
 
-* :func:`set_raven_tolerance` before a model is solved, for the RAVEN solver tolerance.
+* :func:`set_default_solver`, called when raven_toolbox is imported, makes Gurobi the default solver
+  of cobra when it works and HiGHS (``raven_toolbox.utils.highs_interface``) otherwise.
+* :func:`set_raven_tolerance` before a model is solved, for this tolerance.
 * :func:`optimize_model` instead of ``model.optimize()`` when a model may be infeasible and a
   solution with that status is wanted, not an exception.
 * :func:`repair_scipy_problem` once on a ``cobra.Model`` on the scipy solver before reactions are
@@ -43,12 +45,17 @@ The scipy interface of optlang differs from the others in ways that matter for l
 from __future__ import annotations
 
 import contextlib
+import inspect
+import math
+import os
+import warnings
 from collections.abc import Iterable
 from itertools import islice
 from typing import Any
 
 import cobra
 import numpy as np
+from cobra.util.solver import linear_reaction_coefficients
 from scipy import sparse
 
 try:
@@ -66,22 +73,26 @@ __all__ = [
     "fast_solver_while_building",
     "edit_on_fast_solver",
     "is_scipy_interface",
+    "set_default_solver",
+    "set_default_tolerance",
     "constraint_shadow_prices",
+    "replace_infinite_bounds",
     "optimize_model",
 ]
 
-#: Feasibility and optimality tolerance that RAVEN's ``solveLP`` gives the
-#: solver (``optimizeProb``). cobrapy leaves the solver's own default, 1e-6 for
-#: Gurobi and 1e-7 for GLPK, which widens flux ranges and moves tied optima
-#: when a model has little room, for instance a fixed growth rate.
+#: Feasibility and optimality tolerance of the models of raven-toolbox. RAVEN's
+#: ``solveLP`` has the same optimality tolerance and a feasibility tolerance of
+#: 1e-8 (``optimizeProb``), which gave the same gene deletions. The default of
+#: cobrapy is 1e-7, at which some essential genes appear dispensable.
 RAVEN_TOLERANCE = 1e-9
 
 
 def set_raven_tolerance(model: cobra.Model, tolerance: float = RAVEN_TOLERANCE) -> cobra.Model:
-    """Give a model the solver tolerance that RAVEN uses.
+    """Give a model the solver tolerance of raven-toolbox.
 
     The model is changed in place and returned. ``cobra.Model.tolerance`` stays on the model when its
-    solver is replaced and when it is copied.
+    solver is replaced and when it is copied. A model on the glpk interface is also changed by
+    :func:`keep_infeasible`, because the presolver of GLPK does not use the tolerance.
 
     Parameters
     ----------
@@ -104,7 +115,93 @@ def set_raven_tolerance(model: cobra.Model, tolerance: float = RAVEN_TOLERANCE) 
     1e-09
     """
     model.tolerance = tolerance
+    keep_infeasible(model)
     return model
+
+
+def keep_infeasible(model: cobra.Model) -> None:
+    """Let GLPK report a linear program as infeasible when its first solve finds that, in place.
+
+    With ``presolve="auto"``, its default, optlang solves a problem that is not optimal a second
+    time with the presolver of GLPK. The presolver accepts constraints that are violated by up to
+    1e-3, whatever the tolerance of the model, so an infeasible problem is reported as optimal.
+    Models on other interfaces, and a presolve setting other than ``"auto"``, stay as they are.
+    """
+    configuration = model.solver.configuration
+    if model.problem.__name__.endswith("glpk_interface") and configuration.presolve == "auto":
+        configuration.presolve = False
+
+
+# Cutoff of the search for cycles, in which fluxes run up to 1e4. The rounding errors of yeast-GEM
+# and Human-GEM add up to less than 1e-6 with HiGHS, GLPK and Gurobi.
+_LOOP_CUTOFF = 1e-5
+
+
+def replace_infinite_bounds(model, limit: float = 10000.0) -> None:
+    """Replace infinite reaction bounds with ``-limit`` and ``limit``, in place.
+
+    A flux variability analysis raises an error for a reaction whose flux is unbounded. RAVEN's
+    ``haveFlux`` replaces the bounds with the same values. A finite bound stays as it is, and an
+    infinite bound becomes the other bound when that is further from 0 than ``limit``.
+    """
+    for rxn in model.reactions:
+        lower, upper = rxn.bounds
+        if math.isinf(lower) or math.isinf(upper):
+            rxn.bounds = (min(-limit, upper) if math.isinf(lower) else lower,
+                          max(limit, lower) if math.isinf(upper) else upper)
+
+
+def loopless_variability(model, **kwargs):
+    """Flux variability analysis without loops, by cobra's ``cycleFreeFlux``.
+
+    cobra uses ``model.tolerance`` as the cutoff below which a flux is 0. Its search for the
+    reactions in cycles solves the same problem again for as long as the sum of the remaining fluxes
+    exceeds the cutoff. At the tolerance of :func:`set_raven_tolerance` the rounding errors of a
+    genome-scale model exceed it, and the search does not end. The cutoff here is
+    ``_LOOP_CUTOFF``; the solver keeps its tolerances.
+
+    Parameters
+    ----------
+    model : cobra.Model
+        The model, with finite bounds (see :func:`replace_infinite_bounds`).
+    **kwargs
+        Passed to ``cobra.flux_analysis.flux_variability_analysis``.
+    """
+    from cobra.flux_analysis import flux_variability_analysis
+
+    tolerance = model._tolerance
+    model._tolerance = max(tolerance, _LOOP_CUTOFF)  # the public setter also changes the solver
+    try:
+        return flux_variability_analysis(model, loopless="cycleFreeFlux", **kwargs)
+    finally:
+        model._tolerance = tolerance
+
+
+def maximize(model, reaction):
+    """Make the maximisation of one reaction the objective of a cobra model.
+
+    ``model.objective = reaction`` keeps the direction of the previous objective, which is a
+    minimisation for a model that minimises, for example, its protein use.
+
+    Parameters
+    ----------
+    model : cobra.Model
+        The model, changed in place. Inside ``with model:`` the change is undone.
+    reaction : str or cobra.Reaction
+        The reaction to maximise.
+    """
+    model.objective = reaction
+    model.objective_direction = "max"
+
+
+def maximized_coefficients(model) -> dict[str, float]:
+    """The nonzero objective coefficients by reaction id, for a format that stores no direction.
+
+    RAVEN and the YAML format of cobra maximise, so the coefficients of a minimised objective get the
+    opposite sign.
+    """
+    sign = -1.0 if model.objective_direction == "min" else 1.0
+    return {rxn.id: sign * c for rxn, c in linear_reaction_coefficients(model).items() if c}
 
 
 def optimize_model(model, **kwargs):
@@ -140,6 +237,7 @@ def optimize_model(model, **kwargs):
     >>> optimize_model(model).status
     'infeasible'
     """
+    inspect.signature(model.optimize).bind(**kwargs)  # an unknown keyword is not a failed solve
     try:
         return model.optimize(**kwargs)
     except Exception:
@@ -176,8 +274,11 @@ if _scipy_interface is not None:
         _feasibility = None
         _optimality = None
 
-        def optimize(self, method="highs", verbosity=False, tolerance=1e-9, **kwargs):
-            """``linprog`` on the problem, with the tolerances that were set on the model."""
+        def optimize(self, method="highs", verbosity=False, tolerance=None, **kwargs):
+            """``linprog`` on the problem, with the tolerances that were set on the model.
+
+            ``tolerance`` is unused; optlang passes it.
+            """
             c = np.array([self.objective.get(name, 0) for name in self._variables], dtype=float)
             if self.direction == "max":
                 c *= -1
@@ -796,3 +897,94 @@ def constraint_shadow_prices(model, constraint_ids: Iterable[str]) -> np.ndarray
             value -= marginals[rows[constraint.lower_constraint_name]]
         prices[k] = sign * value
     return prices
+
+
+# The licence that pip installs with gurobipy allows 2000 variables.
+_GUROBI_TEST_VARIABLES = 2001
+
+
+def _gurobi_works() -> bool:
+    """Whether Gurobi solves a problem above the size limit of the licence that gurobipy includes."""
+    try:
+        from optlang import gurobi_interface
+
+        problem = gurobi_interface.Model().problem
+        problem.addVars(_GUROBI_TEST_VARIABLES)
+        problem.optimize()
+    except Exception:  # not installed, no licence, or a licence for small problems only
+        return False
+    return True
+
+
+def set_default_tolerance() -> float:
+    """Set the tolerance of the models that cobra creates from now on to :data:`RAVEN_TOLERANCE`.
+
+    ``raven_toolbox`` calls this function when it is imported. At the tolerance of cobra (1e-7), the
+    accepted error can cover the demand for a trace component of the biomass, so that a deletion of
+    an essential gene keeps its growth. A tolerance that differs from the one of cobra is kept, and
+    ``cobra.Configuration().tolerance = 1e-7`` changes it afterwards. A model that already exists
+    keeps its tolerance.
+
+    Returns
+    -------
+    float
+        The tolerance that is set.
+    """
+    config = cobra.Configuration()
+    if config.tolerance == 1e-7:
+        config.tolerance = RAVEN_TOLERANCE
+    return config.tolerance
+
+
+def set_default_solver(solver: str | None = None) -> str:
+    """Set the solver of the models that cobra creates from now on.
+
+    Without a name the default is Gurobi when it is installed with a licence for genome-scale
+    models, and HiGHS otherwise. The licence that ``pip install gurobipy`` includes is limited to
+    2000 variables, so HiGHS is the default with it.
+    HiGHS runs through the optlang interface of :mod:`raven_toolbox.utils.highs_interface`.
+    ``raven_toolbox`` calls this function when it is imported.
+
+    The environment variable ``RAVEN_PYTHON_SOLVER`` names the solver that is used in place of the
+    default (``gurobi``, ``highs``, ``glpk`` or any other name of ``cobra.Configuration().solver``).
+    A model that already exists keeps its solver. ``model.solver = "glpk"`` and
+    ``cobra.Configuration().solver = "glpk"`` change the solver afterwards.
+
+    Parameters
+    ----------
+    solver : str, optional
+        ``"gurobi"``, ``"highs"`` or a name that cobra accepts. Default: the environment variable
+        when it is set, otherwise Gurobi if it works and HiGHS if not.
+
+    Returns
+    -------
+    str
+        The solver that is set: ``"gurobi"``, ``"highs"`` or the name that was given. When a named
+        solver is not available, cobra's default is kept, a warning is given and its name returned.
+
+    Examples
+    --------
+    >>> from raven_toolbox.utils.solver import set_default_solver
+    >>> set_default_solver("highs")
+    'highs'
+    """
+    from raven_toolbox.utils import highs_interface
+    from raven_toolbox.utils.gurobi_copy import register_gurobi_copy
+
+    highs_interface.register_highs_interface()
+    register_gurobi_copy()
+    config = cobra.Configuration()
+    named = solver or os.environ.get("RAVEN_PYTHON_SOLVER", "").strip().lower() or None
+    wanted = (named or "").lower()
+    if wanted == "highs" or (not wanted and not _gurobi_works()):
+        config.solver = highs_interface
+        return "highs"
+    if not wanted:
+        wanted = "gurobi"
+    try:
+        config.solver = wanted
+    except Exception as error:
+        if named:
+            warnings.warn(f"The solver {wanted!r} is not available ({error}); cobra keeps its default.", stacklevel=2)
+        return str(config.solver.__name__).rsplit(".", 1)[-1].replace("_interface", "")
+    return wanted

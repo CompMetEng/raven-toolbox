@@ -1,0 +1,4 @@
+class	positions	name_style	formula	split_comp	backbone_met	backbone_formula	transport_rxn	biomass_met
+lyso A	1	single	C3R					s_0001
+lyso B	1	single	C3R					
+diacyl	2	positional	C4R2					s_0003

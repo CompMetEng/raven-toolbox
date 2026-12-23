@@ -100,7 +100,7 @@ def _apply_policy(expr, policy: str, model_id: str):
     its remaining alternatives. Returns ``None`` when nothing remains.
     """
     if isinstance(expr, _Unmapped):
-        return f"OLD_{model_id}_{expr.gene}" if policy == "flag" else None
+        return _GPR_SPLIT.sub("_", f"OLD_{model_id}_{expr.gene}") if policy == "flag" else None
     if isinstance(expr, str):
         return expr
     op, children = expr
@@ -219,18 +219,18 @@ def _apply_preferred_order(ortho: dict, order: list[str]) -> dict:
     """Give each new gene to the first model (in order) that maps it, as RAVEN does.
 
     A template gene of a later model that maps to any new gene an earlier model already
-    maps loses all its mappings and counts as a gene without an ortholog. The new genes of
-    every model count as taken, including those of the genes that lose their mappings.
-    Returns the pruned mapping.
+    maps loses all its mappings and counts as a gene without an ortholog. A new gene that a model maps
+    only through such genes stays available for the next models. Returns the pruned mapping.
     """
     taken: set = set()
     pruned: dict = {mid: {} for mid in ortho}
-    for position, model_id in enumerate(order):
+    for model_id in order:
         per_model = ortho.get(model_id, {})
         for template_gene, new_genes in per_model.items():
-            if not (position > 0 and taken.intersection(new_genes)):
+            if not taken.intersection(new_genes):
                 pruned[model_id][template_gene] = new_genes
-        taken.update(ng for new_genes in per_model.values() for ng in new_genes)
+        if per_model:
+            taken.update(ng for new_genes in pruned[model_id].values() for ng in new_genes)
     return pruned
 
 
@@ -256,16 +256,19 @@ def get_model_from_homology(
     A hit passes when its e-value is below ``max_evalue`` and its alignment length and
     identity are at least ``min_align_len`` and ``min_identity``, as in RAVEN.
 
-    Defaults for the three filters come from a `calibration against KEGG annotations and OMA assignments
+    The defaults of the three filters suit a template that is a close relative. For a distant
+    bacterial template, ``strictness=3``, ``min_identity=25``, ``min_align_len=50`` and
+    ``max_evalue=1e-10`` found more reactions; for distant eukaryotes, no setting was clearly
+    better than the defaults (`homology cut-off calibration study
     <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/homology-cutoff-calibration.md>`_
-    on raven-docs, scored with precision weighted above recall (a wrongly transferred
-    reaction is harder to undo than a missing one).
+    on raven-docs).
 
     Parameters
     ----------
     models : cobra.Model or Sequence[cobra.Model]
         Template models. Each template is identified by its ``model.id``, which must match
-        the ``from_id`` or ``to_id`` values in ``hits``. A single model is accepted as a list
+        the ``from_id`` or ``to_id`` values in ``hits``. A template of which less than 5 % of the
+        genes are in ``hits`` raises :class:`ValueError`, as in RAVEN. A single model is accepted as a list
         of one. Templates are merged in the order they are given, whatever the preferred order
         is.
     hits : pandas.DataFrame
@@ -277,7 +280,10 @@ def get_model_from_homology(
         case-insensitively.
     model_for : str
         Id of the organism the draft model is built for, as it appears in ``hits``.
-    preferred_order : Sequence[str] or None
+    preferred_order : Sequence[str], "all" or None
+        Order of the templates by id. The default None is the order of ``models``, so the closest
+        organism should come first. ``"all"`` combines the reactions of all templates, with a copy
+        of a reaction from each template that has it (the default in earlier versions).
         Breaks ties when more than one template maps the same new-organism gene: the gene is
         mapped to the earlier template in the list, and a gene of a later template that maps
         to any gene an earlier template already maps loses all its mappings. It counts as a
@@ -286,8 +292,8 @@ def get_model_from_homology(
         ``(OLD_<model>_a and nb) or nx``, ``"keep"`` gives ``nb or nx`` and ``"drop"`` gives
         ``nx``. A reaction of the later template that has genes, none of which keeps a mapping, is
         not transferred. Templates are merged in the order they were given in ``models``,
-        whatever the preferred order is, and a template that ``preferred_order`` leaves out
-        contributes nothing. The tie-break applies only when
+        whatever the preferred order is. A template that ``preferred_order`` leaves out raises
+        :class:`ValueError`. The tie-break applies only when
         more than one model is given. Default ``None``, which uses the order of ``models``.
         RAVEN's ``preferredOrder`` decides which template receives a gene in the same way and
         merges the models in the order of ``models``.
@@ -309,8 +315,8 @@ def get_model_from_homology(
         with other strictness values.
     complex_policy : str
         What happens to an AND-linked subunit with no ortholog. Default ``"flag"``.
-        ``"flag"`` keeps the reaction with a placeholder gene (``OLD_<model>_<gene>``) for
-        later curator review, ``"keep"`` removes that subunit, ``"drop"`` removes each complex
+        ``"flag"`` keeps the reaction with a placeholder gene (``OLD_<model>_<gene>``, with ``_``
+        for characters that a GPR cannot hold) for later curator review, ``"keep"`` removes that subunit, ``"drop"`` removes each complex
         that has such a subunit and removes the reaction when no complex remains. An isozyme
         group counts as a subunit without an ortholog only when none of its members has one,
         and then one placeholder stands for it. Under ``"drop"``, the rule
@@ -320,22 +326,22 @@ def get_model_from_homology(
         removes only the complexes in which it has no ortholog. Any other value raises
         :class:`ValueError`.
     only_genes_in_models : bool
-        Restricts the hits table to hits whose template gene appears in the given ``models``
-        before mapping orthologs, so a gene the templates lack cannot be a best hit. It raises
+        Restricts the hits table to hits whose template gene is in the model of that template
+        before mapping orthologs, so a gene the template lacks cannot be a best hit. It raises
         :class:`ValueError` when no hit of a search direction between ``model_for`` and a
         template passes the cutoffs and this filter. As in RAVEN, it changes the mapping only
         with ``strictness`` 3: with 1 and 2 a template gene that no template contains is
         dropped in any case, and only the :class:`ValueError` differs. Default ``False``.
     max_evalue : float
         A hit passes only when its e-value is below this value. Default 1e-30, the RAVEN
-        value. It makes no difference between 1e-4 and 1e-50, because the other two filters
-        exclude every hit that it would exclude.
+        value. With the defaults of the other two filters, it removes 1 to 2 % of the gene
+        pairs, mainly short proteins.
     min_align_len : int
         A hit passes only when its alignment length is at least this value. Default 100, as
         RAVEN's ``minLen``.
     min_identity : float
         A hit passes only when its identity is at least this value. Default 40. It is the
-        filter that limits the result.
+        filter with the largest effect on the draft.
     review_identity : float or None
         Lower identity threshold (for example 25) that collects the reactions the thresholds
         reject. Any reaction that transfers at this lower identity but not at
@@ -353,9 +359,10 @@ def get_model_from_homology(
         reference template whose gene-free reactions belong in every derived model. Default
         ``False``.
     preserve_notes : bool
-        Keeps each transferred reaction's own ``notes`` (references, confidence score, free
-        text) and only adds ``homology_source``. By default they are replaced by a note that
-        the reaction was included by this function. Default ``False``.
+        Keeps each transferred reaction's own ``notes`` (confidence score, free text) and only adds
+        ``homology_source``. By default they are replaced by a note that the reaction was included
+        by this function and a confidence score of 2. The references of the template reactions are
+        always kept, as in RAVEN. Default ``False``.
 
     Returns
     -------
@@ -386,6 +393,8 @@ def get_model_from_homology(
 
     model_by_id = {m.id: m for m in models}
     model_ids = list(model_by_id)
+    if len(model_ids) < len(models):
+        raise ValueError(f"the templates need different model ids: {[m.id for m in models]}")
     # An organism id that differs from model_for or a template id only in case
     # would silently be read as another organism. RAVEN compares template ids with strcmpi and
     # raises only for ids that match no template; here a case-only difference raises.
@@ -401,22 +410,21 @@ def get_model_from_homology(
             f"model id ({model_ids}) only when case is ignored: {miscased}. Ids are case-sensitive."
         )
     model_genes = {mid: {g.id for g in m.genes} for mid, m in model_by_id.items()}
-    all_model_genes = set().union(*model_genes.values()) if model_genes else set()
 
-    # Sanity: each template should overlap the hits by >=5% of its genes.
     for mid, genes in model_genes.items():
-        in_hits = genes & (set(hits.from_gene) | set(hits.to_gene))
-        if genes and len(in_hits) < 0.05 * len(genes):
-            warnings.warn(
-                f"<5% of genes in template '{mid}' appear in the hits table; "
-                "check that the FASTA and model use the same gene identifiers.",
-                stacklevel=2,
+        in_hits = genes & (set(hits.from_gene[hits.from_id == mid]) | set(hits.to_gene[hits.to_id == mid]))
+        if len(in_hits) < 0.05 * len(genes):
+            raise ValueError(
+                f"less than 5 % of the genes in template {mid!r} appear in its hits; "
+                "check that the FASTA and the model use the same gene identifiers"
             )
 
     if only_genes_in_models:
-        # The template-side gene of each hit, as in RAVEN.
+        # The template-side gene of each hit has to be in the model of that template.
         template_gene = hits.to_gene.where(hits.from_id == model_for, hits.from_gene)
-        kept = template_gene.isin(all_model_genes)
+        template_id = hits.to_id.where(hits.from_id == model_for, hits.from_id)
+        kept = pd.Series([gene in model_genes.get(mid, ()) for gene, mid in
+                          zip(template_gene, template_id, strict=True)], index=hits.index, dtype=bool)
         # As in RAVEN, a search direction with no hit left after the cutoffs and
         # this filter is an error rather than an empty mapping.
         passes = (
@@ -452,12 +460,14 @@ def get_model_from_homology(
             "or use the accession alone for UniProt headers such as 'sp|P33284|HXK_KLULA'."
         )
 
-    order = [str(x) for x in preferred_order] if preferred_order else model_ids
-    if preferred_order and len(models) > 1:
+    use_order = preferred_order != "all" and len(models) > 1
+    order = [str(x) for x in preferred_order] if preferred_order and preferred_order != "all" else model_ids
+    if left_out := [mid for mid in model_ids if mid not in order]:
+        raise ValueError(f"preferred_order does not contain the templates {left_out}")
+    if use_order:
         ortho = _apply_preferred_order(ortho, order)
 
-    draft = _transfer(model_by_id, order, ortho, model_for, model_ids, complex_policy,
-                      keep_gene_free, preserve_notes)
+    draft = _transfer(model_by_id, ortho, model_for, complex_policy, keep_gene_free, preserve_notes)
 
     candidates = None
     if review_identity is not None:
@@ -470,12 +480,10 @@ def get_model_from_homology(
             model_genes=model_genes, max_evalue=max_evalue,
             min_align_len=min_align_len, min_identity=review_identity,
         )
-        if preferred_order and len(models) > 1:
+        if use_order:
             loose_ortho = _apply_preferred_order(loose_ortho, order)
         loose = _transfer(
-            model_by_id, order, loose_ortho, model_for, model_ids, complex_policy,
-            keep_gene_free, preserve_notes,
-        )
+            model_by_id, loose_ortho, model_for, complex_policy, keep_gene_free, preserve_notes)
         extra = {r.id for r in loose.reactions} - {r.id for r in draft.reactions}
         candidates = _candidate_evidence(
             extra, model_by_id, order, loose_ortho, hits,
@@ -486,19 +494,15 @@ def get_model_from_homology(
     return HomologyResult(model=draft, gene_map=ortho, candidates=candidates)
 
 
-def _transfer(model_by_id, order, ortho, model_for, model_ids, complex_policy,
-              keep_gene_free=False, preserve_notes=False) -> cobra.Model:
+def _transfer(model_by_id, ortho, model_for, complex_policy, keep_gene_free,
+              preserve_notes) -> cobra.Model:
     """Assemble the draft from the reactions of each template whose GPRs survive rewriting.
 
-    The templates are merged in the order of ``model_ids`` (the order they were given),
-    whatever the preferred order is; reaction ids shared between templates are resolved
-    by that merge. Templates left out of ``order`` contribute nothing.
+    The templates are merged in the order they were given; reaction ids shared between templates
+    are resolved by that merge.
     """
     transferred = []
-    for mid in model_ids:
-        model = model_by_id.get(mid)
-        if model is None or mid not in order:
-            continue
+    for mid, model in model_by_id.items():
         per_model = ortho.get(mid, {})
         m = model.copy()
         keep: dict[str, str] = {}
@@ -515,14 +519,15 @@ def _transfer(model_by_id, order, ortho, model_for, model_ids, complex_policy,
             if preserve_notes:
                 r.notes = {**r.notes, "homology_source": mid}
             else:
-                r.notes = {"note": "Included by get_model_from_homology", "confidence_score": 2,
-                           "homology_source": mid}
+                kept = {k: r.notes[k] for k in ("references",) if k in r.notes}
+                r.notes = {**kept, "note": "Included by get_model_from_homology",
+                           "confidence_score": 2, "homology_source": mid}
         if m.reactions:
             transferred.append(m)
 
     draft = merge_models(transferred, match_by="name") if transferred else cobra.Model()
     draft.id = model_for
-    draft.name = "Generated by get_model_from_homology using " + ", ".join(model_ids)
+    draft.name = "Generated by get_model_from_homology using " + ", ".join(model_by_id)
     # The draft is a new model: the template's version, date and description are not its own.
     if draft.notes:
         draft.notes = {k: v for k, v in draft.notes.items() if k not in ("metaData", "version")}
@@ -570,7 +575,7 @@ def _candidate_evidence(
     rows = []
     for rid in sorted(reaction_ids):
         for mid in order:
-            model = model_by_id.get(mid)
+            model = model_by_id.get(mid)  # None for an id of preferred_order that is no template
             if model is None or rid not in model.reactions:
                 continue
             per_model = ortho.get(mid, {})

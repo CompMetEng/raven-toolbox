@@ -1,4 +1,6 @@
 """Tests for connectivity gap-filling (gapfilling/fill.py, Phase 4b)."""
+import warnings
+
 import cobra
 import pytest
 
@@ -48,7 +50,7 @@ def test_non_optimal_milp_raises_with_a_message_that_names_the_milp(draft_and_te
 
     draft, template = draft_and_template
     monkeypatch.setattr(fill, "_solve_min_templates", lambda *a, **k: None)
-    with pytest.raises(RuntimeError, match="MILP is not optimal.*min_flux"):
+    with pytest.raises(RuntimeError, match="MILP has no solution.*min_flux"):
         connect_blocked_reactions(draft, template)
 
 
@@ -80,6 +82,29 @@ def test_fill_gaps_returns_working_model_that_unblocks(draft_and_template):
     assert "r1" not in cobra.flux_analysis.find_blocked_reactions(res.model)
     # original draft is untouched
     assert "r2" not in {r.id for r in draft.reactions}
+
+
+def test_fill_gaps_connects_reactions_with_a_small_flux(draft_and_template):
+    """The uptake of 0.5 limits every flux to less than ``threshold``; the bounds are kept."""
+    draft, template = draft_and_template
+    draft.reactions.EX_A.upper_bound = 0.5
+    template.reactions.r2.upper_bound = 7
+    res = connect_blocked_reactions(draft, template)
+    assert set(res.added_reactions) == {"r2", "EX_C"}
+    assert res.newly_connected == ["r1"]
+    assert "r1" not in res.cannot_connect
+    assert res.model.reactions.EX_A.upper_bound == draft.reactions.EX_A.upper_bound == 0.5
+    assert res.model.reactions.r2.upper_bound == 7
+
+
+def test_fill_gaps_calls_a_reaction_with_a_small_flux_unblocked(draft_and_template):
+    draft, template = draft_and_template
+    draft.reactions.EX_A.upper_bound = 0.5
+    drain = cobra.Reaction("EX_B", lower_bound=0, upper_bound=1000)
+    drain.add_metabolites({draft.metabolites.B_c: -1})
+    draft.add_reactions([drain])
+    res = connect_blocked_reactions(draft, template)
+    assert res.added_reactions == res.cannot_connect == []
 
 
 def test_fill_gaps_nothing_to_do_when_unblocked(draft_and_template):
@@ -155,12 +180,12 @@ def _chain(exchange_ub, template_specs, draft_extra=()):
     return draft, template
 
 
-def test_flux_limit_below_threshold_counts_as_blocked():
-    # Nothing can carry more than 0.5, so every draft reaction is blocked and none can be connected.
-    draft, template = _chain(0.5, [("T1", ["A"], ["C"]), ("T2", ["B"], ["E"])])
-    res = connect_blocked_reactions(draft, template)
-    assert res.added_reactions == []
-    assert set(res.cannot_connect) == {r.id for r in draft.reactions}
+def test_the_size_of_the_bounds_does_not_decide_what_is_connected():
+    template_reactions = [("T1", ["A"], ["C"]), ("T2", ["B"], ["E"])]
+    small, large = (connect_blocked_reactions(*_chain(limit, template_reactions)) for limit in (0.5, 1000))
+    assert small.added_reactions == large.added_reactions == ["T1", "T2"]
+    assert small.newly_connected == large.newly_connected
+    assert small.cannot_connect == large.cannot_connect
 
 
 def test_forced_flux_is_small_enough_for_a_shared_supply():
@@ -247,3 +272,82 @@ def test_net_production_does_not_relax_the_callers_model():
         m.reactions.get_by_id("EX_B").upper_bound = 0
         m.objective = "R1"
         assert m.slim_optimize() == pytest.approx(0.0)
+
+
+def test_a_draft_without_a_feasible_flux_raises():
+    """F has to consume A, which only the template supplies."""
+    a = _met("A_c")
+    draft, template = cobra.Model("draft"), cobra.Model("template")
+    forced = cobra.Reaction("F", lower_bound=1, upper_bound=1000)
+    forced.add_metabolites({a: -1})
+    draft.add_reactions([forced])
+    supply = cobra.Reaction("S", lower_bound=0, upper_bound=1000)
+    supply.add_metabolites({_met("A_c"): 1})
+    template.add_reactions([supply])
+    with pytest.raises(ValueError, match="no feasible flux"):
+        connect_blocked_reactions(draft, template)
+
+
+@pytest.mark.parametrize("solver", ["glpk", "highs", "scipy"])
+def test_the_added_reactions_do_not_depend_on_the_interface_of_the_model(draft_and_template, solver):
+    draft, template = draft_and_template
+    expected = connect_blocked_reactions(draft, template).added_reactions
+    draft.solver = solver
+    assert connect_blocked_reactions(draft, template).added_reactions == expected != []
+
+
+@pytest.mark.parametrize("bounds,carries", [((0, 10), True), ((-10, 0), True), ((-5, -2), True),
+                                            ((0, 1e-7), False), ((0, float("inf")), True)])
+def test_carrying_flux_agrees_with_flux_variability_analysis(bounds, carries):
+    """R1 with the given bounds is one of two routes from a to b; X is a dead end."""
+    from cobra.flux_analysis import flux_variability_analysis
+
+    from raven_toolbox.gapfilling.fill import carrying_flux
+    from raven_toolbox.utils.solver import replace_infinite_bounds
+
+    m = cobra.Model("routes")
+    a, b, x = (cobra.Metabolite(i, compartment="c") for i in "abx")
+    for rid, mets, (lb, ub) in (("EX_a", {a: -1}, (-10, 10)), ("EX_b", {b: -1}, (-10, 10)),
+                                ("R1", {a: -1, b: 1}, bounds), ("R2", {a: -1, b: 1}, (-10, 10)),
+                                ("X", {b: -1, x: 1}, (0, 10))):
+        r = cobra.Reaction(rid, lower_bound=lb, upper_bound=ub)
+        r.add_metabolites(mets)
+        m.add_reactions([r])
+    m.objective = "EX_b"
+    ids, optimum = [r.id for r in m.reactions], m.slim_optimize()
+    found = carrying_flux(m, ids, threshold=1e-6)
+    with m:
+        replace_infinite_bounds(m)
+        ranges = flux_variability_analysis(m, ids, fraction_of_optimum=0.0, processes=1)
+    assert found == {i for i, low, high in ranges.itertuples() if max(-low, high) > 1e-6}
+    assert ("R1" in found) is carries and "X" not in found
+    assert optimum > 0 and m.slim_optimize() == pytest.approx(optimum)  # the model is unchanged
+    assert m.reactions.R1.bounds == bounds
+
+
+@pytest.mark.parametrize("wrong,n_found", [((4,), 3), ((4, 6), 2)])
+def test_carrying_flux_continues_after_a_wrong_infeasible_verdict(monkeypatch, wrong, n_found):
+    """R1 and R2 compete for a, so the reaction without flux in the maximum of the sum is solved on
+    its own (solve 4). Solves 5 and 6 reset the objective and repeat it."""
+    from raven_toolbox.gapfilling.fill import carrying_flux
+
+    m = cobra.Model("competition")
+    a = cobra.Metabolite("a", compartment="c")
+    for rid, coefficient, ub in (("S", 1, 10), ("R1", -1, 1000), ("R2", -1, 1000)):
+        r = cobra.Reaction(rid, lower_bound=0, upper_bound=ub)
+        r.add_metabolites({a: coefficient})
+        m.add_reactions([r])
+    solves, optimize, status = [], cobra.Model.slim_optimize, type(m.solver).status
+
+    def counted(model, *args, **kwargs):
+        solves.append(1)
+        return optimize(model, *args, **kwargs)
+
+    monkeypatch.setattr(cobra.Model, "slim_optimize", counted)
+    monkeypatch.setattr(type(m.solver), "status", property(
+        lambda solver: "infeasible" if len(solves) in wrong else status.fget(solver)))
+    with warnings.catch_warnings(record=True) as shown:
+        warnings.simplefilter("always")
+        assert len(carrying_flux(m, ["S", "R1", "R2"], threshold=1e-6)) == n_found
+    assert [str(w.message)[:30] for w in shown] == ["The solver called 1 problem(s)"] * (n_found == 2)
+    assert len(solves) == 6

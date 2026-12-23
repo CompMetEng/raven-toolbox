@@ -30,6 +30,7 @@ def model():
         m,
         [{"id": "R1", "equation": "atp_c <=> adp_c", "name": "rxn one",
           "gene_reaction_rule": "G1", "subsystem": "glycolysis"}],
+        allow_new_mets=True, allow_new_genes=True,
     )
     r = m.reactions.R1
     r.annotation = {"ec-code": ["1.1.1.1"], "kegg.reaction": ["R00001"]}
@@ -109,7 +110,8 @@ def test_genes_sheet(model, tmp_path):
 def test_no_genes_skips_sheet(tmp_path):
     m = cobra.Model("t")
     m.add_metabolites([cobra.Metabolite("a_c", compartment="c")])
-    add_reactions_from_equations(m, [{"id": "R1", "equation": "a_c -->"}])
+    add_reactions_from_equations(m, [{"id": "R1", "equation": "a_c -->"}],
+        allow_new_mets=True, allow_new_genes=True)
     out = tmp_path / "m.xlsx"
     export_to_excel(m, out)
     assert "GENES" not in _wb(out).sheetnames

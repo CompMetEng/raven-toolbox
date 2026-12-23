@@ -108,7 +108,7 @@ def compare_fluxes(
     if metabolite_list:  # an empty list means "no filter", as in RAVEN
         in_list = np.zeros(len(rxn_ids), dtype=bool)
         index = {rid: i for i, rid in enumerate(rxn_ids)}
-        for name in metabolite_list:
+        for name in [metabolite_list] if isinstance(metabolite_list, str) else metabolite_list:
             mets = [m for m in model.metabolites if (m.name or "").lower() == str(name).lower()]
             if not mets:
                 missing.append(str(name))

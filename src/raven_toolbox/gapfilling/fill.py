@@ -13,15 +13,23 @@ when none is negative), so a reaction is never rewarded for being added.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+import warnings
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import cobra
-from cobra.flux_analysis import flux_variability_analysis
-from optlang.interface import Variable  # untyped (resolves to Any); used for container hints
+from cobra.util import assert_optimal
+from optlang.symbolics import add
 
-from raven_toolbox.gapfilling.templates import unique_templates
-from raven_toolbox.manipulation.transfer import add_reactions_from_model
+from raven_toolbox.gapfilling.templates import add_from_templates, as_models, unique_templates
+from raven_toolbox.utils.milp import (
+    RAVEN_MILP_SETTINGS,
+    add_indicators,
+    integer_model,
+    solve_milp,
+)
+from raven_toolbox.utils.solver import replace_infinite_bounds
 
 
 @dataclass
@@ -40,61 +48,101 @@ class GapFillResult:
     model: cobra.Model
 
 
-def _as_models(templates: cobra.Model | Iterable[cobra.Model]) -> list[cobra.Model]:
-    return [templates] if isinstance(templates, cobra.Model) else list(templates)
-
-
-def _merge_templates(model: cobra.Model, templates: list[cobra.Model]) -> tuple[cobra.Model, list[str]]:
-    """Copy every template reaction (new ones only) into a working copy of ``model``.
-
-    Returns the working model and the ids of the reactions that came from templates
-    (the gap-fill candidates). Metabolites are matched by ``name[compartment]``.
-    """
-    working = model.copy()
-    template_ids: list[str] = []
-    for template in templates:
-        new = [r.id for r in template.reactions if r.id not in working.reactions]
-        if new:
-            added = add_reactions_from_model(working, template, new, genes=False, note=None)
-            template_ids += [r.id for r in added]
-    return working, template_ids
-
-
-def _carrying_flux(
-    model: cobra.Model, reaction_ids: list[str], *, threshold: float, net_production: bool
-) -> set[str]:
-    """Ids among ``reaction_ids`` that can carry a flux larger than ``threshold`` in either direction.
+@contextmanager
+def _flux_space(model: cobra.Model, net_production: bool) -> Iterator[cobra.Model]:
+    """The model with finite bounds and no objective, restored afterwards.
 
     Infinite bounds count as +-10000, and with ``net_production`` the steady state is
     relaxed to ``S @ v >= 0``, as in RAVEN's ``haveFlux`` on a model whose ``b`` upper
-    bound is infinite.
+    bound is infinite. Raises ``ValueError`` when the model has no feasible flux distribution.
     """
-    if not reaction_ids:
-        return set()
     # The rollback of ``with model`` covers reaction bounds but not constraint bounds, so
     # the steady-state bounds are restored explicitly.
     steady_state_ub = {met.id: model.constraints[met.id].ub for met in model.metabolites}
     try:
         with model as m:
-            for rxn in m.reactions:
-                if rxn.lower_bound == -math.inf:
-                    rxn.lower_bound = -10000.0
-                if rxn.upper_bound == math.inf:
-                    rxn.upper_bound = 10000.0
+            replace_infinite_bounds(m)
             if net_production:
                 for met in m.metabolites:
                     m.constraints[met.id].ub = None
-            fva = flux_variability_analysis(
-                m, reaction_list=reaction_ids, fraction_of_optimum=0.0, processes=1
-            )
+            m.objective = m.problem.Objective(0)
+            m.slim_optimize()
+            if m.solver.status != "optimal":
+                raise ValueError(
+                    f"The model {model.id!r} (with template reactions, when they were added) has no "
+                    "feasible flux distribution, so its blocked reactions cannot be determined.")
+            yield m
     finally:
         for mid, ub in steady_state_ub.items():
             model.constraints[mid].ub = ub
-    return {
-        rid for rid in reaction_ids
-        if rid in fva.index
-        and (fva.at[rid, "maximum"] > threshold or fva.at[rid, "minimum"] < -threshold)
-    }
+
+
+def carrying_flux(
+    model: cobra.Model, reaction_ids: list[str], *, threshold: float, net_production: bool = False
+) -> set[str]:
+    """Ids among ``reaction_ids`` that can carry a flux larger than ``threshold`` in either direction.
+
+    Every solution shows the flux of all reactions, so a reaction is maximised and minimised only
+    when no earlier solution has a flux in it, as in RAVEN's ``haveFlux``. See :func:`_flux_space`
+    for the bounds. The flux space is not empty, so a problem that the solver calls infeasible is
+    solved once more from a feasible solution. After the same verdict the reaction counts as one
+    without a flux, unless another solution has a flux in it, and a warning gives the number.
+    """
+    if not reaction_ids:
+        return set()
+    # reactions without a flux so far, with the names of their forward and reverse variables
+    open_ids = {r.id: (r.id, r.reverse_id) for r in map(model.reactions.get_by_id, reaction_ids)}
+    undecided: list[dict] = []
+    with _flux_space(model, net_production) as m:
+        def solve(objective: dict, direction: str) -> None:
+            m.solver.objective.set_linear_coefficients(objective)
+            m.solver.objective.direction = direction
+            m.slim_optimize()
+            if m.solver.status == "infeasible":
+                m.solver.objective.set_linear_coefficients(dict.fromkeys(objective, 0.0))
+                m.slim_optimize()
+                m.solver.objective.set_linear_coefficients(objective)
+                m.slim_optimize()
+                if m.solver.status == "infeasible":
+                    undecided.append(objective)
+                    return
+            assert_optimal(m)
+            values = m.solver.primal_values
+            for rid, (forward, reverse) in list(open_ids.items()):
+                if abs(values[forward] - values[reverse]) > threshold:
+                    del open_ids[rid]
+
+        def coefficients(rid: str, value: float) -> dict:
+            rxn = m.reactions.get_by_id(rid)
+            return {rxn.forward_variable: value, rxn.reverse_variable: -value}
+
+        everything = [v for rid in open_ids for v in coefficients(rid, 1.0).items()]
+        solve(dict(everything), "max")
+        solve({variable: 0.0 for variable, _ in everything}, "max")
+        for rid in reaction_ids:
+            lower, upper = m.reactions.get_by_id(rid).bounds
+            for direction, reachable in (("max", upper), ("min", -lower)):
+                if rid in open_ids and reachable > threshold:
+                    solve(coefficients(rid, 1.0), direction)
+                    m.solver.objective.set_linear_coefficients(coefficients(rid, 0.0))
+    if undecided and open_ids:
+        warnings.warn(
+            f"The solver called {len(undecided)} problem(s) infeasible although the model has a solution, "
+            "so some reactions can be reported as blocked that are not. Another solver can avoid this.",
+            stacklevel=2)
+    return set(reaction_ids) - open_ids.keys()
+
+
+def _widen_bounds(model: cobra.Model) -> None:
+    """Multiply each bound that allows flux by 1000, up to 1000 or the largest finite bound.
+
+    Forced fluxes (a lower bound above 0, an upper bound below 0) do not change.
+    """
+    widest = max([1000.0, *(abs(b) for r in model.reactions for b in r.bounds if math.isfinite(b))])
+    for rxn in model.reactions:
+        lower, upper = rxn.bounds
+        rxn.bounds = (max(lower * 1000, -widest) if lower < 0 else lower,
+                      min(upper * 1000, widest) if upper > 0 else upper)
 
 
 def _penalties(
@@ -122,56 +170,30 @@ def _solve_min_templates(
     """MILP: minimum-penalty template reactions making ``working`` feasible.
 
     The requirement (here, forced flux through the blocked reactions) must already be
-    imposed on ``working``. Returns the template reaction ids to keep, or ``None`` if
-    the problem is infeasible.
+    imposed on ``working``, which is changed in place. Returns the template reaction ids to
+    keep, or ``None`` when the solver found no solution.
     """
-    prob = working.problem
-    indicators: dict[str, Variable] = {}
-    extra = []
-    # Big-M for the indicator constraints. A template reaction with an infinite
-    # bound would otherwise put an infinite coefficient into the MILP; clamp it to
-    # the largest finite bound magnitude in the model (>= any flux it can carry).
-    finite_bounds = [
-        abs(b)
-        for r in working.reactions
-        for b in (r.lower_bound, r.upper_bound)
-        if math.isfinite(b)
-    ]
-    big_m = max(finite_bounds) if finite_bounds else 1000.0
-    for rid in template_ids:
-        rxn = working.reactions.get_by_id(rid)
-        y = prob.Variable(f"_gf_keep_{rid}", type="binary")
-        indicators[rid] = y
-        # Flux is confined to [lb*y, ub*y]: zero unless the reaction is kept (y=1).
-        ub = rxn.upper_bound if math.isfinite(rxn.upper_bound) else big_m
-        lb = rxn.lower_bound if math.isfinite(rxn.lower_bound) else -big_m
-        extra.append(prob.Constraint(rxn.flux_expression - ub * y, ub=0, name=f"_gf_ub_{rid}"))
-        extra.append(prob.Constraint(rxn.flux_expression - lb * y, lb=0, name=f"_gf_lb_{rid}"))
-    working.add_cons_vars(list(indicators.values()) + extra)
-
+    working = integer_model(working)
+    # Replaces an infinite bound: the largest finite bound is at least the flux a reaction can carry.
+    finite = [abs(b) for r in working.reactions for b in r.bounds if math.isfinite(b)]
+    indicators = add_indicators(working, template_ids, prefix="_gf_keep_",
+                                big_m=max(finite, default=1000.0))
     if allow_net_production:  # relax steady state to Sv >= 0 (mets may accumulate)
         for met in working.metabolites:
             working.constraints[met.id].ub = None
 
     penalties = _penalties(template_ids, scores, penalty)
-    working.objective = prob.Objective(
-        sum(penalties[rid] * indicators[rid] for rid in template_ids), direction="min"
+    working.objective = working.problem.Objective(
+        add([penalties[rid] * y for rid, y in indicators.items()]), direction="min"
     )
-    working.slim_optimize()
-    if working.solver.status != "optimal":
+    result = solve_milp(working.solver, RAVEN_MILP_SETTINGS)
+    if result.objective is None:
         return None
-    return {rid for rid, y in indicators.items() if (y.primal or 0) > 0.5}
-
-
-def _build_filled(model: cobra.Model, templates: list[cobra.Model], chosen: set[str]) -> cobra.Model:
-    filled = model.copy()
-    remaining = set(chosen)
-    for template in templates:
-        ids = [r for r in remaining if r in template.reactions]
-        if ids:
-            add_reactions_from_model(filled, template, ids, genes=False, note="Added by connect_blocked_reactions")
-            remaining -= set(ids)
-    return filled
+    if result.status != "optimal":
+        warnings.warn(
+            f"The gap-filling MILP stopped before the optimum was proven (status: {result.status}); "
+            "the reactions added can have a higher penalty than the minimum.", stacklevel=3)
+    return {rid for rid, y in indicators.items() if result.values[y.name] > 0.5}
 
 
 def connect_blocked_reactions(
@@ -186,8 +208,7 @@ def connect_blocked_reactions(
 ) -> GapFillResult:
     """Add template reactions so blocked draft reactions can carry flux.
 
-    Finds reactions that cannot carry a flux larger than ``threshold`` in ``model`` under its current bounds,
-    then adds the minimum-penalty set of template reactions that lets the (irreversible)
+    Finds reactions that cannot carry a flux larger than ``threshold`` in ``model``, then adds the minimum-penalty set of template reactions that lets the (irreversible)
     ones carry flux, and returns the filled model. Like RAVEN, only irreversible blocked
     reactions (``lower_bound >= 0``) are forced. A blocked reversible reaction is not forced
     and is listed in ``cannot_connect``.
@@ -196,9 +217,11 @@ def connect_blocked_reactions(
     model is feasible and matches metabolites by id, this function connects blocked
     reactions and matches template metabolites to the draft by ``name[compartment]``.
 
-    The blocked reactions are determined under the bounds of the draft. A draft without
-    exchange reactions for its nutrients has every reaction blocked that depends on those
-    nutrients.
+    Whether a reaction is blocked does not depend on the size of the bounds, for example of a
+    growth medium: each bound that allows flux is multiplied by 1000, up to 1000 or the largest
+    bound of the model, while the reactions are selected. The returned model has the bounds of
+    the draft and of the templates. A bound of 0 stays 0, so a draft without exchange reactions
+    for its nutrients has every reaction blocked that depends on those nutrients.
 
     Parameters
     ----------
@@ -226,8 +249,8 @@ def connect_blocked_reactions(
         are blocked because a consumption pathway is missing. Default ``False``.
     threshold : float
         Flux that a reaction must be able to exceed, in either direction, to count as
-        unblocked, in the draft and, for a blocked reaction, with the templates added.
-        Default 1.0.
+        unblocked, in the draft and, for a blocked reaction, with the templates added. It
+        applies to the widened bounds. Default 1.0.
     min_flux : float
         Lower bound set on each rescuable blocked reaction while the MILP is solved. Default
         0.1.
@@ -235,18 +258,18 @@ def connect_blocked_reactions(
     Raises
     ------
     ValueError
-        If ``penalty`` is not greater than 0.
+        If ``penalty`` is not greater than 0, or if ``model`` is infeasible under its own bounds.
     RuntimeError
-        If the MILP over the reactions that pass the per-reaction rescue check is not optimal,
-        for example when they cannot carry ``min_flux`` together or the solver stops for another
-        reason. A blocked reaction that cannot carry flux even with all templates is listed in
+        If the MILP over the reactions that pass the per-reaction rescue check has no solution,
+        for example when they cannot carry ``min_flux`` together or the solver reaches its time
+        limit of 1000 s without one. A blocked reaction that cannot carry flux even with all templates is listed in
         ``cannot_connect`` and does not raise.
     """
     if penalty <= 0:
         raise ValueError(f"penalty must be > 0 (a non-positive cost malforms the MILP); got {penalty}.")
     renames: dict[str, str] = {}
-    templates = unique_templates(model, _as_models(templates), renames)
-    working, template_ids = _merge_templates(model, templates)
+    templates = unique_templates(model, as_models(templates), renames)
+    working, template_ids = add_from_templates(model, templates)
     if scores:
         # Scores are keyed by the id the reaction has in the template.
         # A score under the renamed id takes precedence over the one under the original id.
@@ -254,12 +277,15 @@ def connect_blocked_reactions(
                   for rid in template_ids if rid in scores or renames.get(rid, rid) in scores}
 
     draft_ids = [r.id for r in model.reactions]
-    unblocked = _carrying_flux(
-        model, draft_ids, threshold=threshold, net_production=allow_net_production
-    )
+    with model:
+        _widen_bounds(model)
+        unblocked = carrying_flux(
+            model, draft_ids, threshold=threshold, net_production=allow_net_production
+        )
+    _widen_bounds(working)
     blocked = {rid for rid in draft_ids if rid not in unblocked}
     candidates = [r for r in draft_ids if r in blocked and model.reactions.get_by_id(r).lower_bound >= 0]
-    rescuable = _carrying_flux(
+    rescuable = carrying_flux(
         working, candidates, threshold=threshold, net_production=allow_net_production
     )
     target = [r for r in candidates if r in rescuable]
@@ -276,8 +302,9 @@ def connect_blocked_reactions(
     )
     if chosen is None:
         raise RuntimeError(
-            "Gap-filling MILP is not optimal: the blocked reactions that can carry flux with the "
-            "templates added cannot all carry min_flux together, or the solver stopped for "
+            "The gap-filling MILP has no solution: the blocked reactions that can carry flux with "
+            "the templates added cannot all carry min_flux together, or the solver stopped for "
             "another reason."
         )
-    return GapFillResult(sorted(chosen), sorted(target), cannot, _build_filled(model, templates, chosen))
+    filled, _ = add_from_templates(model, templates, chosen, note="Added by connect_blocked_reactions")
+    return GapFillResult(sorted(chosen), sorted(target), cannot, filled)

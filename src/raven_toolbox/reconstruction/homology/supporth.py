@@ -26,8 +26,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from raven_toolbox.reconstruction.homology.blast import _available_cpus
 from raven_toolbox.reconstruction.homology.hits import HIT_COLUMNS
+from raven_toolbox.utils.parallel import available_cpus
 
 SOURCE = "SuppOrth"
 
@@ -407,7 +407,7 @@ def run_supporth(
             "SuppOrth's predictors run on Linux and macOS only. Run SuppOrth under WSL or on "
             "a Linux host, and read suppOrth.tsv with hits_from_supporth()."
         )
-    threads = _available_cpus() if threads is None else threads
+    threads = available_cpus() if threads is None else threads
     organism_id = str(organism_id)
     model_ids = [model_ids] if isinstance(model_ids, str) else [str(m) for m in model_ids]
     ref_fastas = [ref_fastas] if isinstance(ref_fastas, (str, Path)) else list(ref_fastas)
