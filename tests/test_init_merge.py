@@ -198,3 +198,11 @@ def test_merged_reaction_has_the_objective_of_its_reactions():
     m.reactions.OUT.lower_bound = 1
     reduced, *_ = merge_linear(m)
     assert reduced.slim_optimize() == pytest.approx(-3)  # the maximum of -3 R2
+
+
+def test_reaction_that_only_runs_backward_is_not_reversed():
+    """R1 has bounds (-10, -1), so b is only consumed by the pair and nothing merges, as in RAVEN,
+    where the rev field of R1 is 0."""
+    m = _reactions({"R1": ({"b": 1}, (-10, -1)), "R2": ({"b": 1, "c": 1}, (0, 10))})
+    reduced, _, groups, _ = merge_linear(m)
+    assert [r.id for r in reduced.reactions] == ["R1", "R2"] and groups == [0, 0]

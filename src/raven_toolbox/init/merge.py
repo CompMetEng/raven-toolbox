@@ -46,8 +46,8 @@ class _Rxn:
         self.objective = objective
 
     @property
-    def reversible(self) -> bool:  # RAVEN's rev flag ≡ a negative lower bound
-        return self.lb < 0
+    def reversible(self) -> bool:  # as cobra's Reaction.reversibility and the rev field of RAVEN
+        return self.lb < 0 < self.ub
 
 
 def merge_linear(

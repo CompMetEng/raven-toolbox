@@ -347,6 +347,7 @@ def _merge_bounds_and_objective(
 
     ``orientations`` has the :func:`reversible_orientation` of each reaction; ``keep`` is the
     first one, and a reaction with another orientation is written in its opposite direction.
+    The largest coefficient is the one for maximisation, so the lowest of a minimised objective.
     """
     values = [
         (r.lower_bound, r.upper_bound, r.objective_coefficient) if o == orientations[0]
@@ -364,7 +365,8 @@ def _merge_bounds_and_objective(
         warnings.warn(f"Duplicates of reaction {keep.id} have different objective coefficients. "
                       "Uses the largest.", stacklevel=3)
     keep.bounds = (min(lowers), max(uppers))
-    keep.objective_coefficient = max(objectives)
+    largest = max if keep.model.objective_direction == "max" else min
+    keep.objective_coefficient = largest(objectives)
 
 
 def _top_level_or_clauses(gpr: cobra.core.gene.GPR) -> list[str]:
