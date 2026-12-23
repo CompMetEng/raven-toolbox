@@ -12,7 +12,7 @@ First stable release of raven-toolbox 3, the counterpart of RAVEN 3, with CRHMC 
 * Set the default tolerance of cobra to 1e-9 when raven_toolbox is imported (was: 1e-7)
 * Limit the default number of processes of cobra to the CPUs that the process may use (was: the CPUs of the machine less one)
 * Use HiGHS in `run_ftinit` for every model that is not on the Gurobi interface (was: GLPK or an error); `backend="glpk"` selects GLPK
-* Add `highspy` as a required dependency
+* Add `highspy` 1.10 or later as a required dependency
 
 #### Analysis
 
