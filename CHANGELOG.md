@@ -192,6 +192,7 @@
 * Apply the tolerance of RAVEN in `constrain_reversible_reactions` on every solver and restore that of the model (was: Gurobi only, and it stayed on the model)
 * `contract_model` sorts the clauses of a merged gene rule, as RAVEN does (was: in the order of the duplicates); `merge_compartments` and `replace_metabolite` use it
 * `contract_model` keeps the EC codes of all duplicates (was: of the first one)
+* Compare the objective coefficients of duplicates in `contract_model` for maximisation, as RAVEN does (was: as stored, also in a minimised objective)
 * Count a reaction that only runs backwards in that direction alone in `remove_dead_end_reactions` (was: in both directions, so metabolites that nothing consumes were kept)
 * Let `sort_model(sort_reaction_order=True)` reverse the reversible reaction of a subsystem with only one (was: only in subsystems with two or more)
 * Keep the gene rule when an empty rule is appended with `change_gene_reaction_rules(..., replace=False)` (was: the rule was removed)
@@ -276,6 +277,7 @@
 * Count a gene that a rule names twice once in `score_reactions_from_genes` and `remove_low_score_genes`
 * Merge the metabolites of a linear pathway in the order of the model in `merge_linear`, as RAVEN does (was: in the order in which the reactions name them, so another reaction of a group could remain; on yeast-GEM the result equals that of RAVEN)
 * Keep the objective in `merge_linear`: a merged reaction has the summed coefficients of its reactions (was: no objective)
+* Merge a reaction that only runs backwards in `merge_linear` as an irreversible one, as RAVEN does (was: as a reversible one)
 * Leave out rows with a level that has no score in `hpa_gene_scores` with a warning, for example `N/A` and `Not representative` in HPA files, as RAVEN does (was: `ValueError`, also for a level of another tissue)
 * Count a reaction as a producer of a detected metabolite in `ftinit(..., metabolomics=...)` only in a direction that its bounds allow (was: also the products of a reaction that can only run backwards)
 * Keep the metabolites that the tasks use in the model of `ftinit`, as RAVEN does, so that `check_tasks` finds them (was: removed when no reaction was left)

@@ -468,6 +468,16 @@ def test_contract_mirrors_the_values_of_a_reaction_in_the_opposite_direction():
     assert m.reactions.R1.objective_coefficient == 2
 
 
+def test_contract_keeps_the_largest_coefficient_of_a_minimised_objective():
+    """The coefficients are compared for maximisation, as in RAVEN: -1 is larger than -3."""
+    m = _two_rxn_model("a --> b", (0, 10), "a --> b", (0, 10))
+    m.objective = {m.reactions.R1: 3, m.reactions.R2: 1}
+    m.objective_direction = "min"
+    with pytest.warns(UserWarning):
+        assert contract_model(m) == ["R2"]
+    assert m.reactions.R1.objective_coefficient == 1
+
+
 def test_no_flux_reactions_are_found_with_infinite_bounds():
     """The objective and the flux ranges of this model are unbounded."""
     model = cobra.Model("unbounded")
