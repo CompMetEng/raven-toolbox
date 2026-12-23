@@ -82,11 +82,14 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the release and upload its assets
+    outputs:
+      prerelease: ${{ steps.release.outputs.prerelease }}
     steps:
       - uses: actions/download-artifact@v8
         with:
           name: dist
       - name: Create the release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -100,6 +103,7 @@ jobs:
           else
             latest_flag="--latest"
           fi
+          echo "prerelease=$([[ "$latest_flag" == --prerelease ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           # --verify-tag refuses to invent a tag that does not already exist.
           gh release create "$tag" dist/* \
             --repo "${{ github.repository }}" \
@@ -107,6 +111,48 @@ jobs:
             --notes-file notes.md \
             --verify-tag \
             "$latest_flag"
+
+  # raven-toolbox-<version>-full.zip: the wheel and source archive with the binaries of every platform and
+  # all data files. It is attached to the release only, because it is far larger than a file on PyPI may be.
+  full-package:
+    name: full package
+    needs: github-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # attach the ZIP to the release
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: built
+      - run: pip install built/dist/*.whl
+      - run: python scripts/build_full_package.py built/dist/* --out full
+      - name: Attach it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ inputs.tag || github.ref_name }}" full/*.zip --clobber
+
+  # A new version of the Zenodo record of raven-toolbox with the full package. The repository variable
+  # ZENODO_RECORD holds the number of the record; without it, nothing is uploaded.
+  zenodo:
+    name: zenodo
+    needs: [github-release, full-package]
+    if: needs.github-release.outputs.prerelease == 'false' && vars.ZENODO_RECORD != ''
+    permissions:
+      contents: read
+    uses: CompMetEng/RAVEN/.github/workflows/zenodo.yml@main
+    with:
+      repository: ${{ github.repository }}
+      tag: ${{ inputs.tag || github.ref_name }}
+      record: ${{ vars.ZENODO_RECORD }}
+    secrets:
+      ZENODO_TOKEN: ${{ secrets.ZENODO_TOKEN }}
 
   pypi:
     name: pypi

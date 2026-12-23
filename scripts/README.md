@@ -38,6 +38,14 @@ python scripts/publish_to_toolbox_assets.py release --tag kegg118 --dir artefact
 python scripts/publish_to_toolbox_assets.py --dry-run release --tag manifest-v1 data/manifest.json
 ```
 
+## `build_full_package.py`
+
+Build `raven-toolbox-<version>-full.zip`: the wheel and source archive with the binaries of every platform and all data files in a cache folder. The [release workflow](../.github/workflows/release.yml) runs it with the version that is released and attaches the ZIP to the GitHub release.
+
+```bash
+python scripts/build_full_package.py dist/raven_toolbox-3.0.0* --out full
+```
+
 ## `build_kegg_artefacts.py`
 
 Build the publishable KEGG artefact set from an arranged KEGG dump (see
