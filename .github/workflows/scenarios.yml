@@ -1,8 +1,8 @@
 name: Scenarios
 
-# Runs the scenarios of raven-gecko-parity with the raven-toolbox of the pull request and RAVEN
-# develop, and compares the results. A change that needs a change in RAVEN too is compared by
-# starting the workflow raven-scenarios of raven-gecko-parity with a branch of each repository.
+# Runs the scenarios of raven-gecko-parity with the raven-toolbox of the pull request and RAVEN, and
+# compares the results. RAVEN is taken at the branch with the same name as that of the pull
+# request when there is one, and at develop otherwise.
 
 on:
   pull_request:

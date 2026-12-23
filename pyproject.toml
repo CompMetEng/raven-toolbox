@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "raven-toolbox"
-version = "3.0.0b3"
+version = "3.0.0"
 description = "Reconstruction, Analysis and Visualization of Metabolic Networks in Python, a port of the RAVEN Toolbox built on cobrapy"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -25,7 +25,7 @@ keywords = [
     "tinit",
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
     "Operating System :: OS Independent",
@@ -38,8 +38,8 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Bio-Informatics",
 ]
 dependencies = [
-    "cobra>=0.29",
-    "highspy>=1.8",
+    "cobra>=0.29.1",
+    "highspy>=1.10",
     "numpy>=1.21",
     "pandas>=2",
     "scipy>=1.10",
