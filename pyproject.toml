@@ -38,7 +38,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Bio-Informatics",
 ]
 dependencies = [
-    "cobra>=0.29",
+    "cobra>=0.29.1",
     "highspy>=1.10",
     "numpy>=1.21",
     "pandas>=2",
