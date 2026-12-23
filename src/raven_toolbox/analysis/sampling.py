@@ -130,10 +130,9 @@ def random_sampling(
         ``crhmc`` chooses its own thinning from the effective sample size and ignores this
         argument (with a warning if it is given, also when ``crhmc`` is the default method; add
         ``method="achr"`` to keep the former behaviour of a call that sets it).
-        On genome-scale models (>2000 reactions) consecutive samples remain strongly
-        correlated at the default, and independent chains can disagree. Options for
-        genome-scale analyses are ``crhmc``, or assessing sample quality with an ESS or R-hat diagnostic (see the
-        `sampling convergence calibration study
+        On four genome-scale models, independent runs of ``achr`` did not agree at the default or
+        at 10000. ``crhmc`` is the method for these models (see the
+        `study on sampling convergence
         <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/sampling-convergence-calibration.md>`_
         on raven-docs).
     warmup:
