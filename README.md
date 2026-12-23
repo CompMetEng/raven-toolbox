@@ -8,22 +8,22 @@
 [![Documentation](https://readthedocs.org/projects/raven-docs/badge/?version=latest)](https://raven-docs.readthedocs.io/en/latest/)
 [![GitHub Discussions](https://img.shields.io/github/discussions-search?query=repo%3ACompMetEng%2Fraven-toolbox&label=GitHub%20Discussions)](https://github.com/CompMetEng/raven-toolbox/discussions)
 
-**[Documentation](https://raven-docs.readthedocs.io/en/latest/)** · [Installation](https://raven-docs.readthedocs.io/en/latest/installation/python.html) · [Guide](https://raven-docs.readthedocs.io/en/latest/guide/index.html) · [API reference](https://raven-docs.readthedocs.io/en/latest/api/index.html) · [Compare with RAVEN](https://raven-docs.readthedocs.io/en/latest/raven3-vs-raven-toolbox.html) · [Citations](https://raven-docs.readthedocs.io/en/latest/references.html)
+**[Documentation](https://raven-docs.readthedocs.io/en/latest/)** · [Install and upgrade](https://raven-docs.readthedocs.io/en/latest/installation/index.html) · [Guide](https://raven-docs.readthedocs.io/en/latest/guide/index.html) · [Find a function](https://raven-docs.readthedocs.io/en/latest/find-a-function.html) · [Function reference](https://raven-docs.readthedocs.io/en/latest/api/index.html) · [Compare with RAVEN](https://raven-docs.readthedocs.io/en/latest/raven3-vs-raven-toolbox.html) · [Citations](https://raven-docs.readthedocs.io/en/latest/references.html)
 
 # raven-toolbox
 
 Reconstruction, Analysis and Visualisation of Metabolic Networks in Python: the Python counterpart of the [RAVEN Toolbox](https://github.com/CompMetEng/RAVEN) (MATLAB). raven-toolbox builds on [cobrapy](https://github.com/opencobra/cobrapy) for simulation, standard analyses, SBML input and output, and model manipulation, and it adds the functionality that is specific to RAVEN:
 
-- Reconstruction from KEGG and from protein homology (BLAST or DIAMOND).
-- Context-specific models from omics data with ftINIT, with task-aware gap-filling, the linear-merge MILP reduction and scoring with metabolomics.
-- Validation with metabolic tasks (`check_tasks`, `find_task_essential_reactions`).
-- Gap-filling: connectivity gap-filling against template models, and LP, MILP and topological strategies.
+- Reconstruction from [KEGG](https://raven-docs.readthedocs.io/en/latest/guide/kegg.html) and from [protein homology](https://raven-docs.readthedocs.io/en/latest/guide/homology.html) (BLAST or DIAMOND).
+- [Context-specific models](https://raven-docs.readthedocs.io/en/latest/guide/init.html) from omics data with ftINIT, with task-aware gap-filling, the linear-merge MILP reduction and scoring with metabolomics.
+- Validation with [metabolic tasks](https://raven-docs.readthedocs.io/en/latest/guide/tasks.html) (`check_tasks`, `find_task_essential_reactions`).
+- [Gap-filling](https://raven-docs.readthedocs.io/en/latest/guide/gap-filling.html): connectivity gap-filling against template models, and LP, MILP and topological strategies.
 - Omics integration with Human Protein Atlas data (proteomics and RNA-seq).
 - Prediction of sub-cellular localisation by MILP, with a partial-update mode and exchangeable evidence sources (DeepLoc 2, MULocDeep, COMPARTMENTS, UniProt).
-- Comparison of several models, reporter metabolites, FSEOF, and flux sampling (CRHMC, ACHR, CHRR and the random-objective vertex method).
-- YAML input and output that follows the cobra standard and adds the `ec-*` fields for enzyme-constrained models of [geckopy](https://github.com/CompMetEng/geckopy), and export to the RAVEN Excel format.
+- [Comparison of several models](https://raven-docs.readthedocs.io/en/latest/guide/comparing.html), reporter metabolites, [FSEOF](https://raven-docs.readthedocs.io/en/latest/guide/engineering.html), and [flux sampling](https://raven-docs.readthedocs.io/en/latest/guide/sampling.html) (CRHMC, ACHR, CHRR and the random-objective vertex method).
+- [YAML input and output](https://raven-docs.readthedocs.io/en/latest/guide/io.html) that follows the cobra standard and adds the `ec-*` fields for enzyme-constrained models of [geckopy](https://github.com/CompMetEng/geckopy), and export to the RAVEN Excel format.
 
-[RAVEN 3 and raven-toolbox](https://raven-docs.readthedocs.io/en/latest/raven3-vs-raven-toolbox.html) gives the status of every RAVEN function: ported, mapped to a cobra equivalent, or not ported.
+[Find a function](https://raven-docs.readthedocs.io/en/latest/find-a-function.html) lists every RAVEN function with its counterpart in raven-toolbox or cobrapy, and the functions that exist in one language only. [Comparison of RAVEN and raven-toolbox](https://raven-docs.readthedocs.io/en/latest/raven3-vs-raven-toolbox.html) describes the functions that return different results.
 
 ## Design
 
@@ -53,7 +53,7 @@ cd raven-toolbox
 pip install -e ".[dev]"
 ```
 
-Models are solved with the open-source HiGHS or with Gurobi, and ftINIT on Human-GEM runs with both ([Free solvers](https://raven-docs.readthedocs.io/en/latest/parameter-tuning/studies/ftinit-determinism.html#free-solvers)). raven_toolbox makes Gurobi the default solver of cobra when its licence allows genome-scale models and HiGHS otherwise; the licence that `pip install gurobipy` includes is limited to 2000 variables. [Installation](https://raven-docs.readthedocs.io/en/latest/installation/python.html) describes the solver configuration.
+Models are solved with the open-source HiGHS or with Gurobi, and ftINIT on Human-GEM runs with both ([Free solvers](https://raven-docs.readthedocs.io/en/latest/parameter-tuning/studies/ftinit-determinism.html#free-solvers)). raven_toolbox makes Gurobi the default solver of cobra when its licence allows genome-scale models and HiGHS otherwise; the licence that `pip install gurobipy` includes is limited to 2000 variables. [raven-toolbox (Python)](https://raven-docs.readthedocs.io/en/latest/installation/python.html) describes the installation and the solver configuration.
 
 ### External command-line tools
 
@@ -72,11 +72,11 @@ model.reactions.get_by_id("r_1714").lower_bound = -1.0   # glucose uptake
 print(model.optimize().objective_value)       # cobrapy
 ```
 
-[Getting started](https://raven-docs.readthedocs.io/en/latest/guide/getting-started.html) continues from here.
+[Getting started](https://raven-docs.readthedocs.io/en/latest/guide/getting-started.html) continues from here. [What is a genome-scale model?](https://raven-docs.readthedocs.io/en/latest/guide/genome-scale-models.html) introduces these models, and [Reconstruct a model for a new organism](https://raven-docs.readthedocs.io/en/latest/guide/reconstruction.html) goes from two proteomes to a small model that grows.
 
 ## Documentation and support
 
-[raven-docs](https://raven-docs.readthedocs.io/en/latest/) documents MATLAB RAVEN and raven-toolbox side by side: each task is shown in both languages, and the CI of the documentation runs the examples in both. This repository has no prose documentation of its own. The API reference on the site is generated from the docstrings here when the site is built. [CONTRIBUTING.md](CONTRIBUTING.md) has the notes for contributors and maintainers, and [raven-gecko-parity](https://github.com/CompMetEng/raven-gecko-parity) holds the roadmap, the backlog and the MATLAB parity record. Use [GitHub Discussions](https://github.com/CompMetEng/raven-toolbox/discussions) for questions.
+[raven-docs](https://raven-docs.readthedocs.io/en/latest/) documents MATLAB RAVEN and raven-toolbox side by side: each task is shown in both languages, and the CI of the documentation runs the examples in both. This repository has no prose documentation of its own. The function reference on the site is generated from the docstrings here when the site is built. [CONTRIBUTING.md](CONTRIBUTING.md) has the notes for contributors and maintainers, and [raven-gecko-parity](https://github.com/CompMetEng/raven-gecko-parity) holds the roadmap, the backlog and the MATLAB parity record. Use [GitHub Discussions](https://github.com/CompMetEng/raven-toolbox/discussions) for questions.
 
 ## Cite us
 
