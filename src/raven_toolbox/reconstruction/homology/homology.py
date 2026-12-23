@@ -256,10 +256,12 @@ def get_model_from_homology(
     A hit passes when its e-value is below ``max_evalue`` and its alignment length and
     identity are at least ``min_align_len`` and ``min_identity``, as in RAVEN.
 
-    Defaults for the three filters come from a `calibration against KEGG annotations and OMA assignments
+    The defaults of the three filters suit a template that is a close relative. For a distant
+    bacterial template, ``strictness=3``, ``min_identity=25``, ``min_align_len=50`` and
+    ``max_evalue=1e-10`` found more reactions; for distant eukaryotes, no setting was clearly
+    better than the defaults (`homology cut-off calibration study
     <https://github.com/CompMetEng/raven-docs/blob/main/docs/parameter-tuning/studies/homology-cutoff-calibration.md>`_
-    on raven-docs, scored with precision weighted above recall (a wrongly transferred
-    reaction is harder to undo than a missing one).
+    on raven-docs).
 
     Parameters
     ----------
@@ -332,14 +334,14 @@ def get_model_from_homology(
         dropped in any case, and only the :class:`ValueError` differs. Default ``False``.
     max_evalue : float
         A hit passes only when its e-value is below this value. Default 1e-30, the RAVEN
-        value. It makes no difference between 1e-4 and 1e-50, because the other two filters
-        exclude every hit that it would exclude.
+        value. With the defaults of the other two filters, it removes 1 to 2 % of the gene
+        pairs, mainly short proteins.
     min_align_len : int
         A hit passes only when its alignment length is at least this value. Default 100, as
         RAVEN's ``minLen``.
     min_identity : float
         A hit passes only when its identity is at least this value. Default 40. It is the
-        filter that limits the result.
+        filter with the largest effect on the draft.
     review_identity : float or None
         Lower identity threshold (for example 25) that collects the reactions the thresholds
         reject. Any reaction that transfers at this lower identity but not at

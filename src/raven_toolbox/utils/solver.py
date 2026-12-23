@@ -1,13 +1,13 @@
 """Solver settings and support for optlang's scipy (HiGHS) solver interface.
 
-:data:`RAVEN_TOLERANCE` and :func:`set_raven_tolerance` give a model the tolerance that RAVEN
-gives every LP it solves.
+:data:`RAVEN_TOLERANCE` and :func:`set_raven_tolerance` give a model the tolerance of
+raven-toolbox, 1e-9.
 
 Which function to call:
 
 * :func:`set_default_solver`, called when raven_toolbox is imported, makes Gurobi the default solver
   of cobra when it works and HiGHS (``raven_toolbox.utils.highs_interface``) otherwise.
-* :func:`set_raven_tolerance` before a model is solved, for the RAVEN solver tolerance.
+* :func:`set_raven_tolerance` before a model is solved, for this tolerance.
 * :func:`optimize_model` instead of ``model.optimize()`` when a model may be infeasible and a
   solution with that status is wanted, not an exception.
 * :func:`repair_scipy_problem` once on a ``cobra.Model`` on the scipy solver before reactions are
@@ -80,15 +80,15 @@ __all__ = [
     "optimize_model",
 ]
 
-#: Feasibility and optimality tolerance that RAVEN's ``solveLP`` gives the
-#: solver (``optimizeProb``). cobrapy leaves the solver's own default, 1e-6 for
-#: Gurobi and 1e-7 for GLPK, which widens flux ranges and moves tied optima
-#: when a model has little room, for instance a fixed growth rate.
+#: Feasibility and optimality tolerance of the models of raven-toolbox. RAVEN's
+#: ``solveLP`` has the same optimality tolerance and a feasibility tolerance of
+#: 1e-8 (``optimizeProb``), which gave the same gene deletions. The default of
+#: cobrapy is 1e-7, at which some essential genes appear dispensable.
 RAVEN_TOLERANCE = 1e-9
 
 
 def set_raven_tolerance(model: cobra.Model, tolerance: float = RAVEN_TOLERANCE) -> cobra.Model:
-    """Give a model the solver tolerance that RAVEN uses.
+    """Give a model the solver tolerance of raven-toolbox.
 
     The model is changed in place and returned. ``cobra.Model.tolerance`` stays on the model when its
     solver is replaced and when it is copied. A model on the glpk interface is also changed by

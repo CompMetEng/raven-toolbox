@@ -303,7 +303,7 @@ def _set_deterministic_solver(model: cobra.Model, solve_time_limit: float | None
     """Configure the solver to match RAVEN's ``solveLP`` and to be deterministic.
 
     RAVEN's ``getEssentialRxns`` runs ``solveLP`` (Gurobi via ``optimizeProb``) with
-    ``FeasibilityTol`` and ``OptimalityTol`` set to 1e-9, single-threaded. The tolerance is set
+    ``FeasibilityTol`` 1e-8 and ``OptimalityTol`` 1e-9, single-threaded. Here both are 1e-9
     on every backend (:func:`raven_toolbox.utils.solver.set_raven_tolerance`). Multi-threaded
     Gurobi selects among the degenerate min-flux optima non-deterministically, so the
     candidate set (and the number of essential reactions found) varies between runs;
