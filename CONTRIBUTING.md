@@ -38,3 +38,10 @@ useful, Examples sections). Many existing docstrings are still prose.
 ## Publishing the assets
 
 The maintainers publish the KEGG assets and the binary bundles. [Update the KEGG assets](https://raven-docs.readthedocs.io/en/latest/installation/updating-kegg-assets.html) and [Update the binary bundles](https://raven-docs.readthedocs.io/en/latest/installation/updating-binaries.html) on raven-docs describe the procedures, and the scripts they use are in `scripts/`.
+
+## Make a new release
+
+1. On `develop`, set `version` in `pyproject.toml` and add a section `## <version> (<date>)` to `CHANGELOG.md`. This section becomes the text of the release.
+2. Open a pull request from `develop` to `main` and merge it with *Create a merge commit*.
+3. Tag the merge commit `v<version>`, for example `v3.0.0`, and push the tag. The workflow [Release](https://github.com/CompMetEng/raven-toolbox/actions/workflows/release.yml) then builds the package, publishes it on PyPI and creates the GitHub release. It stops when the tag and the version differ, or when the changelog has no section for the version. It can be started by hand for an existing tag.
+4. The same workflow attaches the full package to the release and, except for a pre-release, makes a new version of the [Zenodo record](https://doi.org/10.5281/zenodo.25582446). The repository variable `ZENODO_RECORD` holds the number of the record; without it, nothing is uploaded. The upload runs the workflow [zenodo.yml](https://github.com/CompMetEng/RAVEN/blob/main/.github/workflows/zenodo.yml) on the `main` branch of RAVEN.

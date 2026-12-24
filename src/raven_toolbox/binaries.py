@@ -472,8 +472,8 @@ def autofetch_enabled() -> bool:
 
     On by default (the zero-setup behaviour). Set ``RAVEN_PYTHON_AUTOFETCH`` to
     ``0``, ``false``, ``no`` or ``off`` (any case) to disable, so :func:`resolve_binary`
-    stops at PATH and never reaches the network. This suits air-gapped or
-    conda-managed or system-managed setups.
+    stops at PATH and never reaches the network. A copy in the cache is not used
+    either, so leave the variable unset on a machine that works from a copied cache.
     """
     val = os.environ.get(_AUTOFETCH_ENV)
     return val is None or val.strip().lower() not in _AUTOFETCH_OFF
