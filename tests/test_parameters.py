@@ -115,15 +115,36 @@ def test_exchange_bounds_media_only_requires_extracellular_compartment():
         set_exchange_bounds(m, None, -5, 5, media_only=True)
 
 
-def test_exchange_bounds_mixed_direction_disables_close_others(exchange_model):
+def test_exchange_bounds_mixed_direction_closes_each_reaction(exchange_model, recwarn):
     # Flip EX_b to the opposite sign convention (metabolite as product).
     exchange_model.reactions.EX_b.add_metabolites({exchange_model.metabolites.b_e: 2}, combine=True)
-    with pytest.warns(UserWarning, match="differ in direction"):
-        set_exchange_bounds(exchange_model, "a_e", -10, 5, close_others=True)
+    set_exchange_bounds(exchange_model, "a_e", -10, 5, close_others=True)
     assert exchange_model.reactions.EX_a.bounds == (-10, 5)
-    # close_others was forced off: EX_b and SK_c keep their original bounds.
-    assert exchange_model.reactions.EX_b.bounds == (0, 1000)
+    # Import of EX_b is positive flux, so its upper bound closes; import of SK_c is
+    # negative flux, and its lower bound is zero already.
+    assert exchange_model.reactions.EX_b.bounds == (0, 0)
     assert exchange_model.reactions.SK_c.bounds == (0, 1000)
+    assert [str(w.message) for w in recwarn if "direction" in str(w.message)] == []
+
+
+def test_exchange_bounds_keeps_export_through_an_input_reaction(exchange_model):
+    exchange_model.reactions.EX_b.add_metabolites({exchange_model.metabolites.b_e: 2}, combine=True)
+    exchange_model.reactions.EX_b.bounds = (-5, 1000)
+    set_exchange_bounds(exchange_model, "a_e", -10, 5)
+    assert exchange_model.reactions.EX_b.bounds == (-5, 0)
+
+
+def test_exchange_bounds_keep_the_protein_pool(exchange_model):
+    # The exchange reaction of prot_pool sets the amount of enzyme in an ecModel.
+    pool = cobra.Reaction("prot_pool_exchange", lower_bound=0, upper_bound=125)
+    pool.add_metabolites({cobra.Metabolite("prot_pool", compartment="c"): 1})
+    exchange_model.add_reactions([pool])
+    exchange_model.reactions.EX_b.bounds = (-1000, 1000)
+    set_exchange_bounds(exchange_model, "a_e", -10, 5)
+    assert exchange_model.reactions.EX_b.bounds == (0, 1000)
+    assert pool.bounds == (0, 125)
+    set_exchange_bounds(exchange_model, "prot_pool", 0, 50)
+    assert pool.bounds == (0, 50)
 
 
 def test_exchange_bounds_unused_mets(exchange_model):

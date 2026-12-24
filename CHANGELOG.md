@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+* Close the other uptakes in `set_exchange_bounds` when the exchange reactions are not all written in the same direction, as in an ecModel (was: `close_others` was set to False, with a warning) (CompMetEng/RAVEN#82)
+* Keep the exchange reaction of `prot_pool` open in `set_exchange_bounds` with `close_others`, unless the metabolite is selected
+
 ## 3.0.0 (2026-12-23)
 
 First stable release of raven-toolbox 3, the counterpart of RAVEN 3, with CRHMC flux sampling, HiGHS as the free default solver, the `lipids` package and defaults that match RAVEN. Changes are relative to 3.0.0b3; the sections 3.0.0b1 to 3.0.0b3 of `CHANGELOG.md` list the earlier changes since 0.4.0.
