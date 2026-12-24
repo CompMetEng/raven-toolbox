@@ -137,7 +137,7 @@ jobs:
       # failure is exactly when the actual reaction set needs inspecting.
       - name: Upload the run report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: genome-scale-parity-report
           path: ${{ runner.temp }}/parity-report
