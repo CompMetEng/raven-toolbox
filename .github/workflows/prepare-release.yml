@@ -1,0 +1,50 @@
+name: Prepare release
+
+# Step 1 of a release, started by hand (see "Make a new release" in CONTRIBUTING.md). Creates the branch
+# release/<version> from develop, with the version in pyproject.toml and CHANGELOG.md. The run summary has
+# a link that opens the pull request to develop. It is not opened here, because the checks of a pull
+# request do not start when a workflow opens it.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, for example 3.1.0 or 3.1.0b1
+        required: true
+        type: string
+
+permissions:
+  contents: write # push the release branch
+
+jobs:
+  prepare:
+    name: create the release branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: develop
+          fetch-depth: 0 # with the tags
+      - name: Create the release branch
+        run: |
+          set -euo pipefail
+          stop() { echo "::error::$1"; exit 1; }
+          python3 scripts/prepare_release.py "$VERSION"
+          if git rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null; then stop "The tag v$VERSION exists."; fi
+          if git rev-parse -q --verify "refs/remotes/origin/release/$VERSION" > /dev/null; then
+            stop "The branch release/$VERSION exists. Delete it to prepare this version again."
+          fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q -b "release/$VERSION"
+          git commit -q -m "chore: prepare release $VERSION" pyproject.toml CHANGELOG.md
+          git push origin "release/$VERSION"
+          cat >> "$GITHUB_STEP_SUMMARY" <<END
+          ### release/$VERSION is ready
+
+          1. [Open the pull request to develop](https://github.com/$GITHUB_REPOSITORY/compare/develop...release/$VERSION?quick_pull=1&title=Release%20$VERSION), check it and merge it.
+          2. [Open the pull request from develop to main](https://github.com/$GITHUB_REPOSITORY/compare/main...develop?quick_pull=1&title=Release%20$VERSION) and merge it with **Create a merge commit**.
+          3. Tag the merge commit \`v$VERSION\` and push the tag. The workflow Release then makes the release.
+          END
