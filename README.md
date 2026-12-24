@@ -5,6 +5,7 @@
 
 [![CI](https://github.com/CompMetEng/raven-toolbox/actions/workflows/ci.yml/badge.svg)](https://github.com/CompMetEng/raven-toolbox/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/raven-toolbox.svg)](https://pypi.org/project/raven-toolbox/)
+[![Zenodo](https://zenodo.org/badge/DOI/10.5281/zenodo.25582446.svg)](https://doi.org/10.5281/zenodo.25582446)
 [![Documentation](https://readthedocs.org/projects/raven-docs/badge/?version=latest)](https://raven-docs.readthedocs.io/en/latest/)
 [![GitHub Discussions](https://img.shields.io/github/discussions-search?query=repo%3ACompMetEng%2Fraven-toolbox&label=GitHub%20Discussions)](https://github.com/CompMetEng/raven-toolbox/discussions)
 
@@ -55,9 +56,11 @@ pip install -e ".[dev]"
 
 Models are solved with the open-source HiGHS or with Gurobi, and ftINIT on Human-GEM runs with both ([Free solvers](https://raven-docs.readthedocs.io/en/latest/parameter-tuning/studies/ftinit-determinism.html#free-solvers)). raven_toolbox makes Gurobi the default solver of cobra when its licence allows genome-scale models and HiGHS otherwise; the licence that `pip install gurobipy` includes is limited to 2000 variables. [raven-toolbox (Python)](https://raven-docs.readthedocs.io/en/latest/installation/python.html) describes the installation and the solver configuration.
 
+For a machine without network access, each release from 3.0.0 has a [full package](https://raven-docs.readthedocs.io/en/latest/installation/python.html#full-package), `raven-toolbox-<version>-full.zip`, with the package, the binaries for every platform and the data files. The Python dependencies are not included.
+
 ### External command-line tools
 
-BLAST, DIAMOND and HMMER (and MAFFT and CD-HIT for building HMM libraries) are downloaded the first time a workflow needs them. A tool on the `PATH` takes precedence over a download, `raven-toolbox-binaries --set runtime` fetches the tools in advance, and `RAVEN_PYTHON_AUTOFETCH=0` disables downloads for air-gapped systems. [Download data and binaries](https://raven-docs.readthedocs.io/en/latest/installation/data-and-binaries.html) lists the tools per workflow, the cache locations and the platforms. On Windows, homology reconstruction and the KEGG species model run natively, and building the KEGG HMM libraries needs WSL2.
+BLAST, DIAMOND and HMMER (and MAFFT and CD-HIT for building HMM libraries) are downloaded the first time a workflow needs them. A tool on the `PATH` takes precedence over a download, and `raven-toolbox-binaries --set runtime` fetches the tools in advance. `RAVEN_PYTHON_AUTOFETCH=0` stops the automatic download of these tools; tools that were downloaded earlier are then not used either. [Download data and binaries](https://raven-docs.readthedocs.io/en/latest/installation/data-and-binaries.html) lists the tools per workflow, the cache locations and the platforms. On Windows, homology reconstruction and the KEGG species model run natively, and building the KEGG HMM libraries needs WSL2.
 
 [SuppOrth](https://github.com/fma91/SuppOrth) orthologs can start a homology reconstruction. `hits_from_supporth` reads an existing `suppOrth.tsv` and needs nothing else. `run_supporth` needs the `suppOrth` command, which is not downloaded automatically and runs on Linux and macOS: `pip install 'git+https://github.com/fma91/SuppOrth.git@stand_alone'`, then `suppOrth install`.
 
@@ -83,6 +86,8 @@ print(model.optimize().objective_value)       # cobrapy
 raven-toolbox is an independent Python reimplementation of RAVEN. If you use it in scientific work, please cite the RAVEN 2 paper:
 
 > Wang H, Marcišauskas S, Sánchez BJ, Domenzain I, Hermansson D, Agren R, Nielsen J, Kerkhoven EJ. (2018) RAVEN 2.0: A versatile toolbox for metabolic network reconstruction and a case study on _Streptomyces coelicolor_. PLoS Comput Biol 14(10): e1006541. doi:[10.1371/journal.pcbi.1006541](https://doi.org/10.1371/journal.pcbi.1006541).
+
+Name the version that you used, which `raven_toolbox.__version__` holds. The releases are archived on [Zenodo](https://doi.org/10.5281/zenodo.25582446), with a DOI for each version.
 
 ## License
 

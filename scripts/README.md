@@ -38,6 +38,14 @@ python scripts/publish_to_toolbox_assets.py release --tag kegg118 --dir artefact
 python scripts/publish_to_toolbox_assets.py --dry-run release --tag manifest-v1 data/manifest.json
 ```
 
+## `prepare_release.py`
+
+Set the version of a release in `pyproject.toml` and name the section `Unreleased` of `CHANGELOG.md` after it. The workflow [Prepare release](../.github/workflows/prepare-release.yml) runs it on `develop`.
+
+```bash
+python scripts/prepare_release.py 3.1.0
+```
+
 ## `build_full_package.py`
 
 Build `raven-toolbox-<version>-full.zip`: the wheel and source archive with the binaries of every platform and all data files in a cache folder. The [release workflow](../.github/workflows/release.yml) runs it with the version that is released and attaches the ZIP to the GitHub release.
