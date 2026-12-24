@@ -104,6 +104,8 @@ jobs:
             latest_flag="--latest"
           fi
           echo "prerelease=$([[ "$latest_flag" == --prerelease ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          # A second run for the same tag keeps the release and its files, and continues with the other jobs.
+          if gh release view "$tag" --repo "${{ github.repository }}" > /dev/null 2>&1; then exit 0; fi
           # --verify-tag refuses to invent a tag that does not already exist.
           gh release create "$tag" dist/* \
             --repo "${{ github.repository }}" \
@@ -139,10 +141,11 @@ jobs:
         run: gh release upload "${{ inputs.tag || github.ref_name }}" full/*.zip --clobber
 
   # A new version of the Zenodo record of raven-toolbox with the full package. The repository variable
-  # ZENODO_RECORD holds the number of the record; without it, nothing is uploaded.
+  # ZENODO_RECORD holds the number of the record; without it, nothing is uploaded. It runs after the upload
+  # to PyPI, because a published version on Zenodo cannot be withdrawn.
   zenodo:
     name: zenodo
-    needs: [github-release, full-package]
+    needs: [github-release, full-package, pypi]
     if: needs.github-release.outputs.prerelease == 'false' && vars.ZENODO_RECORD != ''
     permissions:
       contents: read
@@ -172,3 +175,5 @@ jobs:
           name: dist
       - uses: pypa/gh-action-pypi-publish@release/v1
         # Only dist/ is uploaded; notes.md sits outside it and is ignored.
+        with:
+          skip-existing: true # a run by hand for a version that is on PyPI
