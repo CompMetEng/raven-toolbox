@@ -11,8 +11,8 @@ are cobra one-liners:
 * a medium: ``model.medium = {ex_id: uptake}`` (keyed by reaction id, one bound only)
 
 ``model.medium`` does not cover the case of ``set_exchange_bounds``: independent lb and ub per
-metabolite, a compartment filter for media-only exchanges, and a check that every exchange reaction
-agrees on which sign of flux is import before any bound is changed.
+metabolite, a compartment filter for media-only exchanges, and closing the import of the other
+exchange reactions, each by the sign of its own stoichiometric coefficient.
 """
 from __future__ import annotations
 
@@ -146,9 +146,13 @@ def set_exchange_bounds(
         metabolite. Default to ``cobra.Configuration().bounds`` when not given.
     close_others : bool
         Close import on every exchange reaction not covered by ``mets``; export is not
-        changed. Default True. Set to False, with a warning, if the exchange reactions of the
-        model do not agree on which sign of flux is import: closing import would then need a
-        different bound (lb or ub) for each reaction, which this function does not do.
+        changed. Default True. Import is negative flux through a reaction that is written as
+        ``met -->`` and positive flux through one that is written as ``--> met``, so each
+        reaction is closed by the sign of its own stoichiometric coefficient. The import of
+        intracellular metabolites is closed as well, for example through sink reactions;
+        ``media_only`` leaves those reactions as they are. The exchange reaction of the
+        metabolite ``prot_pool`` stays open in both cases: in an ecModel it sets the total
+        amount of enzyme.
     media_only : bool
         Only consider exchange reactions whose metabolite is in the compartment named
         "extracellular" (in ``model.compartments``, case-insensitive), which excludes, for
@@ -163,18 +167,6 @@ def set_exchange_bounds(
     """
     exch_rxns = _exchange_reactions(model, media_only)
     exchanged = list(dict.fromkeys(next(iter(r.metabolites)) for r in exch_rxns))
-
-    signs = {next(iter(r.metabolites.values())) >= 0 for r in exch_rxns}
-    if len(signs) > 1:
-        warnings.warn(
-            "Some exchange reactions differ in direction, and therefore have opposite "
-            'meanings of lb and ub; forcing close_others=False.',
-            stacklevel=2,
-        )
-        close_others = False
-        direction = None
-    else:
-        direction = "forward" if True in signs else "backward"
 
     default_lb, default_ub = cobra.Configuration().bounds
     if lb is None:
@@ -230,12 +222,13 @@ def set_exchange_bounds(
 
     if close_others:
         for rxn in exch_rxns:
-            if rxn in touched:
+            met, coefficient = next(iter(rxn.metabolites.items()))
+            if rxn in touched or met.id == "prot_pool":
                 continue
             lower, upper = rxn.bounds
-            if direction == "backward":
-                rxn.bounds = (max(lower, 0.0), max(upper, 0.0))
-            else:
+            if coefficient > 0:
                 rxn.bounds = (min(lower, 0.0), min(upper, 0.0))
+            else:
+                rxn.bounds = (max(lower, 0.0), max(upper, 0.0))
 
     return unused
