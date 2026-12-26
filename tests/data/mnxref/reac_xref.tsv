@@ -1,0 +1,7 @@
+### Synthetic tables in the format of MNXref, for the tests
+#source	ID	description
+kegg.reaction:R00299	MNXR101	
+kegg.reaction:R00703	MNXR102	
+kegg.reaction:R00086	MNXR104	
+kegg.reaction:R00704	MNXR105	
+kegg.reaction:R01082	MNXR106	

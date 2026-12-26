@@ -1,0 +1,6 @@
+### Synthetic tables in the format of MNXref, for the tests
+#deprecated_ID	ID	version
+MNXM901	MNXM902	4.0
+MNXM902	MNXM103	4.1
+MNXM903	MNXM101	4.1
+MNXM903	MNXM102	4.1

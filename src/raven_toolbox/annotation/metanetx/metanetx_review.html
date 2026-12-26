@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>MetaNetX decisions</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0f1217);--ink:light-dark(#10131a,#eceff4);--soft:light-dark(#4b5262,#a9b1bf);--line:light-dark(#d5d9e0,#2c323d);--link:light-dark(#0b4f8a,#8fc0ee);--tint:light-dark(#eef3f8,#171d27);--mark:light-dark(#ffe3a3,#6b4a00)}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 Georgia,"Times New Roman",serif}
+main{max-width:1160px;margin:0 auto;padding:22px 20px 130px}
+h1{font-size:25px;line-height:1.2;margin:0}h2{font-size:23px;line-height:1.25;margin:0 0 8px;overflow-wrap:anywhere}
+p{margin:0 0 12px;max-width:68ch}a{color:var(--link)}
+button,select,input{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:4px;min-height:42px;padding:7px 13px}
+button{cursor:pointer}button:hover{background:var(--tint)}button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--link);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between}
+.group{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.group button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+progress{width:100%;height:8px;margin:16px 0 4px;accent-color:var(--link)}
+.soft{color:var(--soft);font-size:15px}
+.cols{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:0 34px;border-top:2px solid var(--ink);margin-top:14px;padding-top:14px}
+.cols.one{grid-template-columns:1fr}
+dl{display:grid;grid-template-columns:7em minmax(0,1fr);gap:4px 10px;margin:0 0 12px;font-size:16px}dt{color:var(--soft)}dd{margin:0;overflow-wrap:anywhere}
+.eq{font-size:16px;overflow-wrap:anywhere;margin:0 0 8px}
+mark{background:var(--mark);color:inherit;border-radius:2px;padding:0 1px}
+.entry{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 14px;border-bottom:1px solid var(--line);padding:11px 8px}
+.entry[data-on=true]{background:var(--tint);box-shadow:inset 4px 0 0 var(--link)}
+.entry>button{width:44px;font-weight:700;padding:0;align-self:start}
+.entry h3{font-size:18px;line-height:1.3;margin:0;overflow-wrap:anywhere}
+.entry dl{margin:4px 0 0;font-size:15px}
+.tag{font-size:14px;border:1px solid currentColor;border-radius:3px;padding:0 6px;margin-inline-start:8px;white-space:nowrap;font-weight:400}
+.other{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}.other label{display:flex;flex:1 1 260px;gap:8px;align-items:center;font-size:15px}.other input{flex:1}.other .tick{flex:none}.tick input{flex:none;width:22px;min-height:22px}
+.bar{position:fixed;inset:auto 0 0 0;background:var(--bg);border-top:1px solid var(--line);padding:10px 0}
+.bar>div{max-width:1160px;margin:0 auto;padding:0 20px;display:flex;flex-wrap:wrap;gap:8px}.bar .fill{flex:1}
+.bar button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+details{border-block:1px solid var(--line);margin:20px 0 0}summary{cursor:pointer;padding:10px 0;font-weight:700}
+@media(max-width:760px){.cols{grid-template-columns:1fr}.bar .fill{display:none}main{padding-bottom:190px}}
+</style></head><body>
+<main>
+<div class="row"><h1 id="title">MetaNetX decisions</h1><div class="group"><button id="save">Save decision file</button><button id="load">Add a decision file</button><input type="file" id="file" accept=".tsv,.txt" hidden></div></div>
+<div class="row" style="margin-top:14px"><div class="group" id="types" role="group" aria-label="Type"></div><label class="group soft">Reason <select id="reason"></select></label></div>
+<progress id="progress"></progress>
+<div class="row soft"><span id="position"></span><span id="status" role="status"></span></div>
+<div id="card"></div>
+<details><summary>How it works</summary>
+<p>Choose the entry that the model describes now, with its button or number key; the next card opens by itself. For a reaction that is the entry with the same equation, for a compound the entry that its name and reactions describe. Ids of other databases are only a hint. Another protonation state is the same compound.</p>
+<p>If the model should be different, choose the entry that fits it now, tick "The model should change" and write in the note what should change. The report lists these cards. After a change of the name, formula or equation the card comes back. If name and reactions describe different compounds, decide later.</p>
+<p>The first cards are those that give most reactions an id. "Equal entries" has the cards on which MetaNetX holds the same compound or reaction more than once.</p>
+<dl><dt>1 to 9</dt><dd>choose this entry</dd><dt>0</dt><dd>no MetaNetX entry fits; the metabolite or reaction gets no id, and a present id is removed. For a KEGG compound: the model does not have it, and the KEGG metabolite stays</dd><dt>L</dt><dd>decide later; the present id stays</dd><dt>M</dt><dd>the model should change</dd><dt>U</dt><dd>undo the decision of this card</dd><dt>← →</dt><dd>previous and next card</dd></dl>
+<p>The decisions are kept in this browser. "Save decision file" downloads them, together with the earlier ones. Use the file in Python with <code>assign_metanetx_ids(model, write=True, decision_file="metanetx_decisions.tsv")</code>, or for KEGG compounds with <code>map_kegg_to_model(model, kegg_model, decision_file="metanetx_decisions.tsv")</code>. MATLAB RAVEN reads the same file. One file can hold both.</p></details>
+</main>
+<div class="bar"><div><button id="none">0 None fits</button><button id="later">L Later</button><button id="undo">U Undo</button><span class="fill"></span><button id="prev" aria-label="Previous card">←</button><button id="next" aria-label="Next card">→</button></div></div>
+<script type="application/json" id="data">/*DATA*/</script>
+<script>
+{
+const D=JSON.parse(document.getElementById('data').textContent),$=s=>document.getElementById(s);
+const COLUMNS=['type','name','content','entry','decision','note','mnxref','modelChange'],STORE=`metanetx-decisions/${D.model==='model'?location.pathname:D.model}/${D.version}`,TYPES={met:'Compounds',rxn:'Reactions',kegg:'KEGG compounds',equal:'Equal entries'},tab=c=>c.isEqual?'equal':c.type;
+const key=d=>[d.type,d.name,d.content].join('\t');
+let made={},earlier=[...D.decisions],type=Object.keys(TYPES).find(t=>D.cards.some(c=>tab(c)===t))||'met',reason='',at=0,saved=true;
+try{made=JSON.parse(localStorage.getItem(STORE))||{}}catch{}
+const keep=()=>{try{localStorage.setItem(STORE,JSON.stringify(made));return true}catch{return false}};
+const el=(t,p={},...k)=>{const e=document.createElement(t);for(const[a,v]of Object.entries(p))if(a==='text')e.textContent=v;else if(a==='class')e.className=v;else e.setAttribute(a,v);e.append(...k.filter(x=>x!=null&&x!==''));return e};
+const link=(id,t)=>el('a',{href:`https://www.metanetx.org/${t==='met'?'chem_info':'equa_info'}/${encodeURIComponent(id)}`,target:'_blank',rel:'noopener',text:id});
+const list=rows=>el('dl',{},...rows.filter(([,v])=>v!=null&&v!=='').flatMap(([k,v])=>[el('dt',{text:k}),el('dd',{},v)]));
+const cards=()=>D.cards.filter(c=>tab(c)===type&&(!reason||c.reason===reason)),current=()=>cards()[at];
+const equation=(text,name)=>{const p=el('p',{class:'eq'}),parts=name?text.split(name):[text];parts.forEach((x,i)=>{if(i)p.append(el('mark',{text:name}));p.append(x)});return p};
+const number=(i,c,e)=>{const b=el('button',{text:String(i+1),'aria-label':`Choose ${e.name||e.id}`});b.onclick=()=>decide('accept',e.id);return b};
+const isOn=(c,e)=>String(made[key(c)]?.decision==='accept'&&made[key(c)].entry===e.id);
+function metCard(c){
+ const left=el('div',{},el('h2',{text:c.name}),list([['Formula',c.formula],['Charge',c.charge],['Database ids',c.ids],['Metabolites',c.mets],['Present id',c.current?`${c.current} (${c.state})`:'none'],['Open because',c.reason],['Reactions',String(c.nReactions)]]));
+ for(const r of c.reactions)left.append(el('div',{class:'soft',text:r.id}),equation(r.text,c.name));
+ const right=el('div');
+ c.entries.forEach((e,i)=>{const h=el('h3',{text:e.name||e.id});if(e.isCurrent)h.append(el('span',{class:'tag',text:'present id'}));
+  const m=el('span',{},link(e.id,'met'));
+  right.append(el('div',{class:'entry','data-on':isOn(c,e)},number(i,c,e),el('div',{},h,list([['Entry',m],['Formula',(e.formula||'none')+(e.charge==null?'':`, charge ${e.charge}`)],['Agrees',e.evidence||'nothing'],['Reaction',e.reaction?el('span',{},`${e.reactionId} matches `,link(e.mnxr,'rxn'),': ',e.reaction):e.inReaction?'none of the model matches':'occurs in no MetaNetX reaction']]))))});
+ return el('div',{class:'cols'},left,right)}
+function keggCard(c){
+ const left=el('div',{},el('h2',{text:c.content}),list([['KEGG id',el('a',{href:`https://www.kegg.jp/entry/${encodeURIComponent(c.name)}`,target:'_blank',rel:'noopener',text:c.name})],['Formula',c.formula],['Open because',c.reason],['Reactions',String(c.nReactions)]]));
+ for(const r of c.reactions)left.append(el('div',{class:'soft',text:r.id}),equation(r.text,c.content));
+ const right=el('div');
+ c.entries.forEach((e,i)=>{const box=el('div',{},el('h3',{text:e.id}),list([['Formula',(e.formula||'none')+(e.charge?`, charge ${e.charge}`:'')],['Agrees',e.evidence],['Database ids',e.ids],['Reactions',String(e.nReactions)]]));
+  for(const r of e.reactions)box.append(el('div',{class:'soft',text:r.id}),equation(r.text,e.id));
+  right.append(el('div',{class:'entry','data-on':isOn(c,e)},number(i,c,e),box))});
+ return el('div',{class:'cols'},left,right)}
+function rxnCard(c){
+ const box=el('div',{},el('h2',{text:c.label||c.name}),list([['Reaction',c.name],['Equation',c.content],['Present id',c.current?`${c.current} (${c.state})`:'none'],['Open because',c.reason]]));
+ c.entries.forEach((e,i)=>{const h=el('h3',{},link(e.id,'rxn'));if(e.isCurrent)h.append(el('span',{class:'tag',text:'present id'}));
+  box.append(el('div',{class:'entry','data-on':isOn(c,e)},number(i,c,e),el('div',{},h,equation(e.text))))});
+ return el('div',{class:'cols one'},box)}
+function decide(decision,entry=''){const c=current();if(!c)return;const old=made[key(c)];
+ made[key(c)]={type:c.type,name:c.name,content:c.content,entry,decision,note:$('note')?.value.trim()??old?.note??'',modelChange:$('change')?($('change').checked?'yes':''):old?.modelChange??'',mnxref:D.version};saved=false;keep();go(at+1)}
+function undo(){const c=current();if(c){delete made[key(c)];saved=false;keep();draw()}}
+function go(i){at=Math.max(0,Math.min(cards().length,i));draw();scrollTo(0,0)}
+function draw(){
+ const all=cards(),c=current(),done=all.filter(x=>made[key(x)]).length,d=c&&made[key(c)];
+ $('title').textContent=`${type==='kegg'?'KEGG':'MetaNetX'} decisions for ${D.model}`;
+ $('types').replaceChildren(...Object.entries(TYPES).filter(([t])=>D.cards.some(x=>tab(x)===t)).map(([t,n])=>{const s=D.cards.filter(x=>tab(x)===t),b=el('button',{'aria-pressed':String(t===type),text:`${n} (${s.filter(x=>made[key(x)]).length} of ${s.length})`});b.onclick=()=>{type=t;reason='';first()};return b}));
+ const reasons=[...new Set(D.cards.filter(x=>tab(x)===type).map(x=>x.reason))].sort();
+ $('reason').replaceChildren(el('option',{value:'',text:'all'}),...reasons.map(r=>el('option',{value:r,text:r})));$('reason').value=reason;
+ $('progress').max=Math.max(all.length,1);$('progress').value=done;
+ $('position').textContent=c?`Card ${at+1} of ${all.length}`:`${done} of ${all.length} decided`;
+ $('status').textContent=saved?'':'Decisions not yet saved to a file';
+ for(const[b,v]of[['none','none'],['later','defer']]){$(b).disabled=!c;$(b).setAttribute('aria-pressed',String(d?.decision===v))}
+ $('undo').disabled=!d;$('prev').disabled=at===0;$('next').disabled=!c;
+ if(!c){const left=all.findIndex(x=>!made[key(x)]),b=el('button',{text:'Go to the first card without a decision'});b.onclick=()=>go(left);
+  $('card').replaceChildren(el('div',{class:'cols one'},el('div',{},el('h2',{text:left<0?'All cards have a decision':`${all.length-done} cards have no decision`}),left<0?'':b)));return}
+ const note=el('input',{id:'note',autocomplete:'off'}),other=el('input',{id:'other',autocomplete:'off',placeholder:{met:'MNXM...',rxn:'MNXR...',kegg:'name in the model'}[c.type]}),use=el('button',{text:c.type==='kegg'?'Use this metabolite':'Use this id'});
+ const change=el('input',{id:'change',type:'checkbox'});change.checked=!!d?.modelChange;
+ note.value=d?.note||'';change.onchange=()=>{const x=made[key(c)];if(x){x.modelChange=change.checked?'yes':'';saved=false;keep()}};note.onchange=()=>{const x=made[key(c)];if(x){x.note=note.value.trim();saved=false;keep()}};
+ if(d?.decision==='accept'&&!c.entries.some(e=>e.id===d.entry))other.value=d.entry;
+ use.onclick=()=>{const v=other.value.trim();if(v)decide('accept',v);else other.focus()};other.onkeydown=e=>{if(e.key==='Enter')use.click()};
+ $('card').replaceChildren({met:metCard,rxn:rxnCard,kegg:keggCard}[c.type](c),el('div',{class:'other'},el('label',{},c.type==='kegg'?'Another metabolite':'Another id',other,use),el('label',{},'Note',note),c.type==='kegg'?'':el('label',{class:'tick'},change,'The model should change')))}
+function first(){const i=cards().findIndex(c=>!made[key(c)]);go(i<0?cards().length:i)}
+const clean=v=>String(v??'').replace(/[\t\r\n]+/g,' ');
+$('save').onclick=()=>{const now=new Set(Object.values(made).map(d=>d.type+'\t'+d.name)),rows=[...earlier.filter(d=>!now.has(d.type+'\t'+d.name)),...Object.values(made)];
+ const url=URL.createObjectURL(new Blob([[COLUMNS,...rows.map(d=>COLUMNS.map(c=>clean(d[c])))].map(r=>r.join('\t')).join('\n')+'\n'],{type:'text/tab-separated-values'}));
+ el('a',{href:url,download:'metanetx_decisions.tsv'}).click();setTimeout(()=>URL.revokeObjectURL(url),5000);saved=true;draw()};
+$('load').onclick=()=>$('file').click();
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;const[h,...rows]=(await f.text()).split(/\r?\n/).filter(Boolean).map(l=>l.split('\t'));e.target.value='';
+ if(!['type','name','content','entry','decision'].every(c=>h.includes(c))){$('status').textContent='This is not a decision file';return}
+ const known=new Set(D.cards.map(key));for(const r of rows){const d=Object.fromEntries(COLUMNS.map(c=>[c,r[h.indexOf(c)]??'']));if(known.has(key(d))&&d.decision!=='reject')made[key(d)]=d;else earlier.push(d)}keep();first()};
+$('reason').onchange=e=>{reason=e.target.value;first()};
+$('none').onclick=()=>decide('none');$('later').onclick=()=>decide('defer');$('undo').onclick=undo;$('prev').onclick=()=>go(at-1);$('next').onclick=()=>go(at+1);
+addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||e.repeat&&!e.key.startsWith('Arrow')||/INPUT|SELECT/.test(e.target.tagName)&&e.target.type!=='checkbox')return;const c=current(),k=e.key.toLowerCase();
+ if(/^[1-9]$/.test(k)&&c?.entries[k-1])decide('accept',c.entries[k-1].id);else if(k==='0')decide('none');else if(k==='l')decide('defer');else if(k==='u')undo();else if(k==='m')$('change')?.click();else if(k==='arrowleft')go(at-1);else if(k==='arrowright')go(at+1);else return;e.preventDefault()});
+addEventListener('beforeunload',e=>{if(!saved)e.preventDefault()});
+first();
+}
+</script></body></html>

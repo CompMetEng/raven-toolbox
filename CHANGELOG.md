@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### MetaNetX identifiers
+
+* New: `annotation.assign_metanetx_ids` chooses a MetaNetX entry for the metabolites and reactions of a model and compares it with the ids that the model has. It changes the model only with `write` (missing and deprecated ids) and `update` (ids that disagree). Metabolite ids of BiGG, SEED, MetaCyc or KEGG count as identifiers
+* Add the option `review_file` to `assign_metanetx_ids`: it writes an HTML page on which the open cases are decided and saved to a file. RAVEN reads and writes the same file
+* Add the option `decision_file` to `assign_metanetx_ids`: it applies the saved decisions, as long as the formula or equation is the same as at the time of the decision
+* Add the option `directions` to `assign_metanetx_ids`: it also chooses an entry if the name and two other directions of evidence (identifiers, structure, reactions, enzymes or pathways) agree on it and none points to another entry (on by default). With `False` these entries are only proposed
+* Add the field `model_changes` to the report of `assign_metanetx_ids`: it lists the decisions that are marked on the review page with "The model should change"
+* New: `annotation.map_kegg_to_model` rewrites reactions with KEGG ids, for example from `get_kegg_model_for_organism`, with the metabolites of a model, and removes the reactions that the model has already
+* Add the option `comp` to `map_kegg_to_model`: KEGG reactions keep their compartments if these match those of the model by id or name; `comp` pairs compartments that differ, or gives the compartment for reactions without compartment information
+* Add the option `remove_duplicates` to `map_kegg_to_model`: `"auto"` compares a KEGG reaction with compartment information within its compartment, and one without in all compartments; `"comp"` and `"model"` apply one of the two to all reactions, and `"none"` removes none
+* Add the column `missing_genes` to the reaction report of `map_kegg_to_model`: the genes of a duplicate KEGG reaction that the matching reactions of the model lack
+* Add the option `review_file` to `map_kegg_to_model`: it writes an HTML page on which the KEGG metabolites with an uncertain match are paired with metabolites of the model
+* Add the option `decision_file` to `map_kegg_to_model`: it applies the pairs saved on that page. One file can hold the decisions of both functions
+* New: `annotation.map_ids_via_mnxref` translates identifiers between databases with MNXref
+* New: `annotation.load_mnxref` downloads the tables of one MNXref release (4.5 by default) from metanetx.org on first use and stores them as one file
+
 ### Fixes
 
 * Close the other uptakes in `set_exchange_bounds` when the exchange reactions are not all written in the same direction, as in an ecModel (was: `close_others` was set to False, with a warning) (CompMetEng/RAVEN#82)

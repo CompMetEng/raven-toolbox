@@ -1,0 +1,40 @@
+### Synthetic tables in the format of MNXref, for the tests
+#source	ID	description
+kegg.compound:C00080	MNXM1	H(+)||H+
+kegg.compound:C00001	WATER	H2O||water
+kegg.compound:C00002	MNXM101	ATP
+chebi:30616	MNXM101	ATP
+kegg.compound:C00008	MNXM102	ADP
+chebi:456216	MNXM102	ADP
+kegg.compound:C00009	MNXM103	phosphate
+chebi:43474	MNXM103	phosphate
+kegg.compound:C00031	MNXM104	D-glucose||dextrose
+chebi:4167	MNXM104	D-glucose||dextrose
+kegg.compound:C00267	MNXM105	alpha-D-glucose
+kegg.compound:C00092	MNXM106	D-glucose 6-phosphate
+chebi:61548	MNXM106	D-glucose 6-phosphate
+kegg.compound:C00022	MNXM107	pyruvate
+chebi:15361	MNXM107	pyruvate
+kegg.compound:C00186	MNXM108	(S)-lactate||L-lactate||lactic acid
+chebi:16651	MNXM108	(S)-lactate||L-lactate
+kegg.compound:C00256	MNXM109	(R)-lactate||lactic acid
+chebi:16004	MNXM109	(R)-lactate
+kegg.compound:C00003	MNXM110	NAD(+)||NAD+
+chebi:57540	MNXM110	NAD(+)||NAD+
+kegg.compound:C00004	MNXM111	NADH
+chebi:57945	MNXM111	NADH
+kegg.compound:C00042	MNXM112	succinate
+chebi:30031	MNXM112	succinate
+kegg.compound:C00122	MNXM113	fumarate
+chebi:29806	MNXM113	fumarate
+kegg.compound:C00149	MNXM114	(S)-malate
+chebi:15589	MNXM114	(S)-malate
+kegg.compound:C00711	MNXM115	malate
+kegg.compound:C00158	MNXM116	citrate
+kegg.compound:C00158	MNXM117	citrate
+kegg.compound:C00037	MNXM118	glycine
+kegg.compound:C00469	MNXM119	unused compound
+chebi:16236	MNXM119	unused compound
+test:x	MNXM500	outside the reference
+hmdb:HMDB00122	MNXM104	D-glucose
+bigg.metabolite:glc__D	MNXM104	secondary/obsolete/fantasy identifier
