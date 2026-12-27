@@ -70,6 +70,40 @@ def test_a_copy_keeps_numbers_types_direction_and_settings():
     assert twin.solver.configuration.timeout == 17
 
 
+def test_a_copy_keeps_the_expression_of_every_constraint():
+    model = _model()
+    twin = model.copy()
+    for name, constraint in model.constraints.items():
+        assert str(twin.constraints[name].expression) == str(constraint.expression)
+
+
+def test_a_copy_records_which_constraints_a_variable_is_in():
+    twin = _model().copy()
+    expected = {variable.name: set() for variable in twin.variables}
+    for constraint in twin.constraints:
+        for variable in constraint.variables:
+            expected[variable.name].add(constraint.name)
+    assert twin.solver._variables_to_constraints_mapping == expected
+
+
+def test_a_reaction_can_be_removed_from_a_copy():
+    model = _model()
+    twin = model.copy()
+    twin.remove_reactions([twin.reactions.R], remove_orphans=True)
+    assert twin.slim_optimize() == pytest.approx(0)
+    assert model.slim_optimize() == pytest.approx(10)
+
+
+def test_a_copy_of_a_model_without_constraints_keeps_its_variables():
+    model = cobra.Model("empty")
+    model.solver = "gurobi"
+    model.solver.add(model.problem.Variable("x", lb=0, ub=4))
+    model.objective = model.problem.Objective(model.variables.x, direction="max")
+    twin = model.copy()
+    assert twin.slim_optimize() == pytest.approx(4)
+    assert twin.variables.keys() == ["x"]
+
+
 def test_a_copy_keeps_a_quadratic_objective():
     model = _model()
     x = model.reactions.R.flux_expression
