@@ -69,16 +69,6 @@ def _constraints(model: Any, problem: gurobipy.Model) -> list[Any]:
     return constraints
 
 
-def _mapping(problem: gurobipy.Model, variables: list[Any], constraints: list[Any]) -> dict[str, set]:
-    """For every variable name, the names of the constraints it appears in."""
-    matrix = problem.getA().tocsc()
-    names = [constraint.name for constraint in constraints]
-    return {
-        variable.name: {names[row] for row in matrix.indices[matrix.indptr[column]:matrix.indptr[column + 1]]}
-        for column, variable in enumerate(variables)
-    }
-
-
 def _objective(model: Any, problem: gurobipy.Model, variables: list[Any]) -> Any:
     """The linear objective of ``problem`` as an optlang objective of ``model``."""
     from optlang import symbolics
@@ -107,9 +97,7 @@ def _model(problem: gurobipy.Model) -> Any:
     model.problem = problem  # in place of the empty problem that the constructor made
     variables = _variables(model, problem)
     interface.Model._add_variables(model, variables)
-    constraints = _constraints(model, problem)
-    interface.Model._add_constraints(model, constraints, sloppy=True)
-    model._variables_to_constraints_mapping = _mapping(problem, variables, constraints)
+    interface.Model._add_constraints(model, _constraints(model, problem), sloppy=True)
     model._objective = _objective(model, problem, variables)
     return model
 

@@ -77,13 +77,11 @@ def test_a_copy_keeps_the_expression_of_every_constraint():
         assert str(twin.constraints[name].expression) == str(constraint.expression)
 
 
-def test_a_copy_records_which_constraints_a_variable_is_in():
+def test_a_copy_reads_the_expression_of_a_constraint_when_it_is_used():
     twin = _model().copy()
-    expected = {variable.name: set() for variable in twin.variables}
-    for constraint in twin.constraints:
-        for variable in constraint.variables:
-            expected[variable.name].add(constraint.name)
-    assert twin.solver._variables_to_constraints_mapping == expected
+    constraint = twin.constraints["A_c"]
+    assert float(constraint._expression) == 0  # the copy left the expression to Gurobi
+    assert {variable.name for variable in constraint.variables} == set(twin.variables.keys())
 
 
 def test_a_reaction_can_be_removed_from_a_copy():

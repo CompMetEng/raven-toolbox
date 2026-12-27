@@ -5,7 +5,6 @@
 ### Fixes
 
 * Copy a model on the Gurobi interface without building an expression for every row of the problem, which takes 0.3 s in place of 2.4 s on a model with 8210 variables and 2749 constraints; a problem with a quadratic objective or quadratic constraints is rebuilt by optlang as before (#242)
-* Record in the copy of a model on the Gurobi interface which constraints each variable appears in (was: the mapping was empty)
 * Close the other uptakes in `set_exchange_bounds` when the exchange reactions are not all written in the same direction, as in an ecModel (was: `close_others` was set to False, with a warning) (CompMetEng/RAVEN#82)
 * Keep the exchange reaction of `prot_pool` open in `set_exchange_bounds` with `close_others`, unless the metabolite is selected
 
